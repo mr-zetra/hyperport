@@ -1,6 +1,7 @@
 param(
     [string]$DistDir = "$PSScriptRoot\..\dist\Hyperport",
-    [string]$OutDir = "$PSScriptRoot\..\dist\release"
+    [string]$OutDir = "$PSScriptRoot\..\dist\release",
+    [switch]$IncludeRuntimes
 )
 
 Set-StrictMode -Version Latest
@@ -21,27 +22,25 @@ $StageRoot = Join-Path $StageParent "Hyperport"
 New-Item -ItemType Directory -Force -Path $StageRoot | Out-Null
 
 try {
+    # Core Hyperport files only; third-party runtimes (D3D12, SDL3, DLSS, FSR, XeSS, Streamline, MFG)
+    # are downloaded & verified on demand inside the launcher's Runtimes tab.
     $IncludeFiles = @(
         "Hyperport.exe",
         "HyperportLauncher.exe",
-        "SDL3.dll",
-        "sdl3-license.txt",
         "THIRD_PARTY_NOTICES.txt",
         "README.md",
         "get-runtimes.ps1"
     )
     $IncludeDirs = @(
-        "D3D12",
-        "dlss",
-        "dlss-int8",
-        "fsr",
-        "mfg",
         "shader-replace",
-        "streamline",
-        "xess",
         "licenses",
         "configuration"
     )
+
+    if ($IncludeRuntimes) {
+        $IncludeFiles += @("SDL3.dll", "sdl3-license.txt")
+        $IncludeDirs += @("D3D12", "dlss", "dlss-int8", "fsr", "mfg", "streamline", "xess")
+    }
 
     foreach ($RelFile in $IncludeFiles) {
         $Src = Join-Path $ResolvedDist $RelFile
