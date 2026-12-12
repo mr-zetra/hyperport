@@ -703,6 +703,9 @@ impl Runner {
             output.status.active = false;
             let message = if active.cancelled {
                 if kind == Kind::Play {
+                    // User-initiated Stop intentionally terminates the process, so clear the
+                    // crash marker so the next launch isn't forced into Safe Mode.
+                    let _ = fs::remove_file(config.paths.cache_dir.join("safe-mode.marker"));
                     "Game stopped".into()
                 } else {
                     "Operation canceled".into()

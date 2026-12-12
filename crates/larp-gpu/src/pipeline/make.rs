@@ -1765,14 +1765,15 @@ fn start(p: &Arc<Pending>, priority: u8) {
     }
 }
 
-/// How many pipeline workers may run concurrently during active gameplay
-/// (`!bulk_building()`): `(logical / 6).clamp(1, 3)` (MiniXS #501 — 2 on 6C/12T),
+/// How many pipeline workers may run concurrently on speculative queued PSOs
+/// during active gameplay (`!bulk_building()`): `(logical / 9).clamp(1, 3)`
+/// (1 on <=16T i5 CPUs to prevent 98% PC CPU saturation while driving),
 /// overrideable via `LARP_IN_WORLD_PIPELINE_WORKERS`.
 fn in_world_worker_cap() -> usize {
     static CAP: OnceLock<usize> = OnceLock::new();
     *CAP.get_or_init(|| {
         let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
-        let default = (logical / 6).clamp(1, 3);
+        let default = (logical / 9).clamp(1, 3);
         let cap = std::env::var("LARP_IN_WORLD_PIPELINE_WORKERS")
             .ok()
             .and_then(|s| s.trim().parse::<usize>().ok())
@@ -1787,7 +1788,7 @@ fn in_world_requested_cap() -> usize {
     static CAP: OnceLock<usize> = OnceLock::new();
     *CAP.get_or_init(|| {
         let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
-        (logical / 3).clamp(2, 3).max(in_world_worker_cap())
+        (logical / 4).clamp(2, 3).max(in_world_worker_cap())
     })
 }
 

@@ -253,14 +253,14 @@ pub fn plan(safe: bool, strict: bool, cache_dir: &Path, given: Given) -> Plan {
             value: "windowed".to_owned(),
             why: "windowed presentation in Safe Mode",
         },
-        Override {
-            var: "LARP_PIPELINE_CACHE_DIR",
-            value: pipelines_dir(cache_dir).to_string_lossy().into_owned(),
-            why: "isolated safe-mode pipeline cache",
-        },
     ];
     if strict {
         overrides.extend([
+            Override {
+                var: "LARP_PIPELINE_CACHE_DIR",
+                value: pipelines_dir(cache_dir).to_string_lossy().into_owned(),
+                why: "isolated strict safe-mode pipeline cache",
+            },
             Override {
                 var: "LARP_UPSCALER",
                 value: "off".to_owned(),
@@ -284,7 +284,11 @@ pub fn plan(safe: bool, strict: bool, cache_dir: &Path, given: Given) -> Plan {
         strict,
         console: given.console.or(Some(Console::SeriesS)),
         stream_budget: given.stream_budget.or(Some(STREAM_BUDGET_MB)),
-        card_budget: given.card_budget.or(Some(CARD_BUDGET_MB)),
+        card_budget: if strict {
+            given.card_budget.or(Some(CARD_BUDGET_MB))
+        } else {
+            given.card_budget
+        },
         overrides,
         left_alone,
         given,
@@ -336,7 +340,13 @@ mod tests {
         assert!(p.safe);
         assert!(!p.strict);
         assert_eq!(p.stream_budget, Some(STREAM_BUDGET_MB));
-        assert_eq!(p.card_budget, Some(CARD_BUDGET_MB));
+        assert_eq!(p.card_budget, None);
         assert!(p.overrides.iter().any(|o| o.var == "LARP_NO_MODS" && o.value == "1"));
+        assert!(!p.overrides.iter().any(|o| o.var == "LARP_PIPELINE_CACHE_DIR"));
+
+        let strict_p = plan(true, true, &dir, Given::default());
+        assert!(strict_p.strict);
+        assert_eq!(strict_p.card_budget, Some(CARD_BUDGET_MB));
+        assert!(strict_p.overrides.iter().any(|o| o.var == "LARP_PIPELINE_CACHE_DIR"));
     }
 }

@@ -380,13 +380,33 @@ pub(crate) fn init(device: &ID3D12Device) {
     }
 }
 
+fn parse_mfg_unlocker_path(raw: Option<std::ffi::OsString>) -> Option<std::ffi::OsString> {
+    let raw = raw?;
+    if let Some(text) = raw.to_str() {
+        let trimmed = text.trim();
+        if trimmed.is_empty()
+            || matches!(
+                trimmed.to_ascii_lowercase().as_str(),
+                "0" | "off" | "false" | "no" | "disabled"
+            )
+        {
+            return None;
+        }
+    }
+    Some(raw)
+}
+
+fn mfg_unlocker_env_path() -> Option<std::ffi::OsString> {
+    parse_mfg_unlocker_path(std::env::var_os("LARP_MFG_UNLOCKER"))
+}
+
 /// Loads the DLL requested by the user for the life of the process. Title
 /// startup calls this before creating the host device; `init` also calls it
 /// before `slInit` for callers that create the host directly.
 pub(crate) fn load_mfg_unlocker() {
     static LOAD: std::sync::Once = std::sync::Once::new();
     LOAD.call_once(|| {
-        let Some(path) = std::env::var_os("LARP_MFG_UNLOCKER").filter(|p| !p.is_empty()) else { return };
+        let Some(path) = mfg_unlocker_env_path() else { return };
         if dlss_int8_wanted() && dlss_int8_fg() {
             tracing::info!(
                 "MFG Unlocker: not loaded; DLSS INT8 provides frame generation (the two crash together; LARP_DLSS_INT8_FG)"
@@ -451,7 +471,7 @@ fn dlss_int8_fg() -> bool {
     match std::env::var("LARP_DLSS_INT8_FG").as_deref().map(str::trim) {
         Ok("1") => true,
         Ok("0") => false,
-        _ => std::env::var_os("LARP_MFG_UNLOCKER").is_some_and(|p| !p.is_empty()),
+        _ => mfg_unlocker_env_path().is_some(),
     }
 }
 
@@ -1176,5 +1196,19 @@ mod tests {
     fn dlssg_rearm_fails_without_streamline() {
         assert!(super::api().is_none());
         assert_eq!(super::dlssg_rearm(2), None);
+    }
+
+    #[test]
+    fn mfg_unlocker_disabled_values_are_ignored() {
+        use std::ffi::OsString;
+        assert_eq!(super::parse_mfg_unlocker_path(None), None);
+        assert_eq!(super::parse_mfg_unlocker_path(Some(OsString::from(""))), None);
+        assert_eq!(super::parse_mfg_unlocker_path(Some(OsString::from("0"))), None);
+        assert_eq!(super::parse_mfg_unlocker_path(Some(OsString::from(" off "))), None);
+        assert_eq!(super::parse_mfg_unlocker_path(Some(OsString::from("FALSE"))), None);
+        assert_eq!(
+            super::parse_mfg_unlocker_path(Some(OsString::from("nvapi_mfg_unlocker.dll"))),
+            Some(OsString::from("nvapi_mfg_unlocker.dll"))
+        );
     }
 }

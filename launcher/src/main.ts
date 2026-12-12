@@ -4212,24 +4212,21 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
  * ============================================================================ */
 
 const BUILTIN_WHATS_NEW = {
-  version: '0.1.1',
+  version: '0.1.2',
   launcherNotes: [
-    'Separate Launcher & Client runtime version tracking (v0.1.1)',
-    'Simultaneous Latest Stable + Latest Test (RC 1–5) release check & Tester badge',
-    '3-Memory controls: Virtual Memory Allocation + 1024/2048 MB Heap targets',
-    'Native 60 FPS Smooth preset alongside DLSS, FSR, XeSS & Frame Generation (2x–4x)',
-    'Auto first-launch prepare-shaders on runtime updates while preserving saves & caches',
+    'Hyperport Launcher v0.1.2 + Hyperport Client v0.1.2 (Slim GitHub Release)',
+    'Clicking Stop clears the crash-recovery marker so the next launch uses full VRAM & caches',
+    'Release ZIP excludes downloadable runtimes (fetch via Runtimes tab or get-runtimes.ps1)',
   ],
   clientNotes: [
-    'Compact 32 MiB D3D12MA texture heaps on 6–8 GB GPUs to cut shared RAM spills',
-    'Dynamic Virtual Memory commit management + mimalloc purge tuning',
-    'Live VM commit telemetry row in F9 performance overlay',
-    '2.0 ms native frame-wait spin margin for steadier 30/40/60 FPS pacing',
+    'Ignore LARP_MFG_UNLOCKER=0/off sentinel so Streamline no longer logs missing "...\\0" DLL warnings',
+    'Keep crash-recovery Safe Mode on the full precompiled pipeline cache & full DXGI VRAM budget unless --safe-strict is set',
+    'Throttle speculative in-world PSO worker threads (1 steady background worker on <=16T CPUs) while keeping requested draws responsive',
   ],
   fixes: [
-    'Eliminates 128 MiB slab fragmentation & reduces 1% low hitches near DXGI VRAM budget',
-    'Checks VC++ x64 Redistributable, Vulkan Runtime & pagefile commit in PC Setup',
-    'Bundles runtime-version & VM commit telemetry in diagnostic ZIP reports',
+    'Eliminates forced 3.8 GB Safe Mode VRAM cap (stopping 1.2 GB PCIe shared-RAM spill on 8 GB GPUs after Stop)',
+    'Stops 83k+ pipeline recompilation stutters & PC 98% CPU spikes caused by strict Safe Mode cache isolation',
+    'Improves native 30–60 FPS pacing and 1% low stability alongside DLSS, FSR, XeSS, FG, and MFG',
   ],
   contributors: ['Zetra (mr-zetra)', 'Special Thanks: skuza-oss/vodka, larpcity/larp, Androtim/MiniXS'],
 }
@@ -4919,11 +4916,11 @@ function mountShell(): void {
           <button type="button" class="hp-header-link" data-action="open-link" data-link="github" title="github.com/mr-zetra/hyperport">
             <span>GitHub</span>
           </button>
-          <button type="button" class="hp-header-link" data-action="whats-new" title="${tx("View What's New in v0.1.1")}">
+          <button type="button" class="hp-header-link" data-action="whats-new" title="${tx("View What's New in v0.1.2")}">
             <span>${tx("What's New")}</span>
           </button>
           <button type="button" class="hp-update-chip" id="rail-update-btn" data-action="check-update" title="${tx('Check for updates on GitHub (mr-zetra/hyperport)')}">
-            <span class="rail-update-ver">v0.1.1</span>
+            <span class="rail-update-ver">v0.1.2</span>
             <span class="rail-update-label">${tx('Check updates')}</span>
           </button>
           <div class="hp-win-controls" aria-label="${tx('Window controls')}">
