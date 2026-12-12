@@ -25,19 +25,20 @@ pub struct GameValidation {
     pub missing_items: Vec<String>,
 }
 
-/// Validates a game folder or executable strictly read-only. Never opens any file for write.
+/// Validates a user-selected GTA VI game directory strictly read-only. Never opens any file for write.
 pub fn validate_read_only(target: &Path) -> Result<GameValidation> {
-    let (game_dir, exe_path) = if target.is_file() {
-        let dir = target.parent().unwrap_or(Path::new(".")).to_path_buf();
-        (dir, target.to_path_buf())
-    } else {
-        (target.to_path_buf(), target.join("game_scarlett_master.exe"))
-    };
+    anyhow::ensure!(
+        target.is_dir(),
+        "select the GTA VI game directory containing game_scarlett_master.exe (got: {})",
+        target.display()
+    );
+    let game_dir = target.to_path_buf();
+    let exe_path = game_dir.join("game_scarlett_master.exe");
 
     anyhow::ensure!(
         exe_path.is_file(),
-        "title executable not found at {}",
-        exe_path.display()
+        "game_scarlett_master.exe not found inside game directory {}",
+        game_dir.display()
     );
 
     let mut missing_items = Vec::new();
@@ -100,6 +101,12 @@ pub fn validate_read_only(target: &Path) -> Result<GameValidation> {
         missing_items.push("*.rpf game archives".to_owned());
     }
 
+    anyhow::ensure!(
+        has_microsoft_game_config || has_ttdb_graphics || rpf_count > 0,
+        "game_scarlett_master.exe at {} is not inside a GTA VI game directory (missing MicrosoftGame.config, ttdb_graphics.ttpf, and *.rpf archives)",
+        game_dir.display()
+    );
+
     Ok(GameValidation {
         game_dir,
         exe_path,
@@ -138,5 +145,87 @@ pub fn print_validation(v: &GameValidation) {
         println!("Status          : READY (read-only verified, zero files modified)");
     } else {
         println!("Missing items   : {}", v.missing_items.join(", "));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new(label: &str) -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "hyperport_validate_test_{label}_{}",
+                std::process::id()
+            ));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn minimal_pe64() -> Vec<u8> {
+        let mut buf = vec![0u8; 0x200];
+        buf[0..2].copy_from_slice(b"MZ");
+        buf[0x3c..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+        buf[0x80..0x84].copy_from_slice(b"PE\0\0");
+        // COFF header: AMD64 (0x8664), 0 sections, SizeOfOptionalHeader = 0x70
+        buf[0x84..0x86].copy_from_slice(&0x8664u16.to_le_bytes());
+        buf[0x86..0x88].copy_from_slice(&0u16.to_le_bytes());
+        buf[0x94..0x96].copy_from_slice(&0x70u16.to_le_bytes());
+        // Optional header magic: PE32+ (0x20b)
+        buf[0x98..0x9a].copy_from_slice(&0x020bu16.to_le_bytes());
+        buf
+    }
+
+    #[test]
+    fn rejects_standalone_executable_file_or_bare_exe_folder() {
+        let temp = TestDir::new("reject");
+        let exe = temp.path().join("game_scarlett_master.exe");
+        fs::write(&exe, minimal_pe64()).unwrap();
+
+        let err_file = validate_read_only(&exe).unwrap_err();
+        assert!(format!("{err_file:#}").contains("game directory"));
+
+        let err_dir = validate_read_only(temp.path()).unwrap_err();
+        assert!(format!("{err_dir:#}").contains("not inside a GTA VI game directory"));
+    }
+
+    #[test]
+    fn accepts_complete_game_directory_read_only() {
+        let temp = TestDir::new("accept");
+        let game = temp.path().join("game");
+        fs::create_dir_all(game.join("data").join("ttdb").join("graphics")).unwrap();
+        fs::write(game.join("game_scarlett_master.exe"), minimal_pe64()).unwrap();
+        fs::write(
+            game.join("MicrosoftGame.config"),
+            "<Game><TitleId>01020304</TitleId></Game>",
+        )
+        .unwrap();
+        fs::write(
+            game.join("data")
+                .join("ttdb")
+                .join("graphics")
+                .join("ttdb_graphics.ttpf"),
+            b"ttpf",
+        )
+        .unwrap();
+        fs::write(game.join("appdata0.rpf"), b"rpf").unwrap();
+
+        let v = validate_read_only(&game).unwrap();
+        assert_eq!(v.title_id, 0x01020304);
+        assert!(v.missing_items.is_empty());
     }
 }

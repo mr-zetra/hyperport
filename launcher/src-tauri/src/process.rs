@@ -1261,6 +1261,7 @@ mod tests {
         fs::create_dir_all(&game).unwrap();
         fs::create_dir_all(root.join("shader-replace")).unwrap();
         fs::write(game.join(GAME_EXE), b"exe").unwrap();
+        fs::write(game.join("appdata0.rpf"), b"rpf").unwrap();
         let mut config = Config {
             paths: config::Paths {
                 game_dir: game.clone(),
@@ -1304,6 +1305,7 @@ mod tests {
         fs::create_dir_all(&runtime).unwrap();
         fs::write(runtime.join("dlssg_sm86.dll"), b"marker").unwrap();
         fs::write(game.join(GAME_EXE), b"exe").unwrap();
+        fs::write(game.join("appdata0.rpf"), b"rpf").unwrap();
         let mut config = Config {
             paths: config::Paths {
                 game_dir: game,
@@ -1427,6 +1429,7 @@ mod tests {
         fs::create_dir_all(&runtime).unwrap();
         fs::write(runtime.join("dlssg_sm86.dll"), b"marker").unwrap();
         fs::write(game.join(GAME_EXE), b"exe").unwrap();
+        fs::write(game.join("appdata0.rpf"), b"rpf").unwrap();
         let mut config = Config {
             paths: config::Paths {
                 game_dir: game,

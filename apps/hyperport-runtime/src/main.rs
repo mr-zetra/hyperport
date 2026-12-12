@@ -158,7 +158,7 @@ enum Command {
     Cpu,
     /// Print selected NVIDIA GeForce GPU summary.
     Gpu,
-    /// Validate a GTA VI installation folder or executable strictly read-only.
+    /// Validate a user-selected GTA VI game directory strictly read-only.
     ValidateGame {
         path: PathBuf,
     },

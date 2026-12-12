@@ -186,13 +186,6 @@ impl Config {
         let beside = launcher.as_deref().and_then(Path::parent);
         let game_dir = from_env("HYPERPORT_GAME_DIR")
             .or_else(|| from_env("LARP_GAME_DIR"))
-            .or_else(|| {
-                [cwd.as_deref(), beside, beside.and_then(Path::parent)]
-                    .into_iter()
-                    .flatten()
-                    .find(|dir| dir.join(GAME_EXE).is_file())
-                    .map(Path::to_owned)
-            })
             .unwrap_or_default();
         let larp_exe = [beside, cwd.as_deref(), Some(game_dir.as_path())]
             .into_iter()
@@ -416,12 +409,28 @@ pub fn is_launcher_exe(path: &Path) -> bool {
     false
 }
 
+pub fn has_game_directory_markers(dir: &Path) -> bool {
+    dir.join("MicrosoftGame.config").is_file()
+        || dir.join("appdata0.rpf").is_file()
+        || dir
+            .join("data")
+            .join("ttdb")
+            .join("graphics")
+            .join("ttdb_graphics.ttpf")
+            .is_file()
+}
+
 pub fn validate_path(key: &str, path: &Path) -> Result<()> {
     match key {
         "gameDir" => {
+            let dir = absolute(path)?;
             ensure!(
-                absolute(path)?.join(GAME_EXE).is_file(),
-                "Select the folder containing {GAME_EXE}"
+                dir.is_dir() && dir.join(GAME_EXE).is_file(),
+                "Select your GTA VI game directory containing {GAME_EXE}"
+            );
+            ensure!(
+                has_game_directory_markers(&dir),
+                "{GAME_EXE} must be inside your GTA VI game directory (missing MicrosoftGame.config and game data files)"
             );
         }
         "larpExe" => {
@@ -606,5 +615,21 @@ mod tests {
             Config::load(dir.path()).unwrap().theme.colors["accent"],
             "#333333"
         );
+    }
+
+    #[test]
+    fn initial_config_leaves_game_dir_for_user_and_rejects_standalone_exe_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join(GAME_EXE), b"exe").unwrap();
+        let err = validate_path("gameDir", dir.path()).unwrap_err();
+        assert!(err.to_string().contains("must be inside your GTA VI game directory"));
+
+        fs::write(dir.path().join("appdata0.rpf"), b"rpf").unwrap();
+        validate_path("gameDir", dir.path()).unwrap();
+
+        let config = Config::initial(dir.path());
+        if env::var_os("HYPERPORT_GAME_DIR").is_none() && env::var_os("LARP_GAME_DIR").is_none() {
+            assert!(config.paths.game_dir.as_os_str().is_empty());
+        }
     }
 }
