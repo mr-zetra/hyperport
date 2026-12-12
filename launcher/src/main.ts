@@ -3526,7 +3526,7 @@ function applyNativePreset(): void {
 function applyHeapPreset(mode: 'auto' | '1024' | '2048'): void {
   if (mode === '1024') {
     config.launch.streamBudget = 1024
-    config.launch.keptMipsMb = 512
+    config.launch.keptMipsMb = 128
     config.launch.virtualMemory = 'high'
     pendingSettingWrites.texture_detail = '1 level down'
     values.texture_detail = '1 level down'
@@ -3534,7 +3534,7 @@ function applyHeapPreset(mode: 'auto' | '1024' | '2048'): void {
     void saveConfig(t('Heap: 1024 MB Compact + High Virtual Memory')).catch(() => undefined)
   } else if (mode === '2048') {
     config.launch.streamBudget = 2048
-    config.launch.keptMipsMb = 1024
+    config.launch.keptMipsMb = 256
     config.launch.virtualMemory = 'balanced'
     pendingSettingWrites.texture_detail = 'default'
     values.texture_detail = 'default'
@@ -4191,6 +4191,11 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
     case 'check-update':
       await checkForUpdates(true)
       break
+    case 'whats-new':
+      updateDismissed = false
+      updatePanelOpen = !updatePanelOpen
+      drawUpdateUi()
+      break
     case 'install-update':
       await installUpdate()
       break
@@ -4206,18 +4211,41 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
  * Auto-Updater (GitHub Releases, git.gtahub.st mirror)
  * ============================================================================ */
 
-function renderWhatsNewCols(info: UpdateInfo): string {
+const BUILTIN_WHATS_NEW = {
+  version: '0.1.1',
+  launcherNotes: [
+    'Separate Launcher & Client runtime version tracking (v0.1.1)',
+    'Simultaneous Latest Stable + Latest Test (RC 1–5) release check & Tester badge',
+    '3-Memory controls: Virtual Memory Allocation + 1024/2048 MB Heap targets',
+    'Native 60 FPS Smooth preset alongside DLSS, FSR, XeSS & Frame Generation (2x–4x)',
+    'Auto first-launch prepare-shaders on runtime updates while preserving saves & caches',
+  ],
+  clientNotes: [
+    'Compact 32 MiB D3D12MA texture heaps on 6–8 GB GPUs to cut shared RAM spills',
+    'Dynamic Virtual Memory commit management + mimalloc purge tuning',
+    'Live VM commit telemetry row in F9 performance overlay',
+    '2.0 ms native frame-wait spin margin for steadier 30/40/60 FPS pacing',
+  ],
+  fixes: [
+    'Eliminates 128 MiB slab fragmentation & reduces 1% low hitches near DXGI VRAM budget',
+    'Checks VC++ x64 Redistributable, Vulkan Runtime & pagefile commit in PC Setup',
+    'Bundles runtime-version & VM commit telemetry in diagnostic ZIP reports',
+  ],
+  contributors: ['Zetra (mr-zetra)', 'Special Thanks: skuza-oss/vodka, larpcity/larp, Androtim/MiniXS'],
+}
+
+function renderWhatsNewCols(info?: UpdateInfo): string {
+  const launcherItems = info?.launcherNotes?.length ? info.launcherNotes : BUILTIN_WHATS_NEW.launcherNotes
+  const clientItems = info?.clientNotes?.length ? info.clientNotes : BUILTIN_WHATS_NEW.clientNotes
+  const fixesItems = info?.fixes?.length ? info.fixes : BUILTIN_WHATS_NEW.fixes
+  const contributorsItems = info?.contributors?.length ? info.contributors : BUILTIN_WHATS_NEW.contributors
   const cols: [string, string[]][] = [
-    [t('Launcher'), info.launcherNotes],
-    [t('Client Runtime'), info.clientNotes],
-    [t('Fixes & Optimizations'), info.fixes],
-    [t('Contributors'), info.contributors],
+    [t('Launcher'), launcherItems],
+    [t('Client Runtime'), clientItems],
+    [t('Fixes & Optimizations'), fixesItems],
+    [t('Contributors'), contributorsItems],
   ]
   const filled = cols.filter(([, items]) => items && items.length > 0)
-  if (!filled.length) {
-    const plain = (info.notes ?? '').trim()
-    return plain ? `<div class="hp-whats-new"><p class="runtime-detail">${esc(plain)}</p></div>` : ''
-  }
   return `
     <div class="hp-whats-new">
       ${filled
@@ -4233,7 +4261,7 @@ function renderWhatsNewCols(info: UpdateInfo): string {
 }
 
 function drawUpdateUi(): void {
-  const version = boot?.appVersion || '0.1.0'
+  const version = boot?.appVersion || BUILTIN_WHATS_NEW.version
   const clientVer = updateInfo?.clientVersion ?? boot?.clientVersion ?? null
   const chipVer = clientVer && clientVer !== version ? `L${version} · C${clientVer}` : `v${version}`
   const railBtn = el<HTMLButtonElement>('rail-update-btn')
@@ -4323,7 +4351,22 @@ function drawUpdateUi(): void {
           }
         </div>
       </div>
-      ${renderWhatsNewCols(updateInfo)}`
+      ${renderWhatsNewCols(updateInfo)}
+    `
+  } else {
+    const clientSummary = clientVer ? ` · ${t('Client')} v${clientVer}` : ''
+    banner.innerHTML = `
+      <div class="update-banner-head">
+        <div class="update-banner-copy">
+          <strong>${tx("What's New in HYPERPORT v{0}", version)}</strong>
+          <small>${tx('Launcher v{0}{1} · Powered by Zetra · GitHub mr-zetra/hyperport', version, clientSummary)}</small>
+        </div>
+        <div class="update-banner-actions">
+          <button type="button" class="btn sm ghost" data-action="dismiss-update">${tx('Close')}</button>
+          <button type="button" class="btn sm" data-action="check-update">${tx('Check GitHub')}</button>
+        </div>
+      </div>
+      ${renderWhatsNewCols()}`
   }
 }
 
@@ -4876,8 +4919,11 @@ function mountShell(): void {
           <button type="button" class="hp-header-link" data-action="open-link" data-link="github" title="github.com/mr-zetra/hyperport">
             <span>GitHub</span>
           </button>
+          <button type="button" class="hp-header-link" data-action="whats-new" title="${tx("View What's New in v0.1.1")}">
+            <span>${tx("What's New")}</span>
+          </button>
           <button type="button" class="hp-update-chip" id="rail-update-btn" data-action="check-update" title="${tx('Check for updates on GitHub (mr-zetra/hyperport)')}">
-            <span class="rail-update-ver">v0.1.0</span>
+            <span class="rail-update-ver">v0.1.1</span>
             <span class="rail-update-label">${tx('Check updates')}</span>
           </button>
           <div class="hp-win-controls" aria-label="${tx('Window controls')}">
