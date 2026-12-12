@@ -1,0 +1,356 @@
+/* ============================================================================
+ * HYPERPORT Launcher — Original Top-Deck Workstation Shell (Windowed Mode)
+ * Powered by Zetra — Replaces upstream left-rail layout with non-clipping
+ * horizontal command deck + card workstation.
+ * ============================================================================ */
+
+.hp-frame {
+  height: 100%;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--frame);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+
+.hp-header {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  height: 52px;
+  padding: 0 10px 0 16px;
+  background: var(--bg-elevated);
+  border-bottom: 1px solid var(--border);
+}
+
+.hp-brand {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+
+.hp-brand-logo {
+  width: 30px;
+  height: 30px;
+  object-fit: contain;
+  flex: none;
+  border-radius: 6px;
+}
+
+.hp-brand-text {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.hp-brand-title {
+  font-family: var(--font-display);
+  font-size: 16px;
+  font-weight: 850;
+  letter-spacing: 0.01em;
+  color: var(--fg);
+  white-space: nowrap;
+}
+
+.hp-brand-badge {
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: var(--accent);
+  color: var(--accent-fg);
+  font-size: 10px;
+  font-weight: 850;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.hp-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+.hp-header-link {
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--fg-muted);
+  font-size: 12px;
+  font-weight: 650;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.hp-header-link:hover {
+  background: var(--surface-hover);
+  color: var(--fg);
+  border-color: var(--border-strong);
+}
+
+.hp-update-chip {
+  height: 30px;
+  padding: 0 11px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--fg-muted);
+  font-size: 12px;
+  font-weight: 650;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  white-space: nowrap;
+}
+
+.hp-update-chip:hover:not(:disabled) {
+  background: var(--surface-hover);
+  color: var(--fg);
+  border-color: var(--border-strong);
+}
+
+.hp-update-chip.has-update {
+  background: var(--accent);
+  color: var(--accent-fg);
+  border-color: transparent;
+}
+
+.hp-win-controls {
+  display: flex;
+  align-items: center;
+  margin-left: 4px;
+}
+
+.hp-win-controls .win-btn {
+  width: 36px;
+  height: 32px;
+  border-radius: 6px;
+}
+
+.hp-navbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 16px;
+  background: var(--frame);
+  border-bottom: 1px solid var(--line);
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.hp-nav-item {
+  height: 34px;
+  padding: 0 13px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--fg-muted);
+  font-size: 13px;
+  font-weight: 650;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+  flex: none;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.hp-nav-item svg {
+  width: 15px;
+  height: 15px;
+}
+
+.hp-nav-item:hover {
+  background: var(--surface);
+  color: var(--fg);
+}
+
+.hp-nav-item[aria-selected="true"] {
+  background: var(--accent-soft);
+  color: var(--fg);
+  border-color: color-mix(in srgb, var(--accent) 48%, var(--border));
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+
+.hp-nav-item[aria-selected="true"] svg {
+  color: var(--accent);
+}
+
+.hp-workspace {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--page);
+}
+
+.hp-workspace .canvas {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.hp-workspace .canvas-inner {
+  max-width: 1020px;
+  margin: 0 auto;
+  padding: 22px 30px 20px;
+}
+
+/* Error Extraction Card inside Console */
+.error-extract-panel {
+  margin-bottom: 12px;
+  border: 1px solid color-mix(in srgb, var(--danger) 42%, var(--border));
+  border-radius: var(--r);
+  background: color-mix(in srgb, var(--danger) 7%, var(--bg-elevated));
+  padding: 12px 14px;
+}
+
+.error-extract-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.error-extract-title {
+  font-size: 13px;
+  font-weight: 750;
+  color: var(--fg);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.error-extract-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.error-extract-list {
+  max-height: 180px;
+  overflow-y: auto;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--r-in);
+  padding: 8px 10px;
+  user-select: text;
+}
+
+.error-extract-line + .error-extract-line {
+  margin-top: 3px;
+  padding-top: 3px;
+  border-top: 1px solid color-mix(in srgb, var(--line) 65%, transparent);
+}
+
+/* Credits & Mods Cards */
+.credits-stack,
+.mods-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.credits-hero {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  padding: 18px 20px;
+  border-radius: var(--r);
+  border: 1px solid color-mix(in srgb, var(--accent) 42%, var(--border));
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--accent) 12%, var(--bg-elevated)),
+    var(--bg-elevated)
+  );
+}
+
+.credits-hero-left {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.credits-hero-logo {
+  width: 48px;
+  height: 48px;
+  object-fit: contain;
+  flex: none;
+}
+
+.credits-hero-title {
+  font-family: var(--font-display);
+  font-size: 19px;
+  font-weight: 850;
+  color: var(--fg);
+}
+
+.credits-hero-sub {
+  margin-top: 4px;
+  font-size: 13px;
+  color: var(--fg-muted);
+}
+
+.credits-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 12px;
+}
+
+.credit-card {
+  padding: 15px 16px;
+  border-radius: var(--r);
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.credit-card h3 {
+  font-size: 15px;
+  font-weight: 750;
+  color: var(--fg);
+}
+
+.credit-card p {
+  margin-top: 5px;
+  font-size: 13px;
+  color: var(--fg-muted);
+  line-height: 1.5;
+}
+
+.credit-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.credit-repo-url {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--fg-subtle);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

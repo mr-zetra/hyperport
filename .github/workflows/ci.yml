@@ -1,0 +1,49 @@
+name: Hyperport CI
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  runtime:
+    name: Build & Test Hyperport Runtime (Windows x64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.98.1
+          targets: x86_64-pc-windows-msvc
+      - name: Run core workspace unit tests
+        run: cargo test --locked --target x86_64-pc-windows-msvc -p larp-core -p larp-formats -p larp-gpu -p larp-hle -p hyperport-runtime
+      - name: Build Hyperport.exe (release)
+        run: cargo build --locked --release --target x86_64-pc-windows-msvc -p hyperport-runtime
+
+  launcher:
+    name: Build & Test HyperportLauncher (Tauri v2)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.98.1
+          targets: x86_64-pc-windows-msvc
+      - name: Install launcher frontend dependencies & build bundle
+        working-directory: launcher
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+      - name: Run launcher Rust tests
+        working-directory: launcher/src-tauri
+        run: cargo test --target x86_64-pc-windows-msvc
+      - name: Build HyperportLauncher.exe (release)
+        working-directory: launcher/src-tauri
+        run: cargo build --release --target x86_64-pc-windows-msvc

@@ -1,0 +1,837 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod bindings;
+mod config;
+mod hardware;
+mod pcsetup;
+mod process;
+mod runtimes;
+mod save_import;
+mod settings;
+mod updater;
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
+
+use anyhow::{Context, Result, ensure};
+use config::{Config, LaunchOptions, validate_path};
+use serde::Serialize;
+use settings::Values;
+use tauri::{AppHandle, Manager, State, WindowEvent, async_runtime};
+
+#[derive(Clone)]
+struct Launcher {
+    base: PathBuf,
+    operations: Arc<Mutex<()>>,
+    settings_io: Arc<Mutex<()>>,
+    runner: process::Runner,
+}
+
+type Reply<T> = std::result::Result<T, String>;
+
+fn reply<T>(result: Result<T>) -> Reply<T> {
+    result.map_err(|error| format!("{error:#}"))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Bootstrap {
+    app_version: String,
+    system_language: Option<String>,
+    config: Config,
+    config_path: PathBuf,
+    default_launch: LaunchOptions,
+    definitions: Vec<settings::Definition>,
+    notice: Option<String>,
+}
+
+#[tauri::command]
+fn bootstrap(state: State<'_, Launcher>) -> Bootstrap {
+    let (config, notice) = match Config::load(&state.base) {
+        Ok(config) => (config, None),
+        Err(error) => (Config::initial(&state.base), Some(format!("{error:#}"))),
+    };
+    Bootstrap {
+        app_version: updater::CURRENT_VERSION.to_owned(),
+        system_language: config::system_language(),
+        config,
+        config_path: state.base.join("launcher-config.json"),
+        default_launch: LaunchOptions::default(),
+        definitions: settings::definitions(),
+        notice,
+    }
+}
+
+#[tauri::command]
+fn hardware_info() -> hardware::Hardware {
+    hardware::detect()
+}
+
+#[tauri::command]
+fn check_path(key: String, path: PathBuf) -> Reply<()> {
+    reply(validate_path(&key, &path))
+}
+
+#[tauri::command]
+fn save_config(state: State<'_, Launcher>, config: Config) -> Reply<()> {
+    let _lock = state.settings_io.lock().unwrap();
+    reply(config.save(&state.base))
+}
+
+#[tauri::command]
+fn load_settings(state: State<'_, Launcher>, data_dir: PathBuf) -> Reply<Values> {
+    let _lock = state.settings_io.lock().unwrap();
+    reply(config::data_dir(&data_dir).and_then(|dir| settings::load(&dir)))
+}
+
+#[tauri::command]
+fn save_settings(state: State<'_, Launcher>, data_dir: PathBuf, changes: Values) -> Reply<Values> {
+    let _lock = state.settings_io.lock().unwrap();
+    reply(config::data_dir(&data_dir).and_then(|dir| settings::save(&dir, &changes)))
+}
+
+#[tauri::command]
+fn load_bindings(
+    state: State<'_, Launcher>,
+    bindings_path: PathBuf,
+    game_dir: PathBuf,
+) -> Reply<bindings::BindingsPayload> {
+    let _lock = state.settings_io.lock().unwrap();
+    let target = bindings::resolve_path(&bindings_path, &game_dir, &state.base);
+    reply(bindings::load(&target))
+}
+
+#[tauri::command]
+fn save_bindings(
+    state: State<'_, Launcher>,
+    bindings_path: PathBuf,
+    game_dir: PathBuf,
+    bindings: bindings::Bindings,
+) -> Reply<bindings::BindingsPayload> {
+    let _lock = state.settings_io.lock().unwrap();
+    let target = bindings::resolve_path(&bindings_path, &game_dir, &state.base);
+    reply(bindings::save(&target, bindings))
+}
+
+#[tauri::command]
+fn reset_bindings(
+    state: State<'_, Launcher>,
+    bindings_path: PathBuf,
+    game_dir: PathBuf,
+) -> Reply<bindings::BindingsPayload> {
+    let _lock = state.settings_io.lock().unwrap();
+    let target = bindings::resolve_path(&bindings_path, &game_dir, &state.base);
+    reply(bindings::reset(&target))
+}
+
+#[tauri::command]
+fn start_process(
+    app: AppHandle,
+    state: State<'_, Launcher>,
+    config: Config,
+    kind: process::Kind,
+    changes: Values,
+) -> Reply<()> {
+    let _operation = state
+        .operations
+        .try_lock()
+        .map_err(|_| "Runtime installation is in progress".to_owned())?;
+    let _settings = state.settings_io.lock().unwrap();
+    reply(state.runner.start(app, &state.base, config, kind, changes))
+}
+
+#[tauri::command]
+fn stop_process(state: State<'_, Launcher>) -> Reply<()> {
+    reply(state.runner.stop())
+}
+
+#[tauri::command]
+async fn runtime_status(larp_exe: PathBuf) -> Reply<Vec<runtimes::Status>> {
+    async_runtime::spawn_blocking(move || {
+        let root = process::runtime_dir(&larp_exe).ok();
+        runtimes::list(root.as_deref())
+    })
+    .await
+    .map_err(|error| error.to_string())
+}
+
+fn runtime_operation(
+    state: &Launcher,
+    exe: &Path,
+    action: impl FnOnce(&Path) -> Result<()>,
+) -> Result<Vec<runtimes::Status>> {
+    let _operation = state
+        .operations
+        .try_lock()
+        .map_err(|_| anyhow::anyhow!("An installation is already in progress"))?;
+    ensure!(
+        !state.runner.busy(),
+        "Stop the current LARP operation before installing runtimes"
+    );
+    let root = process::runtime_dir(exe)?;
+    action(&root)?;
+    Ok(runtimes::list(Some(&root)))
+}
+
+#[tauri::command]
+async fn install_runtimes(
+    app: AppHandle,
+    state: State<'_, Launcher>,
+    larp_exe: PathBuf,
+    id: Option<String>,
+) -> Reply<Vec<runtimes::Status>> {
+    let state = state.inner().clone();
+    async_runtime::spawn_blocking(move || {
+        reply(runtime_operation(&state, &larp_exe, |root| {
+            runtimes::install(&app, root, id.as_deref())
+        }))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn import_runtime(
+    app: AppHandle,
+    state: State<'_, Launcher>,
+    larp_exe: PathBuf,
+    id: String,
+    files: Vec<PathBuf>,
+) -> Reply<Vec<runtimes::Status>> {
+    let state = state.inner().clone();
+    async_runtime::spawn_blocking(move || {
+        reply(runtime_operation(&state, &larp_exe, |root| {
+            runtimes::import(&app, root, &id, &files)
+        }))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn check_update() -> Reply<updater::UpdateInfo> {
+    async_runtime::spawn_blocking(|| reply(updater::check()))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn install_update(
+    app: AppHandle,
+    state: State<'_, Launcher>,
+    larp_exe: PathBuf,
+) -> Reply<updater::UpdateInfo> {
+    let state = state.inner().clone();
+    async_runtime::spawn_blocking(move || {
+        reply((|| {
+            let _operation = state
+                .operations
+                .try_lock()
+                .map_err(|_| anyhow::anyhow!("Another installation or update is already in progress"))?;
+            ensure!(
+                !state.runner.busy(),
+                "Stop HYPERPORT before installing an update"
+            );
+            updater::install_and_restart(&app, &state.base, &larp_exe)
+        })())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn export_diagnostics(state: State<'_, Launcher>, larp_exe: PathBuf) -> Reply<String> {
+    let base = state.base.clone();
+    async_runtime::spawn_blocking(move || {
+        reply((|| {
+            config::validate_path("larpExe", &larp_exe)?;
+            let out_dir = base.join("reports");
+            fs::create_dir_all(&out_dir)?;
+            let output = process::command(&larp_exe)
+                .env("HYPERPORT_HOME", &base)
+                .arg("zip-logs")
+                .arg("--out")
+                .arg(&out_dir)
+                .output()
+                .context("Running Hyperport.exe zip-logs")?;
+            ensure!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+            Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+        })())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn validate_game(larp_exe: PathBuf, game_dir: PathBuf) -> Reply<String> {
+    async_runtime::spawn_blocking(move || {
+        reply((|| {
+            config::validate_path("larpExe", &larp_exe)?;
+            let output = process::command(&larp_exe)
+                .arg("validate-game")
+                .arg(&game_dir)
+                .output()
+                .context("Running Hyperport.exe validate-game")?;
+            ensure!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+            Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+        })())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn import_vodka_data(
+    state: State<'_, Launcher>,
+    larp_exe: PathBuf,
+    source_dir: PathBuf,
+    overwrite: bool,
+) -> Reply<String> {
+    let base = state.base.clone();
+    async_runtime::spawn_blocking(move || {
+        reply((|| {
+            config::validate_path("larpExe", &larp_exe)?;
+            let mut cmd = process::command(&larp_exe);
+            cmd.env("HYPERPORT_HOME", &base)
+                .arg("import-vodka")
+                .arg(&source_dir);
+            if overwrite {
+                cmd.arg("--overwrite");
+            }
+            let output = cmd.output().context("Running Hyperport.exe import-vodka")?;
+            ensure!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+            Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+        })())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+/// Community links the launcher may open. Only these fixed URLs are accepted.
+const COMMUNITY_LINKS: &[(&str, &str)] = &[
+    ("github", "https://github.com/mr-zetra/hyperport"),
+    ("github-releases", "https://github.com/mr-zetra/hyperport/releases"),
+    ("nvidia-driver", "https://www.nvidia.com/en-us/geforce/drivers/"),
+    ("vodka-repo", "https://github.com/skuza-oss/vodka"),
+    ("larp-repo", "https://github.com/larpcity/larp"),
+    ("minixs-repo", "https://github.com/Androtim/MiniXS"),
+    ("minixs-launcher-repo", "https://github.com/Androtim/MiniXS-Launcher"),
+    ("portwatch", "https://portwatch-vi.xyz/"),
+];
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ExtractedErrors {
+    scanned_files: usize,
+    error_count: usize,
+    lines: Vec<String>,
+    saved_path: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ModEntry {
+    name: String,
+    path: String,
+    kind: String,
+    enabled: bool,
+    source: String,
+}
+
+fn unix_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+fn sanitize_user_paths(line: &str) -> String {
+    let mut out = line.to_owned();
+    for var in ["USERPROFILE", "USERNAME"] {
+        if let Ok(val) = std::env::var(var)
+            && val.len() > 2
+        {
+            let tag = if var == "USERPROFILE" { "<USER_DIR>" } else { "<USER>" };
+            out = out.replace(&val, tag);
+        }
+    }
+    out
+}
+
+fn looks_like_error(line: &str) -> bool {
+    let lower = line.to_ascii_lowercase();
+    lower.contains("error")
+        || lower.contains("[err]")
+        || lower.contains("panic")
+        || lower.contains("unhandled exception")
+        || lower.contains("failed")
+        || lower.contains("0x887a")
+        || lower.contains("0xc000")
+        || lower.contains("fatal")
+        || lower.contains("device removed")
+}
+
+fn collect_log_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            collect_log_files(&p, out);
+        } else if p.is_file() {
+            out.push(p);
+        }
+    }
+}
+
+#[tauri::command]
+fn extract_error_logs(state: State<'_, Launcher>, extra_lines: Vec<String>) -> Reply<ExtractedErrors> {
+    reply((|| {
+        let logs_dir = state.base.join("logs");
+        let reports_dir = state.base.join("reports");
+        fs::create_dir_all(&logs_dir)?;
+        fs::create_dir_all(&reports_dir)?;
+
+        let mut files = Vec::new();
+        collect_log_files(&logs_dir, &mut files);
+        files.sort();
+
+        let mut extracted: Vec<String> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for file in &files {
+            if let Ok(text) = fs::read_to_string(file) {
+                let tag = file.file_name().unwrap_or_default().to_string_lossy();
+                for raw in text.lines() {
+                    if looks_like_error(raw) {
+                        let line = format!("[{tag}] {}", sanitize_user_paths(raw.trim()));
+                        if seen.insert(line.clone()) {
+                            extracted.push(line);
+                        }
+                    }
+                }
+            }
+        }
+        for raw in extra_lines {
+            if looks_like_error(&raw) {
+                let line = format!("[console] {}", sanitize_user_paths(raw.trim()));
+                if seen.insert(line.clone()) {
+                    extracted.push(line);
+                }
+            }
+        }
+        if extracted.len() > 400 {
+            let start = extracted.len() - 400;
+            extracted = extracted.split_off(start);
+        }
+
+        let report_path = reports_dir.join(format!("hyperport-errors-{}.txt", unix_secs()));
+        let body = if extracted.is_empty() {
+            "No errors detected across launcher/runtime logs or active console output.\r\n".to_owned()
+        } else {
+            extracted.join("\r\n") + "\r\n"
+        };
+        fs::write(&report_path, body)?;
+
+        Ok(ExtractedErrors {
+            scanned_files: files.len(),
+            error_count: extracted.len(),
+            lines: extracted,
+            saved_path: report_path.to_string_lossy().into_owned(),
+        })
+    })())
+}
+
+#[tauri::command]
+fn download_logs_bundle(state: State<'_, Launcher>, console_text: String) -> Reply<String> {
+    reply((|| {
+        let logs_dir = state.base.join("logs");
+        let reports_dir = state.base.join("reports");
+        fs::create_dir_all(&logs_dir)?;
+        fs::create_dir_all(&reports_dir)?;
+
+        let mut files = Vec::new();
+        collect_log_files(&logs_dir, &mut files);
+        files.sort();
+
+        let mut bundle = String::new();
+        bundle.push_str("=== HYPERPORT LAUNCHER & RUNTIME LOGS ===\r\n");
+        if !console_text.trim().is_empty() {
+            bundle.push_str("\r\n--- Active Console Output ---\r\n");
+            for line in console_text.lines() {
+                bundle.push_str(&sanitize_user_paths(line));
+                bundle.push_str("\r\n");
+            }
+        }
+        for file in files {
+            if let Ok(text) = fs::read_to_string(&file) {
+                bundle.push_str(&format!("\r\n--- {} ---\r\n", file.file_name().unwrap_or_default().to_string_lossy()));
+                for line in text.lines() {
+                    bundle.push_str(&sanitize_user_paths(line));
+                    bundle.push_str("\r\n");
+                }
+            }
+        }
+
+        let out_path = reports_dir.join(format!("hyperport-logs-{}.log", unix_secs()));
+        fs::write(&out_path, bundle)?;
+        Ok(out_path.to_string_lossy().into_owned())
+    })())
+}
+
+fn scan_mods_dir(dir: &Path, source: &str, out: &mut Vec<ModEntry>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut paths: Vec<PathBuf> = Vec::new();
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_file() {
+            paths.push(p);
+        } else if p.is_dir()
+            && let Ok(sub) = fs::read_dir(&p)
+        {
+            for child in sub.flatten() {
+                if child.path().is_file() {
+                    paths.push(child.path());
+                }
+            }
+        }
+    }
+    paths.sort();
+    for p in paths {
+        let fname = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let lower = fname.to_ascii_lowercase();
+        let (kind, enabled) = if lower.ends_with(".asi") {
+            ("ASI Script", true)
+        } else if lower.ends_with(".dll") {
+            ("Native DLL", true)
+        } else if lower.ends_with(".asi.disabled") {
+            ("ASI Script", false)
+        } else if lower.ends_with(".dll.disabled") {
+            ("Native DLL", false)
+        } else {
+            continue;
+        };
+        let clean_name = fname.strip_suffix(".disabled").unwrap_or(&fname).to_owned();
+        out.push(ModEntry {
+            name: clean_name,
+            path: p.to_string_lossy().into_owned(),
+            kind: kind.to_owned(),
+            enabled,
+            source: source.to_owned(),
+        });
+    }
+}
+
+#[tauri::command]
+fn list_mods(state: State<'_, Launcher>, larp_exe: PathBuf) -> Reply<Vec<ModEntry>> {
+    reply((|| {
+        let zetra_mods = state.base.join("mods");
+        fs::create_dir_all(&zetra_mods)?;
+        let mut entries = Vec::new();
+        scan_mods_dir(&zetra_mods, "Zetra Mods", &mut entries);
+        if let Ok(runtime_dir) = process::runtime_dir(&larp_exe) {
+            let rt_mods = runtime_dir.join("mods");
+            if rt_mods != zetra_mods && rt_mods.is_dir() {
+                scan_mods_dir(&rt_mods, "Runtime Mods", &mut entries);
+            }
+        }
+        Ok(entries)
+    })())
+}
+
+#[tauri::command]
+fn toggle_mod(state: State<'_, Launcher>, larp_exe: PathBuf, path: PathBuf, enable: bool) -> Reply<()> {
+    reply((|| {
+        let canon = fs::canonicalize(&path).context("Locating mod file")?;
+        let mut allowed_roots = vec![fs::canonicalize(state.base.join("mods"))?];
+        if let Ok(rt) = process::runtime_dir(&larp_exe)
+            && rt.join("mods").is_dir()
+        {
+            allowed_roots.push(fs::canonicalize(rt.join("mods"))?);
+        }
+        ensure!(
+            allowed_roots.iter().any(|root| canon.starts_with(root)),
+            "Refusing to modify files outside Hyperport mods folders"
+        );
+        let name = canon
+            .file_name()
+            .context("Invalid mod file name")?
+            .to_string_lossy()
+            .into_owned();
+        let new_name = if enable {
+            name.strip_suffix(".disabled").unwrap_or(&name).to_owned()
+        } else if !name.ends_with(".disabled") {
+            format!("{name}.disabled")
+        } else {
+            name
+        };
+        let target = canon.with_file_name(new_name);
+        if target != canon {
+            fs::rename(&canon, &target).context("Updating mod enabled state")?;
+        }
+        Ok(())
+    })())
+}
+
+#[tauri::command]
+fn install_mod_file(state: State<'_, Launcher>, source_file: PathBuf) -> Reply<String> {
+    reply((|| {
+        ensure!(source_file.is_file(), "Select a valid .dll or .asi mod file");
+        let ext = source_file
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        ensure!(
+            ext == "dll" || ext == "asi",
+            "Universal mod loader accepts .dll or .asi files"
+        );
+        let mods_dir = state.base.join("mods");
+        fs::create_dir_all(&mods_dir)?;
+        let fname = source_file.file_name().context("Mod file needs a name")?;
+        let dest = mods_dir.join(fname);
+        fs::copy(&source_file, &dest).context("Copying mod file into Hyperport mods folder")?;
+        Ok(dest.to_string_lossy().into_owned())
+    })())
+}
+
+/// The folder `vodka.exe` runs from (its runtimes, the MFG ini), or the
+/// launcher's own folder when vodka.exe is not chosen yet.
+fn runtime_root(state: &Launcher, config: &Config) -> PathBuf {
+    process::runtime_dir(&config.paths.larp_exe).unwrap_or_else(|_| state.base.clone())
+}
+
+#[tauri::command]
+async fn pc_checks(state: State<'_, Launcher>, config: Config, console: String, texture: String) -> Reply<Vec<pcsetup::Check>> {
+    let root = runtime_root(&state, &config);
+    async_runtime::spawn_blocking(move || pcsetup::run_checks(&config, &root, &console, &texture))
+        .await
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+async fn pc_fix(state: State<'_, Launcher>, config: Config, id: String) -> Reply<String> {
+    let root = runtime_root(&state, &config);
+    let result = async_runtime::spawn_blocking(move || pcsetup::apply(&id, &config, &root))
+        .await
+        .map_err(|error| error.to_string())?;
+    reply(result)
+}
+
+#[tauri::command]
+fn find_saves(data_dir: PathBuf, extra: Option<PathBuf>) -> Vec<pcsetup::SaveSource> {
+    pcsetup::find_saves(&data_dir, extra.as_deref())
+}
+
+#[tauri::command]
+fn import_saves(state: State<'_, Launcher>, source: PathBuf, data_dir: PathBuf) -> Reply<String> {
+    // Match start_process's lock order and hold both locks through the swap.
+    let _operation = state
+        .operations
+        .try_lock()
+        .map_err(|_| "Another launcher operation is in progress".to_owned())?;
+    let _settings = state.settings_io.lock().unwrap();
+    if state.runner.busy() {
+        return Err("Stop the current operation before importing saves.".into());
+    }
+    reply(save_import::import_saves(&source, &data_dir))
+}
+
+#[tauri::command]
+fn open_link(name: String) -> Reply<()> {
+    reply((|| {
+        let url = COMMUNITY_LINKS
+            .iter()
+            .find(|(key, _)| *key == name)
+            .map(|(_, url)| *url)
+            .context("Unknown link")?;
+        let explorer = std::env::var_os("WINDIR")
+            .map(PathBuf::from)
+            .context("The Windows folder could not be located")?
+            .join("explorer.exe");
+        process::command(explorer)
+            .arg(url)
+            .spawn()
+            .context("Opening the link in your browser")?;
+        Ok(())
+    })())
+}
+
+#[tauri::command]
+fn open_logs(state: State<'_, Launcher>) -> Reply<()> {
+    reply((|| {
+        let logs = state.base.join("logs");
+        fs::create_dir_all(&logs).context("Creating the logs folder")?;
+        let explorer = std::env::var_os("WINDIR")
+            .map(PathBuf::from)
+            .context("The Windows folder could not be located")?
+            .join("explorer.exe");
+        process::command(explorer)
+            .arg(logs)
+            .spawn()
+            .context("Opening the logs folder")?;
+        Ok(())
+    })())
+}
+
+#[used]
+static BUILD_ID: &str = concat!("HYPERPORT-BUILD-ID:", env!("HYPERPORT_BUILD_ID"), ";");
+
+fn zetra_appdata_root(app: &tauri::App) -> Result<PathBuf> {
+    if let Some(appdata) = std::env::var_os("APPDATA").filter(|v| !v.is_empty()) {
+        return Ok(PathBuf::from(appdata).join("Zetra").join("Launcher"));
+    }
+    Ok(app.path().app_config_dir()?)
+}
+
+fn ensure_launcher_dirs(base: &Path) -> Result<()> {
+    for rel in [
+        "config",
+        "profiles/auto",
+        "profiles/low-memory",
+        "profiles/balanced",
+        "profiles/quality",
+        "profiles/custom",
+        "data",
+        "cache/shaders/translated",
+        "cache/shaders/replacement",
+        "cache/shaders/compiled",
+        "cache/pipelines/graphics",
+        "cache/pipelines/compute",
+        "cache/pipelines/raytracing",
+        "cache/pipelines/warmup",
+        "cache/graphics/textures",
+        "cache/graphics/geometry",
+        "cache/graphics/metadata",
+        "cache/assets/indexes",
+        "cache/assets/manifests",
+        "cache/runtime",
+        "cache/launcher",
+        "cache/downloads",
+        "logs/launcher",
+        "logs/runtime",
+        "logs/shader",
+        "logs/gpu",
+        "logs/crash",
+        "mods",
+        "dlls",
+        "reports",
+        "temp",
+        "backups",
+        "webview",
+    ] {
+        fs::create_dir_all(base.join(rel))?;
+    }
+    Ok(())
+}
+
+fn main() {
+    std::hint::black_box(BUILD_ID);
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            updater::cleanup_old_launcher();
+            let portable = std::env::current_exe()
+                .ok()
+                .and_then(|exe| exe.parent().map(Path::to_owned))
+                .filter(|dir| portable_directory(dir));
+            let base = if let Some(dir) = portable {
+                dir
+            } else {
+                zetra_appdata_root(app)?
+            };
+            ensure_launcher_dirs(&base)?;
+            let webview_data = base.join("webview");
+            app.manage(Launcher {
+                base,
+                operations: Arc::default(),
+                settings_io: Arc::default(),
+                runner: process::Runner::default(),
+            });
+            let window = &app.config().app.windows[0];
+            tauri::WebviewWindowBuilder::from_config(app, window)?
+                .maximizable(false)
+                .fullscreen(false)
+                .data_directory(webview_data)
+                .build()?;
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if matches!(event, WindowEvent::CloseRequested { .. }) {
+                let _ = window.state::<Launcher>().runner.stop();
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            bootstrap,
+            hardware_info,
+            check_path,
+            save_config,
+            load_settings,
+            save_settings,
+            load_bindings,
+            save_bindings,
+            reset_bindings,
+            start_process,
+            stop_process,
+            runtime_status,
+            install_runtimes,
+            import_runtime,
+            check_update,
+            install_update,
+            export_diagnostics,
+            extract_error_logs,
+            download_logs_bundle,
+            list_mods,
+            toggle_mod,
+            install_mod_file,
+            validate_game,
+            import_vodka_data,
+            open_logs,
+            open_link,
+            pc_checks,
+            pc_fix,
+            find_saves,
+            import_saves,
+        ])
+        .run(tauri::generate_context!())
+        .expect("HYPERPORT Launcher failed to start");
+}
+
+fn portable_directory(dir: &Path) -> bool {
+    dir.join("launcher-config.json").is_file()
+        || dir.join("hyperport-portable.txt").is_file()
+        || dir.join("vodka-portable.txt").is_file()
+}
+
+#[test]
+fn portable_mode_accepts_a_marker_or_an_existing_configuration() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    assert!(!portable_directory(dir));
+    let marker = dir.join("hyperport-portable.txt");
+    fs::write(&marker, b"").unwrap();
+    assert!(portable_directory(dir));
+    assert!(!dir.join("launcher-config.json").exists());
+    fs::remove_file(&marker).unwrap();
+    fs::create_dir(&marker).unwrap();
+    assert!(!portable_directory(dir));
+    fs::write(dir.join("launcher-config.json"), b"{}").unwrap();
+    assert!(portable_directory(dir));
+}

@@ -1,0 +1,10 @@
+/target/
+/target-probe/
+/dist/
+/launcher/node_modules/
+/launcher/dist/
+/launcher/src-tauri/target/
+*.log
+*.cmd
+HYPERPORT_CHAT_EXPORT.md
+docs/GAME_READ_ONLY_AUDIT.md
