@@ -517,6 +517,11 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     if let Some(cap) = launch.dstorage_cache_gb {
         child.env("LARP_DSTORAGE_CACHE_GB", cap.to_string());
     }
+    if matches!(launch.virtual_memory.as_str(), "balanced" | "high") {
+        child.env("HYPERPORT_VIRTUAL_MEMORY", &launch.virtual_memory);
+    } else {
+        child.env("HYPERPORT_VIRTUAL_MEMORY", "auto");
+    }
 
     child
         .arg("run")
@@ -1466,6 +1471,10 @@ mod tests {
         for key in &set {
             assert!(is_managed_larp_env(key), "{key} is set by prepare_command but not managed");
         }
+        assert!(
+            child.get_envs().any(|(k, v)| k == "HYPERPORT_VIRTUAL_MEMORY" && v.is_some()),
+            "HYPERPORT_VIRTUAL_MEMORY should be propagated by prepare_command"
+        );
     }
 
     #[test]

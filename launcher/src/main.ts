@@ -75,6 +75,7 @@ import type {
   SprintMode,
   StoredLogLine,
   Tab,
+  UpdateChannel,
   UpdateInfo,
   UpdateProgress,
   Values,
@@ -146,6 +147,8 @@ let updateChecking = false
 let updateInstalling = false
 let updateProgress: UpdateProgress | undefined
 let updateDismissed = false
+let updatePanelOpen = false
+let pendingPlayAfterShaders: string | null = null
 let packages: Package[] = []
 let runtimesChecked = false
 let runtimeRequest = 0
@@ -1600,6 +1603,7 @@ function renderUpscalingCallout(): string {
           </p>
         </div>
         <div class="callout-actions">
+          <button type="button" class="btn sm" data-action="apply-native-preset">${tx('Apply Native 60 FPS (No Upscaling)')}</button>
           <button type="button" class="btn sm primary" data-action="apply-best-preset">${tx('Apply FSR 2× Setup')}</button>
         </div>
       </div>`
@@ -1611,10 +1615,11 @@ function renderUpscalingCallout(): string {
       <div class="callout-body">
         <span class="callout-icon">${icons.spark}</span>
         <p class="callout-text">
-          ${t('Use DLSS frame generation for smoother motion on RTX cards.')}
+          ${t('Choose Native Smooth 60 FPS (zero upscaling/frame gen) or DLSS frame generation for RTX.')}
         </p>
       </div>
       <div class="callout-actions">
+        <button type="button" class="btn sm" data-action="apply-native-preset">${tx('Apply Native 60 FPS (No Upscaling)')}</button>
         ${
           needsInstall
             ? `<button type="button" class="btn sm primary" data-action="install-dlss-fg">${icons.download}<span>${tx('Install DLSS FG + MFG')}</span></button>`
@@ -2249,10 +2254,74 @@ function drawSettingsTabContent(): void {
   }
 
   if (settingsTab === 'game') {
+    const verSummary = boot.clientVersion
+      ? t('Launcher v{0} · Client v{1}', boot.appVersion, boot.clientVersion)
+      : t('Launcher v{0} · Client runtime not set', boot.appVersion)
+    const ch = config.updateChannel === 'rc' ? 'rc' : 'stable'
+    const stableVerLabel = updateInfo?.latestStableVersion ? `v${updateInfo.latestStableVersion}` : t('Not published')
+    const rcVerLabel = updateInfo?.latestRcVersion ? `v${updateInfo.latestRcVersion}` : t('None')
+    const heapMode =
+      config.launch.streamBudget === 1024
+        ? '1024'
+        : config.launch.streamBudget === 2048
+          ? '2048'
+          : 'auto'
     host.innerHTML = `
       ${renderAppearanceSection()}
       <div class="flat-rows">
         ${gameTabLaunchFields.map(renderFieldByKey).join('')}
+      </div>
+      <div class="adv-section">
+        <h3 class="adv-section-title">${esc(t('3-Memory & Heap Allocation (VRAM · RAM · Virtual Memory)'))}</h3>
+        <div class="flat-rows">
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-label-row">
+                <span class="setting-label">${tx('Texture & Stream Heap Target')}</span>
+              </div>
+              <p class="setting-desc">${tx('Balances GPU stream categories & mip cache while keeping the native ~3.8 GiB required pool intact so loading never stalls. Pair with Virtual Memory Allocation above.')}</p>
+            </div>
+            <div class="setting-control-cell">
+              <div class="segmented" role="radiogroup" aria-label="${tx('Texture & Stream Heap Target')}">
+                <button type="button" class="seg-btn" data-heap-preset="auto" aria-pressed="${heapMode === 'auto'}">${tx('Auto')}</button>
+                <button type="button" class="seg-btn" data-heap-preset="2048" aria-pressed="${heapMode === '2048'}">${tx('2048 MB Balanced')}</button>
+                <button type="button" class="seg-btn" data-heap-preset="1024" aria-pressed="${heapMode === '1024'}">${tx('1024 MB Compact')}</button>
+              </div>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-label-row">
+                <span class="setting-label">${tx('Native Smooth Preset (No AI Upscaling / No FG)')}</span>
+              </div>
+              <p class="setting-desc">${tx('Uncaps 60 FPS native rendering, disables blur/DOF/heat-haze, and trims crowd/traffic/draw CPU load for steadier 1% lows.')}</p>
+            </div>
+            <div class="setting-control-cell">
+              <button type="button" class="btn sm primary" data-action="apply-native-preset">${icons.spark}<span>${tx('Apply Native 60 FPS')}</span></button>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="adv-section">
+        <h3 class="adv-section-title">${esc(t('Updates & Release Channel'))}</h3>
+        <div class="flat-rows">
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-label-row">
+                <span class="setting-label">${tx('Update Channel')}</span>
+                ${updateInfo?.isTester ? `<span class="hp-tester-pill">${tx('Tester Build')}</span>` : ''}
+              </div>
+              <p class="setting-desc">${esc(verSummary)} · ${tx('Latest Stable: {0} · Latest Test (RC 1–5): {1}', stableVerLabel, rcVerLabel)}</p>
+            </div>
+            <div class="setting-control-cell">
+              <div class="segmented" role="radiogroup" aria-label="${tx('Update Channel')}">
+                <button type="button" class="seg-btn" data-update-channel="stable" aria-pressed="${ch === 'stable'}">${tx('Stable (Latest)')}</button>
+                <button type="button" class="seg-btn" data-update-channel="rc" aria-pressed="${ch === 'rc'}">${tx('Test Builds (RC 1–5)')}</button>
+              </div>
+              <button type="button" class="btn sm" data-action="check-update">${icons.refresh}<span>${tx('Check updates')}</span></button>
+            </div>
+          </div>
+        </div>
       </div>
       <div class="adv-section">
         <h3 class="adv-section-title">${esc(t('Paths & Driver Profile'))}</h3>
@@ -3204,7 +3273,7 @@ async function pickPath(key: keyof Paths | 'mfgUnlocker'): Promise<void> {
   if (typeof chosen === 'string') await changePath(key, chosen)
 }
 
-async function launchProcess(kind: ProcessKind): Promise<void> {
+async function launchProcess(kind: ProcessKind, skipShaderAutoGate = false): Promise<void> {
   if (isBusyProcess() || runtimeBusy) return
   if (kind === 'play' && !ready) return
   starting = true
@@ -3215,8 +3284,21 @@ async function launchProcess(kind: ProcessKind): Promise<void> {
   try {
     await flushSettingWrites()
     await Promise.all([configQueue, settingsQueue])
-    await invoke<void>('start_process', { config, kind, changes: {} })
+
+    let effectiveKind = kind
+    if (kind === 'play' && !skipShaderAutoGate) {
+      const stamp = await invoke<string>('runtime_stamp', { larpExe: config.paths.larpExe }).catch(() => '')
+      if (stamp && config.preparedRuntimeStamp !== stamp) {
+        pendingPlayAfterShaders = stamp
+        effectiveKind = 'shaders'
+        resetLiveMetrics('shaders')
+        setNotice(t('First launch on this Hyperport build: preparing shaders & pipeline cache first, then launching automatically…'))
+      }
+    }
+
+    await invoke<void>('start_process', { config, kind: effectiveKind, changes: {} })
   } catch (error) {
+    if (kind === 'play') pendingPlayAfterShaders = null
     telemetry.startedAt = null
     setNotice(error, true)
   } finally {
@@ -3412,6 +3494,61 @@ function handleLaunchInput(target: HTMLInputElement | HTMLSelectElement, key: ke
   setLaunchOptionValue(key, value)
 }
 
+function applyNativePreset(): void {
+  pendingSettingWrites.upscaler = 'off'
+  pendingSettingWrites.frame_generation = 'off'
+  pendingSettingWrites.frame_generator = 'default'
+  pendingSettingWrites.frame_rate = '60'
+  pendingSettingWrites.motion_blur = 'off'
+  pendingSettingWrites.depth_of_field = 'off'
+  pendingSettingWrites.heat_haze = 'off'
+  pendingSettingWrites.draw_scale = '80%'
+  pendingSettingWrites.crowd_density = '75%'
+  pendingSettingWrites.traffic_density = '75%'
+  if (isNvidiaGpu()) {
+    pendingSettingWrites.reflex = 'on'
+    values.reflex = 'on'
+  }
+  values.upscaler = 'off'
+  values.frame_generation = 'off'
+  values.frame_generator = 'default'
+  values.frame_rate = '60'
+  values.motion_blur = 'off'
+  values.depth_of_field = 'off'
+  values.heat_haze = 'off'
+  values.draw_scale = '80%'
+  values.crowd_density = '75%'
+  values.traffic_density = '75%'
+  void flushSettingWrites(t('Native 60 FPS Smooth preset applied (no AI upscaling or FG)'))
+  refreshSettingsViewPreservingFocus()
+}
+
+function applyHeapPreset(mode: 'auto' | '1024' | '2048'): void {
+  if (mode === '1024') {
+    config.launch.streamBudget = 1024
+    config.launch.keptMipsMb = 512
+    config.launch.virtualMemory = 'high'
+    pendingSettingWrites.texture_detail = '1 level down'
+    values.texture_detail = '1 level down'
+    void flushSettingWrites(t('Texture detail: -1 Level'))
+    void saveConfig(t('Heap: 1024 MB Compact + High Virtual Memory')).catch(() => undefined)
+  } else if (mode === '2048') {
+    config.launch.streamBudget = 2048
+    config.launch.keptMipsMb = 1024
+    config.launch.virtualMemory = 'balanced'
+    pendingSettingWrites.texture_detail = 'default'
+    values.texture_detail = 'default'
+    void flushSettingWrites(t('Texture detail: Full'))
+    void saveConfig(t('Heap: 2048 MB Balanced + Balanced Virtual Memory')).catch(() => undefined)
+  } else {
+    config.launch.streamBudget = null
+    config.launch.keptMipsMb = null
+    config.launch.virtualMemory = 'auto'
+    void saveConfig(t('Heap: Auto')).catch(() => undefined)
+  }
+  refreshSettingsViewPreservingFocus()
+}
+
 function applyBestPreset(): void {
   const nvidia = isNvidiaGpu()
   if (nvidia) {
@@ -3589,6 +3726,8 @@ async function applySetupFix(id: string): Promise<boolean> {
       await invoke<void>('open_link', { name: 'github-releases' })
     } else if (id === 'driver') {
       await invoke<void>('open_link', { name: 'nvidia-driver' })
+    } else if (id === 'vcredist') {
+      await invoke<void>('open_link', { name: 'vcredist-x64' })
     } else {
       setupResults[id] = await invoke<string>('pc_fix', { config, id })
     }
@@ -3603,7 +3742,7 @@ async function applySetupFix(id: string): Promise<boolean> {
 
 // Opening links and removing files require an explicit click on their own row.
 function isBulkSetupFix(check: SetupCheck): boolean {
-  return Boolean(check.fix) && !['gpu', 'driver', 'shaders'].includes(check.id)
+  return Boolean(check.fix) && !['gpu', 'driver', 'shaders', 'vcredist'].includes(check.id)
 }
 
 async function applyAllSetupFixes(): Promise<void> {
@@ -3818,6 +3957,9 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
     }
     case 'apply-best-preset':
       applyBestPreset()
+      break
+    case 'apply-native-preset':
+      applyNativePreset()
       break
     case 'install-dlss-fg': {
       const stack = dlssFgStackState()
@@ -4054,6 +4196,7 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       break
     case 'dismiss-update':
       updateDismissed = true
+      updatePanelOpen = false
       drawUpdateUi()
       break
   }
@@ -4063,8 +4206,36 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
  * Auto-Updater (GitHub Releases, git.gtahub.st mirror)
  * ============================================================================ */
 
+function renderWhatsNewCols(info: UpdateInfo): string {
+  const cols: [string, string[]][] = [
+    [t('Launcher'), info.launcherNotes],
+    [t('Client Runtime'), info.clientNotes],
+    [t('Fixes & Optimizations'), info.fixes],
+    [t('Contributors'), info.contributors],
+  ]
+  const filled = cols.filter(([, items]) => items && items.length > 0)
+  if (!filled.length) {
+    const plain = (info.notes ?? '').trim()
+    return plain ? `<div class="hp-whats-new"><p class="runtime-detail">${esc(plain)}</p></div>` : ''
+  }
+  return `
+    <div class="hp-whats-new">
+      ${filled
+        .map(
+          ([title, items]) => `
+          <div class="hp-whats-new-col">
+            <h4>${esc(title)}</h4>
+            <ul>${items.map(item => `<li>${esc(item)}</li>`).join('')}</ul>
+          </div>`,
+        )
+        .join('')}
+    </div>`
+}
+
 function drawUpdateUi(): void {
   const version = boot?.appVersion || '0.1.0'
+  const clientVer = updateInfo?.clientVersion ?? boot?.clientVersion ?? null
+  const chipVer = clientVer && clientVer !== version ? `L${version} · C${clientVer}` : `v${version}`
   const railBtn = el<HTMLButtonElement>('rail-update-btn')
   if (railBtn) {
     railBtn.disabled = updateChecking || updateInstalling
@@ -4072,19 +4243,22 @@ function drawUpdateUi(): void {
     if (updateInstalling) {
       railBtn.innerHTML = `<span class="dot live"></span><span class="rail-update-label">${tx('Updating…')}</span>`
     } else if (updateChecking) {
-      railBtn.innerHTML = `<span class="rail-update-ver">v${esc(version)}</span><span class="rail-update-label">${tx('Checking…')}</span>`
+      railBtn.innerHTML = `<span class="rail-update-ver">${esc(chipVer)}</span><span class="rail-update-label">${tx('Checking…')}</span>`
     } else if (updateInfo?.updateAvailable) {
       railBtn.innerHTML = `<span class="dot live"></span><span class="rail-update-label">${tx('Update v{0}', updateInfo.latestVersion)}</span>`
-      railBtn.title = t('HYPERPORT v{0} is available — click to install', updateInfo.latestVersion)
+      railBtn.title = t('HYPERPORT v{0} is available — click to inspect & install', updateInfo.latestVersion)
+    } else if (updateInfo?.isTester) {
+      railBtn.innerHTML = `<span class="rail-update-ver">${esc(chipVer)}</span><span class="rail-update-label">${tx('Tester')}</span>`
+      railBtn.title = t('Tester build ({0}) — click to view channel & GitHub release info', chipVer)
     } else {
-      railBtn.innerHTML = `<span class="rail-update-ver">v${esc(version)}</span><span class="rail-update-label">${tx('Check updates')}</span>`
-      railBtn.title = t('HYPERPORT v{0} — check for updates (GitHub mr-zetra/hyperport)', version)
+      railBtn.innerHTML = `<span class="rail-update-ver">${esc(chipVer)}</span><span class="rail-update-label">${tx('Check updates')}</span>`
+      railBtn.title = t('HYPERPORT ({0}) — check for updates on GitHub (mr-zetra/hyperport)', chipVer)
     }
   }
 
   const banner = el('update-banner')
   if (!banner) return
-  const show = updateInstalling || (Boolean(updateInfo?.updateAvailable) && !updateDismissed)
+  const show = updateInstalling || ((Boolean(updateInfo?.updateAvailable) || updatePanelOpen) && !updateDismissed)
   banner.hidden = !show
   if (!show) return
 
@@ -4112,22 +4286,44 @@ function drawUpdateUi(): void {
     return
   }
 
-  if (updateInfo?.updateAvailable) {
+  if (updateInfo) {
+    const chLabel = updateInfo.channel === 'rc' ? t('Test Builds (RC 1–5)') : t('Stable')
+    const clientSummary = updateInfo.clientVersion ? ` · ${t('Client')} v${updateInfo.clientVersion}` : ''
+    const stableText = updateInfo.latestStableVersion ? `v${updateInfo.latestStableVersion}` : t('Not published')
+    const rcText = updateInfo.latestRcVersion ? `v${updateInfo.latestRcVersion}` : t('None')
     const sizeText = updateInfo.assetSize ? ` · ${formatBytes(updateInfo.assetSize)}` : ''
     const busy = isBusyProcess() || runtimeBusy
+    const headline = updateInfo.updateAvailable
+      ? tx('HYPERPORT v{0} is available', updateInfo.latestVersion)
+      : updateInfo.isTester
+        ? tx('Tester Build · {0}', updateInfo.releaseName)
+        : tx('HYPERPORT is up to date (v{0})', updateInfo.currentVersion)
+    const subline = updateInfo.updateAvailable
+      ? tx('Launcher v{0}{1}{2} · Active: {3} · Stable: {4} · Test RC: {5}', updateInfo.currentVersion, clientSummary, sizeText, chLabel, stableText, rcText)
+      : tx('Launcher v{0}{1} · Stable: {2} · Test RC: {3} · First launch auto-prepares shaders & keeps saves/caches', updateInfo.currentVersion, clientSummary, stableText, rcText)
+
     banner.innerHTML = `
       <div class="update-banner-head">
         <div class="update-banner-copy">
-          <strong>${tx('HYPERPORT v{0} is available', updateInfo.latestVersion)}</strong>
-          <small>${tx('Installed v{0}{1} · Verified with SHA-256 from {2}', updateInfo.currentVersion, sizeText, updateInfo.source ?? 'GitHub')}</small>
+          <div class="hp-update-ver-row">
+            <strong>${headline}</strong>
+            ${updateInfo.isTester ? `<span class="hp-tester-pill">${tx('Tester Build')}</span>` : ''}
+          </div>
+          <small>${esc(subline)}</small>
         </div>
         <div class="update-banner-actions">
-          <button type="button" class="btn sm ghost" data-action="dismiss-update">${tx('Later')}</button>
-          <button type="button" class="btn sm primary" data-action="install-update"${busy ? ' disabled' : ''}>
-            <span>${tx('Update & Restart')}</span>
-          </button>
+          <button type="button" class="btn sm ghost" data-action="dismiss-update">${tx(updateInfo.updateAvailable ? 'Later' : 'Close')}</button>
+          <button type="button" class="btn sm" data-action="open-link" data-link="github-releases">${tx('Releases')}</button>
+          ${
+            updateInfo.updateAvailable
+              ? `<button type="button" class="btn sm primary" data-action="install-update"${busy ? ' disabled' : ''}>
+                  <span>${tx('Update & Restart')}</span>
+                </button>`
+              : ''
+          }
         </div>
-      </div>`
+      </div>
+      ${renderWhatsNewCols(updateInfo)}`
   }
 }
 
@@ -4135,24 +4331,36 @@ async function checkForUpdates(manual: boolean): Promise<void> {
   if (updateChecking || updateInstalling) return
   if (manual && updateInfo?.updateAvailable && updateDismissed) {
     updateDismissed = false
+    updatePanelOpen = true
     drawUpdateUi()
     return
   }
   updateChecking = true
   drawUpdateUi()
   try {
-    const info = await invoke<UpdateInfo>('check_update')
+    const info = await invoke<UpdateInfo>('check_update', {
+      channel: config.updateChannel || 'stable',
+      larpExe: config.paths.larpExe || null,
+    })
     updateInfo = info
     if (info.updateAvailable) {
       updateDismissed = false
+      updatePanelOpen = true
     } else if (manual) {
-      setNotice(t('HYPERPORT v{0} is up to date.', info.currentVersion))
+      updateDismissed = false
+      updatePanelOpen = true
+      if (info.isTester) {
+        setNotice(t('Tester build active — local Launcher/Client version is ahead of the published GitHub release.'))
+      } else {
+        setNotice(t('HYPERPORT v{0} is up to date.', info.currentVersion))
+      }
     }
   } catch (error) {
     if (manual) setNotice(error, true)
   } finally {
     updateChecking = false
     drawUpdateUi()
+    if (tab === 'Settings' && settingsTab === 'game') drawSettingsTabContent()
   }
 }
 
@@ -4171,7 +4379,10 @@ async function installUpdate(): Promise<void> {
   updateProgress = { stage: 'checking', message: 'Starting update…', bytes: 0, total: null }
   updateChrome()
   try {
-    await invoke<UpdateInfo>('install_update', { larpExe: config.paths.larpExe })
+    await invoke<UpdateInfo>('install_update', {
+      larpExe: config.paths.larpExe,
+      channel: config.updateChannel || 'stable',
+    })
   } catch (error) {
     updateInstalling = false
     updateProgress = undefined
@@ -4243,6 +4454,17 @@ function wireEvents(): void {
         drawSettingsTabContent()
         void persistBindings(t('Vehicle auto-center saved'))
         return
+      } else if (button.dataset.heapPreset) {
+        const mode = button.dataset.heapPreset
+        if (mode === '1024' || mode === '2048' || mode === 'auto') {
+          applyHeapPreset(mode)
+        }
+      } else if (button.dataset.updateChannel) {
+        const nextCh = button.dataset.updateChannel === 'rc' ? 'rc' : 'stable'
+        config.updateChannel = nextCh
+        await saveConfig(nextCh === 'rc' ? t('Update channel: Test Builds (RC 1–5)') : t('Update channel: Stable'))
+        drawSettingsTabContent()
+        void checkForUpdates(false)
       } else if (button.dataset.jumpSettings) {
         capturingBind = null
         settingsTab = button.dataset.jumpSettings as SettingsTab
@@ -4760,12 +4982,31 @@ async function main(): Promise<void> {
         stopping = false
         telemetry.startedAt = null
         if (process.failed && process.message) {
+          if (process.kind === 'shaders') pendingPlayAfterShaders = null
           const refined = refineFailureNotice(process.message)
           setNotice(refined.text, true, refined.actions)
         } else {
           setNotice(process.message, process.failed)
         }
         if (process.kind === 'play') void refreshSettings()
+        if (process.kind === 'shaders' && !process.failed) {
+          const chainedStamp = pendingPlayAfterShaders
+          pendingPlayAfterShaders = null
+          void (async () => {
+            const stamp =
+              chainedStamp ||
+              (await invoke<string>('runtime_stamp', { larpExe: config.paths.larpExe }).catch(() => ''))
+            if (stamp && config.preparedRuntimeStamp !== stamp) {
+              config.preparedRuntimeStamp = stamp
+              await saveConfig(t('Shader stamp updated')).catch(() => undefined)
+            }
+            if (chainedStamp) {
+              await launchProcess('play', true)
+            }
+          })()
+        } else if (process.kind === 'shaders' && process.failed) {
+          pendingPlayAfterShaders = null
+        }
       }
       updateChrome()
     }),

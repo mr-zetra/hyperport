@@ -28,12 +28,16 @@ impl Source {
         "GitHub"
     }
 
-    fn latest_api(self) -> String {
-        format!("https://api.github.com/repos/{REPO}/releases/latest")
+    fn releases_api(self) -> String {
+        format!("https://api.github.com/repos/{REPO}/releases?per_page=25")
     }
 
     fn latest_page(self) -> String {
         format!("https://github.com/{REPO}/releases/latest")
+    }
+
+    fn releases_page(self) -> String {
+        format!("https://github.com/{REPO}/releases")
     }
 }
 pub const ASSET_NAME: &str = "Hyperport-win64.zip";
@@ -47,15 +51,26 @@ const MAX_RELEASE_MEMBER: u64 = 128 * 1024 * 1024;
 #[serde(rename_all = "camelCase")]
 pub struct UpdateInfo {
     pub current_version: String,
+    pub client_version: Option<String>,
     pub latest_version: String,
+    pub latest_stable_version: Option<String>,
+    pub latest_stable_url: Option<String>,
+    pub latest_rc_version: Option<String>,
+    pub latest_rc_url: Option<String>,
+    pub channel: String,
     pub update_available: bool,
+    pub is_tester: bool,
     pub release_name: String,
     pub release_url: String,
     pub notes: String,
+    pub launcher_notes: Vec<String>,
+    pub client_notes: Vec<String>,
+    pub fixes: Vec<String>,
+    pub contributors: Vec<String>,
     pub asset_url: Option<String>,
     pub asset_size: Option<u64>,
     pub checksums_url: Option<String>,
-    /// Which release host this came from ("GitHub" or "git.gtahub.st").
+    /// Which release host this came from ("GitHub").
     pub source: String,
 }
 
@@ -76,7 +91,7 @@ where
     Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct GitHubRelease {
     #[serde(default, deserialize_with = "null_to_default")]
     tag_name: String,
@@ -87,10 +102,14 @@ struct GitHubRelease {
     #[serde(default, deserialize_with = "null_to_default")]
     html_url: String,
     #[serde(default, deserialize_with = "null_to_default")]
+    prerelease: bool,
+    #[serde(default, deserialize_with = "null_to_default")]
+    draft: bool,
+    #[serde(default, deserialize_with = "null_to_default")]
     assets: Vec<GitHubAsset>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct GitHubAsset {
     #[serde(default, deserialize_with = "null_to_default")]
     name: String,
@@ -286,14 +305,127 @@ fn append_suffix(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(os)
 }
 
-/// The latest release from GitHub (`mr-zetra/hyperport`).
-pub fn check() -> Result<UpdateInfo> {
-    check_source(Source::GitHub)
+#[derive(Default)]
+struct ParsedNotes {
+    launcher_notes: Vec<String>,
+    client_notes: Vec<String>,
+    fixes: Vec<String>,
+    contributors: Vec<String>,
+}
+
+fn parse_release_notes(body: &str) -> ParsedNotes {
+    #[derive(Clone, Copy)]
+    enum Section {
+        None,
+        Launcher,
+        Client,
+        Fixes,
+        Contributors,
+    }
+    let mut parsed = ParsedNotes::default();
+    let mut section = Section::None;
+    for raw_line in body.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(heading) = trimmed.strip_prefix('#') {
+            let clean = heading.trim_start_matches('#').trim().to_ascii_lowercase();
+            section = if clean.contains("launcher") {
+                Section::Launcher
+            } else if clean.contains("client") || clean.contains("runtime") || clean.contains("engine") {
+                Section::Client
+            } else if clean.contains("fix") || clean.contains("bug") || clean.contains("optimi") {
+                Section::Fixes
+            } else if clean.contains("contributor") || clean.contains("credit") || clean.contains("author") {
+                Section::Contributors
+            } else {
+                Section::None
+            };
+            continue;
+        }
+        let item = trimmed
+            .strip_prefix("- ")
+            .or_else(|| trimmed.strip_prefix("* "))
+            .or_else(|| trimmed.strip_prefix("• "))
+            .map(str::trim);
+        let Some(text) = item.filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        match section {
+            Section::Launcher => parsed.launcher_notes.push(text.to_owned()),
+            Section::Client => parsed.client_notes.push(text.to_owned()),
+            Section::Fixes => parsed.fixes.push(text.to_owned()),
+            Section::Contributors => parsed.contributors.push(text.to_owned()),
+            Section::None => {}
+        }
+    }
+    parsed
+}
+
+fn normalize_channel(channel: &str) -> &'static str {
+    if channel.trim().eq_ignore_ascii_case("rc") {
+        "rc"
+    } else {
+        "stable"
+    }
+}
+
+fn pick_stable_release(releases: &[GitHubRelease]) -> Option<&GitHubRelease> {
+    releases
+        .iter()
+        .filter(|r| !r.draft && !r.prerelease && parse_semver(&r.tag_name).is_some())
+        .max_by(|a, b| parse_semver(&a.tag_name).cmp(&parse_semver(&b.tag_name)))
+}
+
+fn pick_rc_prerelease(releases: &[GitHubRelease]) -> Option<&GitHubRelease> {
+    releases
+        .iter()
+        .filter(|r| !r.draft && r.prerelease)
+        .filter(|r| {
+            let Some(ver) = parse_semver(&r.tag_name) else {
+                return false;
+            };
+            let pre = ver.pre.to_ascii_lowercase();
+            pre.starts_with("rc.") || pre == "rc" || pre.starts_with("rc")
+        })
+        .max_by(|a, b| parse_semver(&a.tag_name).cmp(&parse_semver(&b.tag_name)))
+}
+
+fn pick_rc_release(releases: Vec<GitHubRelease>) -> Option<GitHubRelease> {
+    releases
+        .into_iter()
+        .filter(|r| !r.draft && parse_semver(&r.tag_name).is_some())
+        .filter(|r| {
+            let Some(ver) = parse_semver(&r.tag_name) else {
+                return false;
+            };
+            if !r.prerelease || ver.pre.is_empty() {
+                return true;
+            }
+            let pre = ver.pre.to_ascii_lowercase();
+            pre.starts_with("rc.") || pre == "rc" || pre.starts_with("rc")
+        })
+        .max_by(|a, b| parse_semver(&a.tag_name).cmp(&parse_semver(&b.tag_name)))
+}
+
+fn strip_v_tag(tag: &str) -> String {
+    tag.trim().trim_start_matches(['v', 'V']).to_owned()
+}
+
+/// Check GitHub (`mr-zetra/hyperport`) for both latest stable and latest test RC 1–5 versions.
+pub fn check(channel: &str, client_version: Option<&str>) -> Result<UpdateInfo> {
+    let channel = normalize_channel(channel);
+    check_source(Source::GitHub, channel, client_version)
         .map_err(|github| anyhow!("Could not check GitHub ({REPO}) for updates: {github:#}"))
 }
 
-fn check_source(source: Source) -> Result<UpdateInfo> {
-    let url = source.latest_api();
+fn check_source(
+    source: Source,
+    channel: &'static str,
+    client_version: Option<&str>,
+) -> Result<UpdateInfo> {
+    let url = source.releases_api();
     let client = http_client(Duration::from_secs(20))?;
     let name = source.name();
     let response = send_with_retry(|| {
@@ -303,21 +435,52 @@ fn check_source(source: Source) -> Result<UpdateInfo> {
             .header("X-GitHub-Api-Version", "2022-11-28")
     })
     .with_context(|| format!("Checking {name} for Hyperport updates"))?;
+    let local_client = client_version.map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+    let no_release = |msg: String,
+                      latest_stable_version: Option<String>,
+                      latest_stable_url: Option<String>,
+                      latest_rc_version: Option<String>,
+                      latest_rc_url: Option<String>| UpdateInfo {
+        current_version: CURRENT_VERSION.to_owned(),
+        client_version: local_client.clone(),
+        latest_version: String::new(),
+        latest_stable_version,
+        latest_stable_url,
+        latest_rc_version,
+        latest_rc_url,
+        channel: channel.to_owned(),
+        update_available: false,
+        is_tester: true,
+        release_name: format!("Local / Tester Build v{CURRENT_VERSION}"),
+        release_url: if channel == "rc" {
+            source.releases_page()
+        } else {
+            source.latest_page()
+        },
+        notes: msg,
+        launcher_notes: Vec::new(),
+        client_notes: Vec::new(),
+        fixes: Vec::new(),
+        contributors: vec!["Zetra (mr-zetra)".to_owned()],
+        asset_url: None,
+        asset_size: None,
+        checksums_url: None,
+        source: name.to_owned(),
+    };
     if response.status() == reqwest::StatusCode::NOT_FOUND {
-        return Ok(UpdateInfo {
-            current_version: CURRENT_VERSION.to_owned(),
-            latest_version: CURRENT_VERSION.to_owned(),
-            update_available: false,
-            release_name: format!("Local build v{CURRENT_VERSION}"),
-            release_url: source.latest_page(),
-            notes: format!(
-                "No published GitHub release exists on {REPO} yet. You are running local build v{CURRENT_VERSION}."
+        return Ok(no_release(
+            format!(
+                "No published GitHub release exists on {REPO} yet. You are running a local tester build (Launcher v{CURRENT_VERSION}{}).",
+                local_client
+                    .as_deref()
+                    .map(|v| format!(", Client v{v}"))
+                    .unwrap_or_default()
             ),
-            asset_url: None,
-            asset_size: None,
-            checksums_url: None,
-            source: name.to_owned(),
-        });
+            None,
+            None,
+            None,
+            None,
+        ));
     }
     ensure!(
         response.status().is_success(),
@@ -327,13 +490,34 @@ fn check_source(source: Source) -> Result<UpdateInfo> {
     let body = response
         .text()
         .with_context(|| format!("Reading the {name} release response"))?;
-    let release: GitHubRelease = serde_json::from_str(&body)
-        .with_context(|| format!("Parsing the {name} release metadata"))?;
-    let latest_version = release
-        .tag_name
-        .trim()
-        .trim_start_matches(['v', 'V'])
-        .to_owned();
+    let list: Vec<GitHubRelease> = serde_json::from_str(&body)
+        .with_context(|| format!("Parsing the {name} release list"))?;
+    let stable_rel = pick_stable_release(&list);
+    let latest_stable_version = stable_rel.map(|r| strip_v_tag(&r.tag_name));
+    let latest_stable_url = stable_rel
+        .map(|r| if r.html_url.is_empty() { source.latest_page() } else { r.html_url.clone() });
+    let rc_rel = pick_rc_prerelease(&list);
+    let latest_rc_version = rc_rel.map(|r| strip_v_tag(&r.tag_name));
+    let latest_rc_url = rc_rel
+        .map(|r| if r.html_url.is_empty() { source.releases_page() } else { r.html_url.clone() });
+
+    let release = if channel == "rc" {
+        pick_rc_release(list)
+    } else {
+        pick_stable_release(&list).cloned()
+    };
+    let Some(release) = release else {
+        return Ok(no_release(
+            format!(
+                "No {channel} releases are published on {REPO} yet. You are running a local tester build (Launcher v{CURRENT_VERSION})."
+            ),
+            latest_stable_version,
+            latest_stable_url,
+            latest_rc_version,
+            latest_rc_url,
+        ));
+    };
+    let latest_version = strip_v_tag(&release.tag_name);
     let asset = release
         .assets
         .iter()
@@ -342,12 +526,29 @@ fn check_source(source: Source) -> Result<UpdateInfo> {
         .assets
         .iter()
         .find(|a| a.name.eq_ignore_ascii_case(CHECKSUMS_NAME));
-    let update_available = is_newer(CURRENT_VERSION, &latest_version) && asset.is_some();
+    let launcher_behind = is_newer(CURRENT_VERSION, &latest_version);
+    let client_behind = local_client
+        .as_deref()
+        .is_some_and(|cv| is_newer(cv, &latest_version));
+    let update_available = (launcher_behind || client_behind) && asset.is_some();
+    let is_tester = !update_available
+        && (is_newer(&latest_version, CURRENT_VERSION)
+            || local_client
+                .as_deref()
+                .is_some_and(|cv| is_newer(&latest_version, cv)));
+    let parsed_notes = parse_release_notes(&release.body);
 
     Ok(UpdateInfo {
         current_version: CURRENT_VERSION.to_owned(),
+        client_version: local_client,
         latest_version,
+        latest_stable_version,
+        latest_stable_url,
+        latest_rc_version,
+        latest_rc_url,
+        channel: channel.to_owned(),
         update_available,
+        is_tester,
         release_name: if release.name.trim().is_empty() {
             release.tag_name
         } else {
@@ -359,6 +560,10 @@ fn check_source(source: Source) -> Result<UpdateInfo> {
             release.html_url
         },
         notes: release.body,
+        launcher_notes: parsed_notes.launcher_notes,
+        client_notes: parsed_notes.client_notes,
+        fixes: parsed_notes.fixes,
+        contributors: parsed_notes.contributors,
         asset_url: asset.map(|a| a.browser_download_url.clone()),
         asset_size: asset.map(|a| a.size),
         checksums_url: checksums.map(|a| a.browser_download_url.clone()),
@@ -686,9 +891,15 @@ fn apply_archive(archive_file: File, install_dir: &Path) -> Result<(Option<Vec<u
     Ok((launcher_bytes, installed_vodka_exe))
 }
 
-/// Download, SHA-256 verify, extract, self-replace, and relaunch VODKA from the latest GitHub Release.
-pub fn install_and_restart(app: &AppHandle, base: &Path, core_exe: &Path) -> Result<UpdateInfo> {
-    let info = check()?;
+/// Download, SHA-256 verify, extract, self-replace, and relaunch HYPERPORT from GitHub Releases.
+pub fn install_and_restart(
+    app: &AppHandle,
+    base: &Path,
+    core_exe: &Path,
+    channel: &str,
+    client_version: Option<&str>,
+) -> Result<UpdateInfo> {
+    let info = check(channel, client_version)?;
     if !info.update_available {
         bail!("HYPERPORT v{} is already up to date", info.current_version);
     }
@@ -942,5 +1153,39 @@ mod tests {
         assert!(release.name.is_empty());
         assert!(release.body.is_empty());
         assert!(release.assets.is_empty());
+        assert!(!release.prerelease);
+    }
+
+    #[test]
+    fn rc_channel_picks_highest_rc_and_parses_whats_new() {
+        let s1: GitHubRelease = serde_json::from_str(
+            r#"{"tag_name":"v0.1.0","prerelease":false,"draft":false,"body":""}"#,
+        )
+        .unwrap();
+        let r1: GitHubRelease = serde_json::from_str(
+            r#"{"tag_name":"v0.2.0-rc.1","prerelease":true,"draft":false,"body":""}"#,
+        )
+        .unwrap();
+        let r2: GitHubRelease = serde_json::from_str(
+            r#"{"tag_name":"v0.2.0-rc.4","prerelease":true,"draft":false,"body":""}"#,
+        )
+        .unwrap();
+        let draft: GitHubRelease = serde_json::from_str(
+            r#"{"tag_name":"v0.2.0-rc.5","prerelease":true,"draft":true,"body":""}"#,
+        )
+        .unwrap();
+        let list = vec![s1, r1, r2, draft];
+        assert_eq!(strip_v_tag(&pick_stable_release(&list).unwrap().tag_name), "0.1.0");
+        assert_eq!(strip_v_tag(&pick_rc_prerelease(&list).unwrap().tag_name), "0.2.0-rc.4");
+        let chosen = pick_rc_release(list).unwrap();
+        assert_eq!(chosen.tag_name, "v0.2.0-rc.4");
+
+        let notes = parse_release_notes(
+            "## Launcher\n- Added RC channel selector\n## Client Runtime\n- Tuned 32 MiB heaps\n## Fixes\n- Fixed DXGI budget spill\n## Contributors\n- Zetra",
+        );
+        assert_eq!(notes.launcher_notes, vec!["Added RC channel selector"]);
+        assert_eq!(notes.client_notes, vec!["Tuned 32 MiB heaps"]);
+        assert_eq!(notes.fixes, vec!["Fixed DXGI budget spill"]);
+        assert_eq!(notes.contributors, vec!["Zetra"]);
     }
 }

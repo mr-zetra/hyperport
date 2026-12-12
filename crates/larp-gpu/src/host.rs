@@ -617,6 +617,32 @@ pub(crate) fn available_commit_headroom() -> Option<u64> {
     ok.then_some(m.ullAvailPageFile)
 }
 
+/// Returns `(process_commit, avail_commit, total_commit)` in bytes for
+/// virtual memory headroom budgeting and the F9 performance overlay.
+pub(crate) fn virtual_memory_stats() -> Option<(u64, u64, u64)> {
+    let (_, _, proc_commit, avail_commit, total_commit) = system_virtual_memory()?;
+    Some((proc_commit, avail_commit, total_commit))
+}
+
+/// Returns `(total_ram_bytes, avail_ram_bytes, proc_commit_bytes, avail_commit_bytes, total_commit_bytes)`.
+pub fn system_virtual_memory() -> Option<(u64, u64, u64, u64, u64)> {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    // SAFETY: plain data the call fills in.
+    let mut m: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+    m.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+    // SAFETY: a sized structure.
+    if unsafe { GlobalMemoryStatusEx(&mut m) } == 0 {
+        return None;
+    }
+    Some((
+        m.ullTotalPhys,
+        m.ullAvailPhys,
+        private_bytes(),
+        m.ullAvailPageFile,
+        m.ullTotalPageFile,
+    ))
+}
+
 /// Effective idle timeout (in milliseconds) for system-RAM caches (loose
 /// shadows), scaled down
 /// when free physical RAM is low. Never returns less than 2,000 ms.
@@ -1465,8 +1491,7 @@ pub(crate) static ALIVE: [std::sync::atomic::AtomicU64; 8] = [const { std::sync:
 /// makes at its start).
 pub(crate) static LISTS: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
 
-/// The process's private bytes (around the making of lists).
-#[cfg(feature = "diagnostics")]
+/// The process's private committed bytes (`PagefileUsage`).
 pub(crate) fn private_bytes() -> u64 {
     use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
     use windows_sys::Win32::System::Threading::GetCurrentProcess;

@@ -281,6 +281,17 @@ export const launchFields: LaunchFieldMeta[] = [
     unit: 'GB',
   },
   {
+    key: 'virtualMemory',
+    label: 'Virtual Memory Allocation',
+    description: 'Allots Windows virtual commit headroom and arena page retention to reduce 1% low hitches on 16 GB PCs.',
+    control: 'segmented',
+    choices: [
+      ['auto', 'Auto'],
+      ['balanced', 'Balanced'],
+      ['high', 'High (Allotted)'],
+    ],
+  },
+  {
     key: 'mfgUnlocker',
     label: 'Custom MFG-Unlocker DLL',
     description: 'Leave blank to use the built-in file.',
@@ -455,7 +466,7 @@ export const upscalingTabFields: string[] = [
 ]
 
 /** Game & everyday paths tab (launch preference + core user directories). */
-export const gameTabLaunchFields: string[] = ['gameLanguage', 'autoMinimize', 'skipIntro', 'weatherFix']
+export const gameTabLaunchFields: string[] = ['gameLanguage', 'virtualMemory', 'autoMinimize', 'skipIntro', 'weatherFix']
 export const gameTabPathKeys: (keyof Paths)[] = ['gameDir', 'larpExe', 'dataDir', 'cacheDir', 'bindings']
 
 /** Advanced tuning fields moved cleanly out of everyday tabs. */
@@ -471,6 +482,7 @@ export const advancedEngineFields: string[] = [
   'cardBudget',
   'keptMipsMb',
   'dstorageCacheGb',
+  'virtualMemory',
   'scaling_mode',
   'taa',
   'motion_blur_limit',

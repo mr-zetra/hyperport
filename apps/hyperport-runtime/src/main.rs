@@ -48,9 +48,19 @@ unsafe extern "C" {
 
 #[cfg(windows)]
 fn tune_allocator() {
+    let purge_delay = match std::env::var("HYPERPORT_VIRTUAL_MEMORY")
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "balanced" | "low" => 120,
+        "high" | "allot" => 320,
+        _ => 200,
+    };
     // SAFETY: writes mimalloc's option table for valid v3 option ids only.
     unsafe {
-        mi_option_set_default(MI_OPTION_PURGE_DELAY, 200);
+        mi_option_set_default(MI_OPTION_PURGE_DELAY, purge_delay);
         mi_option_set_default(MI_OPTION_PAGE_COMMIT_ON_DEMAND, 1);
     }
 }
@@ -175,6 +185,11 @@ enum Command {
     },
     /// Configure NVIDIA driver shader heap profile (`nvprofile`).
     Nvprofile,
+    /// Print client runtime version and build metadata.
+    Version {
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -328,6 +343,16 @@ fn main() -> Result<()> {
             Ok(())
         }
         Command::Nvprofile => std::process::exit(larp_hle::nvprofile::command()),
+        Command::Version { json } => {
+            let ver = env!("CARGO_PKG_VERSION");
+            let build = env!("HYPERPORT_BUILD_ID");
+            if json {
+                println!("{{\"version\":\"{ver}\",\"build\":\"{build}\"}}");
+            } else {
+                println!("Hyperport client runtime v{ver} ({build})");
+            }
+            Ok(())
+        }
     }
 }
 

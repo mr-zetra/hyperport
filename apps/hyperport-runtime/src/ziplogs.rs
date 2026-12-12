@@ -155,6 +155,26 @@ pub fn run(out_override: Option<&Path>) -> Result<PathBuf> {
     ));
     entries.push(("hardware-report.txt".to_owned(), hw.into_bytes()));
 
+    let mut version_info = format!(
+        "client_version={}\nbuild_id={}\n",
+        env!("CARGO_PKG_VERSION"),
+        env!("HYPERPORT_BUILD_ID"),
+    );
+    if let Some((total_ram, avail_ram, _, avail_commit, total_commit)) =
+        larp_gpu::system_virtual_memory()
+    {
+        use std::fmt::Write;
+        let _ = writeln!(
+            version_info,
+            "ram_total_mb={}\nram_avail_mb={}\ncommit_total_mb={}\ncommit_avail_mb={}",
+            total_ram >> 20,
+            avail_ram >> 20,
+            total_commit >> 20,
+            avail_commit >> 20,
+        );
+    }
+    entries.push(("runtime-version.txt".to_owned(), sanitize_text(&version_info).into_bytes()));
+
     let mut add_file = |zip_name: String, path: &Path| {
         if let Ok(text) = fs::read_to_string(path) {
             let clean = sanitize_text(&text);

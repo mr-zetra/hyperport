@@ -70,6 +70,12 @@ pub struct LaunchOptions {
     pub dstorage_cache_gb: Option<u64>,
     pub use_mfg_unlocker: bool,
     pub mfg_unlocker: PathBuf,
+    #[serde(default = "default_virtual_memory")]
+    pub virtual_memory: String,
+}
+
+fn default_virtual_memory() -> String {
+    "auto".into()
 }
 
 impl Default for LaunchOptions {
@@ -105,6 +111,7 @@ impl Default for LaunchOptions {
             dstorage_cache_gb: None,
             use_mfg_unlocker: true,
             mfg_unlocker: PathBuf::new(),
+            virtual_memory: default_virtual_memory(),
         }
     }
 }
@@ -144,6 +151,10 @@ fn default_language() -> String {
     "auto".into()
 }
 
+fn default_update_channel() -> String {
+    "stable".into()
+}
+
 pub const SUPPORTED_LANGUAGES: &[&str] = &[
     "auto", "ar", "en", "zh-CN", "zh-TW", "es", "pt-BR", "fr", "de", "ru", "it", "pl", "tr", "ko",
 ];
@@ -154,13 +165,17 @@ pub const SUPPORTED_GAME_LANGUAGES: &[&str] = &[
 ];
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(default)]
+#[serde(default, rename_all = "camelCase")]
 pub struct Config {
     pub paths: Paths,
     pub launch: LaunchOptions,
     pub theme: Theme,
     #[serde(default = "default_language")]
     pub language: String,
+    #[serde(default = "default_update_channel")]
+    pub update_channel: String,
+    #[serde(default)]
+    pub prepared_runtime_stamp: String,
 }
 
 impl Default for Config {
@@ -170,6 +185,8 @@ impl Default for Config {
             launch: LaunchOptions::default(),
             theme: Theme::default(),
             language: default_language(),
+            update_channel: default_update_channel(),
+            prepared_runtime_stamp: String::new(),
         }
     }
 }
@@ -251,6 +268,17 @@ impl Config {
                     config.launch.game_language = "auto".into();
                     dirty = true;
                 }
+                if !matches!(
+                    config.launch.virtual_memory.as_str(),
+                    "auto" | "balanced" | "high"
+                ) {
+                    config.launch.virtual_memory = default_virtual_memory();
+                    dirty = true;
+                }
+                if !matches!(config.update_channel.as_str(), "stable" | "rc") {
+                    config.update_channel = default_update_channel();
+                    dirty = true;
+                }
                 if dirty {
                     let _ = config.save(base);
                 }
@@ -308,6 +336,17 @@ impl Config {
         ensure!(
             matches!(options.rt.as_str(), "hardware" | "off"),
             "Choose a ray tracing mode"
+        );
+        ensure!(
+            matches!(
+                options.virtual_memory.as_str(),
+                "auto" | "balanced" | "high"
+            ),
+            "Choose a valid Virtual Memory allocation mode"
+        );
+        ensure!(
+            matches!(self.update_channel.as_str(), "stable" | "rc"),
+            "Choose a valid update channel"
         );
         ensure!(
             SUPPORTED_LANGUAGES.contains(&self.language.as_str()),

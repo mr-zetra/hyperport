@@ -487,20 +487,45 @@ struct State {
     kept: u32,
 }
 
+pub(crate) fn arena_keep_mb_for(override_mb: Option<u64>, mode: Option<&str>, avail_commit: Option<u64>) -> u64 {
+    if let Some(mb) = override_mb {
+        return mb;
+    }
+    let normalized = mode.unwrap_or("auto").trim().to_ascii_lowercase();
+    match normalized.as_str() {
+        "balanced" | "low" => match avail_commit {
+            Some(c) if c < (6 << 30) => 128,
+            _ => 192,
+        },
+        "high" | "allot" => match avail_commit {
+            Some(c) if c < (4 << 30) => 192,
+            _ => 384,
+        },
+        _ => match avail_commit {
+            Some(c) if c >= (12 << 30) => 384,
+            Some(c) if c < (6 << 30) => 128,
+            _ => 256,
+        },
+    }
+}
+
 /// Up to this many arena pages given back stay committed instead of being
 /// decommitted (`VirtualFree`) and re-committed on the next allocation.
-/// Default 256 MB; set `LARP_ARENA_KEEP=0` to disable.
+/// Tunes dynamically via `HYPERPORT_VIRTUAL_MEMORY` unless `LARP_ARENA_KEEP` overrides.
 fn keep_pages() -> u32 {
     static PAGES: OnceLock<u32> = OnceLock::new();
     *PAGES.get_or_init(|| {
-        let mb: u64 = std::env::var("LARP_ARENA_KEEP")
+        let override_mb = std::env::var("LARP_ARENA_KEEP")
             .ok()
-            .and_then(|v| v.trim().parse().ok())
-            .unwrap_or(256);
+            .and_then(|v| v.trim().parse().ok());
+        let mode = std::env::var("HYPERPORT_VIRTUAL_MEMORY").ok();
+        let avail_commit = crate::host::available_commit_headroom();
+        let mb = arena_keep_mb_for(override_mb, mode.as_deref(), avail_commit);
         let pages = (mb.min(1 << 20) << 20) / PAGE as u64;
         if pages > 0 {
             tracing::info!(
                 mb,
+                mode = mode.as_deref().unwrap_or("auto"),
                 "streamed memory: up to {mb} MB of returned arena pages stay committed (set LARP_ARENA_KEEP=0 to disable)"
             );
         }
@@ -2198,5 +2223,16 @@ mod tests {
         assert_eq!(TEST_USED.load(Relaxed), 0);
         assert_all_waiters_zero();
         assert_eq!(BREACHES.load(Relaxed), breaches_before);
+    }
+
+    #[test]
+    fn arena_keep_mb_scales_with_virtual_memory_mode() {
+        assert_eq!(arena_keep_mb_for(Some(0), Some("high"), Some(32 << 30)), 0);
+        assert_eq!(arena_keep_mb_for(None, Some("balanced"), Some(20 << 30)), 192);
+        assert_eq!(arena_keep_mb_for(None, Some("balanced"), Some(4 << 30)), 128);
+        assert_eq!(arena_keep_mb_for(None, Some("high"), Some(20 << 30)), 384);
+        assert_eq!(arena_keep_mb_for(None, Some("auto"), Some(16 << 30)), 384);
+        assert_eq!(arena_keep_mb_for(None, Some("auto"), Some(8 << 30)), 256);
+        assert_eq!(arena_keep_mb_for(None, Some("auto"), Some(4 << 30)), 128);
     }
 }

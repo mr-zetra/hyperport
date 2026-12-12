@@ -108,7 +108,10 @@ fn select_block_size(override_mb: Option<&str>, figures: Option<crate::cardmem::
         return mb << 20;
     }
     match figures {
-        Some(f) if f.budget >= 6 << 30 && f.target().saturating_sub(f.used) >= 4 << 30 => {
+        // 128 MiB slabs trap ~500-700 MiB of stranded heap free space on 6-8 GB cards;
+        // reserve BLOCK_STREAMING for >= 9 GiB budgets with >= 4 GiB headroom and keep
+        // 6-8 GB cards on compact 32 MiB blocks to avoid shared system RAM spills.
+        Some(f) if f.budget >= (9 << 30) && f.target().saturating_sub(f.used) >= (4 << 30) => {
             BLOCK_STREAMING
         }
         Some(_) => BLOCK_COMPACT,
@@ -493,13 +496,15 @@ mod tests {
 
     #[test]
     fn streaming_blocks_require_budget_and_headroom() {
-        let card = |budget, used| Some(crate::cardmem::Figures { budget, used, system: 8 << 30 });
+        let card = |budget, used| Some(crate::cardmem::Figures { budget, used, system: 10 << 30 });
         let small = card(5 << 30, 0);
-        let roomy = card(7 << 30, 1 << 30);
+        let eight_gb = card(7 << 30, 1 << 30);
+        let roomy = card(10 << 30, 1 << 30);
         assert_eq!(select_block_size(None, None), BLOCK);
         assert_eq!(select_block_size(None, small), BLOCK_COMPACT);
+        assert_eq!(select_block_size(None, eight_gb), BLOCK_COMPACT);
         assert_eq!(select_block_size(None, roomy), BLOCK_STREAMING);
-        assert_eq!(select_block_size(None, card(7 << 30, 3 << 30)), BLOCK_COMPACT);
+        assert_eq!(select_block_size(None, card(10 << 30, 7 << 30)), BLOCK_COMPACT);
         assert_eq!(select_block_size(None, card(6 << 30, 8 << 30)), BLOCK_COMPACT);
         assert_eq!(select_block_size(Some(" 8 "), roomy), 8 << 20);
         assert_eq!(select_block_size(Some("256"), small), 256 << 20);

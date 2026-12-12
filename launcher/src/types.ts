@@ -64,6 +64,7 @@ export interface LaunchOptions {
   dstorageCacheGb: number | null
   useMfgUnlocker: boolean
   mfgUnlocker: string
+  virtualMemory: 'auto' | 'balanced' | 'high'
 }
 
 export interface Theme {
@@ -71,11 +72,15 @@ export interface Theme {
   colors: Values
 }
 
+export type UpdateChannel = 'stable' | 'rc'
+
 export interface Config {
   paths: Paths
   launch: LaunchOptions
   theme: Theme
   language: Language
+  updateChannel: UpdateChannel
+  preparedRuntimeStamp: string
 }
 
 export interface Definition {
@@ -90,6 +95,8 @@ export interface Definition {
 
 export interface Bootstrap {
   appVersion: string
+  clientVersion: string | null
+  runtimeStamp: string
   systemLanguage: string | null
   config: Config
   configPath: string
@@ -100,11 +107,22 @@ export interface Bootstrap {
 
 export interface UpdateInfo {
   currentVersion: string
+  clientVersion: string | null
   latestVersion: string
+  latestStableVersion?: string | null
+  latestStableUrl?: string | null
+  latestRcVersion?: string | null
+  latestRcUrl?: string | null
+  channel: UpdateChannel
   updateAvailable: boolean
+  isTester: boolean
   releaseName: string
   releaseUrl: string
   notes: string
+  launcherNotes: string[]
+  clientNotes: string[]
+  fixes: string[]
+  contributors: string[]
   assetUrl: string | null
   assetSize: number | null
   checksumsUrl: string | null

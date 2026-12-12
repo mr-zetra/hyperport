@@ -802,8 +802,81 @@ fn free_gb(_path: &Path) -> Option<f64> {
     None
 }
 
+fn vcredist_x64_version() -> Option<(bool, String)> {
+    let installed = reg_value(
+        r"HKLM\SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64",
+        "Installed",
+    )?;
+    let is_installed = installed.trim().eq_ignore_ascii_case("0x1") || installed.trim() == "1";
+    let version = reg_value(
+        r"HKLM\SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64",
+        "Version",
+    )
+    .unwrap_or_default();
+    Some((is_installed, version))
+}
+
+fn check_vcredist() -> Check {
+    let title = "Visual C++ Runtime x64";
+    match vcredist_x64_version() {
+        Some((true, ver)) if !ver.is_empty() => Check::new(
+            "vcredist",
+            title,
+            Status::Ok,
+            format!("Installed ({ver})."),
+        ),
+        Some((true, _)) => Check::new("vcredist", title, Status::Ok, "Installed."),
+        _ => Check::new(
+            "vcredist",
+            title,
+            Status::Warn,
+            "Microsoft Visual C++ 2015-2022 Redistributable (x64) is missing or incomplete.",
+        )
+        .fix("Get VC++ x64", false, false),
+    }
+}
+
+fn check_vulkan_runtime() -> Check {
+    let title = "Vulkan Runtime";
+    let windir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into());
+    let dll = PathBuf::from(windir).join("System32").join("vulkan-1.dll");
+    if dll.is_file() {
+        let kb = fs::metadata(&dll).map_or(0, |m| m.len() / 1024);
+        Check::new(
+            "vulkan",
+            title,
+            Status::Ok,
+            format!("System vulkan-1.dll detected ({kb} KB); primary GPU engine runs Direct3D 12."),
+        )
+    } else {
+        Check::new(
+            "vulkan",
+            title,
+            Status::Info,
+            "vulkan-1.dll not found in System32 (optional for external Vulkan layers; Hyperport uses Direct3D 12).",
+        )
+    }
+}
+
+#[cfg(windows)]
+fn commit_totals_gb() -> Option<(f64, f64)> {
+    use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut m = MEMORYSTATUSEX {
+        dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
+        ..Default::default()
+    };
+    unsafe { GlobalMemoryStatusEx(&mut m).ok()? };
+    let gib = (1u64 << 30) as f64;
+    Some((m.ullTotalPageFile as f64 / gib, m.ullAvailPageFile as f64 / gib))
+}
+
+#[cfg(not(windows))]
+fn commit_totals_gb() -> Option<(f64, f64)> {
+    None
+}
+
 fn check_memory(facts: &Facts, cache_dir: &Path) -> Check {
-    let title = "Memory and disk";
+    let title = "Memory, VM and disk";
     let mut notes = Vec::new();
     let mut status = Status::Ok;
     if facts.ram_gb > 0.0 {
@@ -813,6 +886,9 @@ fn check_memory(facts: &Facts, cache_dir: &Path) -> Check {
         } else {
             notes.push(format!("{:.0} GB RAM.", facts.ram_gb));
         }
+    }
+    if let Some((total_commit, avail_commit)) = commit_totals_gb() {
+        notes.push(format!("Virtual memory commit: {avail_commit:.1} / {total_commit:.1} GB free."));
     }
     if let Some(free) = (!cache_dir.as_os_str().is_empty()).then(|| free_gb(cache_dir)).flatten() {
         if free < 20.0 {
@@ -834,6 +910,8 @@ pub fn run_checks(config: &Config, root: &Path, console: &str, texture: &str) ->
     checks.extend(check_driver(&facts));
     checks.extend(check_preset(&facts, console, texture));
     checks.push(check_pagefile(&facts));
+    checks.push(check_vcredist());
+    checks.push(check_vulkan_runtime());
     checks.extend(check_nvprofile(&facts, exe, root));
     checks.extend(check_gpu_preference(&facts, exe));
     checks.extend(check_hags(&facts));

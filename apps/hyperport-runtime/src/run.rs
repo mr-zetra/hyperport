@@ -57,6 +57,16 @@ pub fn run(
             .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
             .unwrap_or_else(|| "Hyperport.exe".to_owned());
         crate::advisor::check(&own, None);
+        let vm_mode = std::env::var("HYPERPORT_VIRTUAL_MEMORY").unwrap_or_else(|_| "auto".into());
+        if let Some((total_ram, _, _, avail_commit, total_commit)) = larp_gpu::system_virtual_memory() {
+            println!(
+                "virtual memory mode={}, commit_total={} MB, commit_avail={} MB, ram={} MB",
+                vm_mode,
+                total_commit >> 20,
+                avail_commit >> 20,
+                total_ram >> 20,
+            );
+        }
     }
 
     let original = std::fs::read(exe).with_context(|| format!("reading {}", exe.display()))?;

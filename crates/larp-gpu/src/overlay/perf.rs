@@ -808,6 +808,10 @@ mod sampler {
             // layer's pools ([`memory`]); and the PC's memory shared with
             // the card once it is used.
             rows.push(line("RAM", format!("{:.1} GB", gb(crate::host::private_resident())), Tone::Value));
+            if let Some((proc_commit, avail_commit, total_commit)) = crate::host::virtual_memory_stats() {
+                let vm_tone = if avail_commit < (2 << 30) { Tone::Fixed } else { Tone::Value };
+                rows.push(line("VM", format!("{:.1} / {:.1} GB", gb(proc_commit), gb(total_commit)), vm_tone));
+            }
             if let Some(g) = crate::host::host().and_then(|h| h.video_memory_groups()) {
                 let target = crate::cardmem::figures().map(|f| f.target());
                 rows.extend(vram_rows(g[0][1], target, g[0][0]));

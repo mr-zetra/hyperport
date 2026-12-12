@@ -40,6 +40,8 @@ fn reply<T>(result: Result<T>) -> Reply<T> {
 #[serde(rename_all = "camelCase")]
 struct Bootstrap {
     app_version: String,
+    client_version: Option<String>,
+    runtime_stamp: String,
     system_language: Option<String>,
     config: Config,
     config_path: PathBuf,
@@ -48,14 +50,71 @@ struct Bootstrap {
     notice: Option<String>,
 }
 
+fn query_client_version(larp_exe: &Path) -> Option<String> {
+    if !larp_exe.is_file() {
+        return None;
+    }
+    if let Ok(out) = process::command(larp_exe).args(["version", "--json"]).output()
+        && out.status.success()
+    {
+        if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&out.stdout)
+            && let Some(ver) = val
+                .get("version")
+                .or_else(|| val.get("clientVersion"))
+                .and_then(|v| v.as_str())
+        {
+            let trimmed = ver.trim().trim_start_matches(['v', 'V']);
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_owned());
+            }
+        }
+    }
+    if let Ok(out) = process::command(larp_exe).arg("--version").output()
+        && out.status.success()
+    {
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        if let Some(tok) = stdout.split_whitespace().last() {
+            let trimmed = tok.trim().trim_start_matches(['v', 'V']);
+            if trimmed.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+                return Some(trimmed.to_owned());
+            }
+        }
+    }
+    None
+}
+
+fn compute_runtime_stamp(larp_exe: &Path) -> Option<String> {
+    let meta = fs::metadata(larp_exe).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let mtime_secs = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let ver = query_client_version(larp_exe).unwrap_or_else(|| "unknown".into());
+    Some(format!("{ver}|{}|{mtime_secs}", meta.len()))
+}
+
+#[tauri::command]
+fn runtime_stamp(larp_exe: PathBuf) -> String {
+    compute_runtime_stamp(&larp_exe).unwrap_or_default()
+}
+
 #[tauri::command]
 fn bootstrap(state: State<'_, Launcher>) -> Bootstrap {
     let (config, notice) = match Config::load(&state.base) {
         Ok(config) => (config, None),
         Err(error) => (Config::initial(&state.base), Some(format!("{error:#}"))),
     };
+    let client_version = query_client_version(&config.paths.larp_exe);
+    let runtime_stamp = compute_runtime_stamp(&config.paths.larp_exe).unwrap_or_default();
     Bootstrap {
         app_version: updater::CURRENT_VERSION.to_owned(),
+        client_version,
+        runtime_stamp,
         system_language: config::system_language(),
         config,
         config_path: state.base.join("launcher-config.json"),
@@ -212,10 +271,14 @@ async fn import_runtime(
 }
 
 #[tauri::command]
-async fn check_update() -> Reply<updater::UpdateInfo> {
-    async_runtime::spawn_blocking(|| reply(updater::check()))
-        .await
-        .map_err(|error| error.to_string())?
+async fn check_update(channel: Option<String>, larp_exe: Option<PathBuf>) -> Reply<updater::UpdateInfo> {
+    async_runtime::spawn_blocking(move || {
+        let ch = channel.unwrap_or_else(|| "stable".into());
+        let client_ver = larp_exe.as_deref().and_then(query_client_version);
+        reply(updater::check(&ch, client_ver.as_deref()))
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -223,6 +286,7 @@ async fn install_update(
     app: AppHandle,
     state: State<'_, Launcher>,
     larp_exe: PathBuf,
+    channel: Option<String>,
 ) -> Reply<updater::UpdateInfo> {
     let state = state.inner().clone();
     async_runtime::spawn_blocking(move || {
@@ -235,7 +299,9 @@ async fn install_update(
                 !state.runner.busy(),
                 "Stop HYPERPORT before installing an update"
             );
-            updater::install_and_restart(&app, &state.base, &larp_exe)
+            let ch = channel.unwrap_or_else(|| "stable".into());
+            let client_ver = query_client_version(&larp_exe);
+            updater::install_and_restart(&app, &state.base, &larp_exe, &ch, client_ver.as_deref())
         })())
     })
     .await
@@ -327,6 +393,7 @@ const COMMUNITY_LINKS: &[(&str, &str)] = &[
     ("github", "https://github.com/mr-zetra/hyperport"),
     ("github-releases", "https://github.com/mr-zetra/hyperport/releases"),
     ("nvidia-driver", "https://www.nvidia.com/en-us/geforce/drivers/"),
+    ("vcredist-x64", "https://aka.ms/vs/17/release/vc_redist.x64.exe"),
     ("vodka-repo", "https://github.com/skuza-oss/vodka"),
     ("larp-repo", "https://github.com/larpcity/larp"),
     ("minixs-repo", "https://github.com/Androtim/MiniXS"),
@@ -780,6 +847,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             bootstrap,
+            runtime_stamp,
             hardware_info,
             check_path,
             save_config,
