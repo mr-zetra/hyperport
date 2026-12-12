@@ -368,10 +368,9 @@ fn check_gpu(facts: &Facts) -> Check {
             "gpu",
             title,
             Status::Warn,
-            format!("{vram}. VODKA is tuned and tested on NVIDIA only; AMD cards often crash in the shader compiler. LarpCity has a separate AMD build."),
-        )
-        .fix("Open LarpCity releases", false, false),
-        _ => Check::new("gpu", title, Status::Warn, format!("{vram}. VODKA is tuned and tested on NVIDIA only.")),
+            format!("{vram}. Hyperport is tuned and tested on NVIDIA only; AMD cards often crash in the shader compiler."),
+        ),
+        _ => Check::new("gpu", title, Status::Warn, format!("{vram}. Hyperport is tuned and tested on NVIDIA only.")),
     }
 }
 
@@ -726,14 +725,14 @@ fn check_shader_replace(config: &Config, root: &Path) -> Check {
             "shaders",
             title,
             Status::Bad,
-            "The shader-replace folder has no HYPERPORT shader files. Restore shader-replace from your HYPERPORT build.",
+            "The shader-replace folder has no Hyperport shader files. Restore shader-replace from your Hyperport build.",
         );
     }
     Check::new(
         "shaders",
         title,
         Status::Ok,
-        format!("Clean ({} HYPERPORT shader files, no foreign shader packs).", audit.vodka_files),
+        format!("Clean ({} Hyperport shader files, no foreign shader packs).", audit.vodka_files),
     )
 }
 
@@ -764,7 +763,7 @@ fn check_controllers(procs: &[String]) -> Check {
             "remappers",
             title,
             Status::Ok,
-            "None running. If buttons still feel swapped, turn off Steam Input for VODKA (when added to Steam) and the controller's own remap app (e.g. SCUF).",
+            "None running. If buttons still feel swapped, turn off Steam Input for Hyperport (when added to Steam) and the controller's own remap app (e.g. SCUF).",
         )
     } else {
         Check::new(
@@ -772,7 +771,7 @@ fn check_controllers(procs: &[String]) -> Check {
             title,
             Status::Warn,
             format!(
-                "{} running: it can swap triggers and bumpers or send each button twice. Close it while playing (VODKA reads Xbox, PlayStation and most pads directly).",
+                "{} running: it can swap triggers and bumpers or send each button twice. Close it while playing (Hyperport reads Xbox, PlayStation and most pads directly).",
                 found.join(", ")
             ),
         )

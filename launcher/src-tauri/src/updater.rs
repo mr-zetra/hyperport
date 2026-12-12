@@ -8,7 +8,7 @@ use std::{
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use reqwest::blocking::Client;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter};
 use tempfile::NamedTempFile;
@@ -68,24 +68,35 @@ pub struct UpdateProgress {
     pub total: Option<u64>,
 }
 
+fn null_to_default<'de, D, T>(deserializer: D) -> std::result::Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
 #[derive(Deserialize)]
 struct GitHubRelease {
+    #[serde(default, deserialize_with = "null_to_default")]
     tag_name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_to_default")]
     name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_to_default")]
     body: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_to_default")]
     html_url: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_to_default")]
     assets: Vec<GitHubAsset>,
 }
 
 #[derive(Deserialize)]
 struct GitHubAsset {
+    #[serde(default, deserialize_with = "null_to_default")]
     name: String,
+    #[serde(default, deserialize_with = "null_to_default")]
     browser_download_url: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_to_default")]
     size: u64,
 }
 
@@ -921,5 +932,15 @@ mod tests {
         ));
         assert!(!allowed_update_url("http://github.com/mr-zetra/hyperport"));
         assert!(!allowed_update_url("https://evil.example.com/Hyperport-win64.zip"));
+    }
+
+    #[test]
+    fn parses_github_release_with_null_fields() {
+        let json = r#"{"tag_name":"v0.1.0","name":null,"html_url":"https://github.com/mr-zetra/hyperport/releases/tag/v0.1.0","assets":null,"body":null}"#;
+        let release: GitHubRelease = serde_json::from_str(json).unwrap();
+        assert_eq!(release.tag_name, "v0.1.0");
+        assert!(release.name.is_empty());
+        assert!(release.body.is_empty());
+        assert!(release.assets.is_empty());
     }
 }
