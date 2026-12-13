@@ -303,29 +303,25 @@ export const launchFields: LaunchFieldMeta[] = [
     ],
   },
   {
-    key: 'graphicsApi',
-    label: 'Graphics API',
-    description: 'DirectX 12 is Primary and best supported. Vulkan (Experimental) runs through vkd3d-proton (install under Runtimes).',
-    control: 'segmented',
-    choices: [
-      ['dx12', 'DirectX 12 (Primary)'],
-      ['vulkan', 'Vulkan (Experimental)'],
-    ],
-  },
-  {
     key: 'resizableBar',
-    label: 'Resizable BAR (GPU Upload Heap Test)',
+    label: 'Resizable BAR (GPU Upload Heap)',
     description: 'Writes host heap and object transfers directly to VRAM over PCIe BAR when GPUUploadHeapSupported is true.',
     control: 'segmented',
     choices: [
       ['off', 'Off'],
-      ['on', 'Test On'],
+      ['on', 'On'],
     ],
   },
   {
     key: 'dstorageNvme',
     label: 'DirectStorage NVMe Queue',
     description: 'Enables multi-worker NVMe SSD decompression for faster world streaming.',
+    control: 'toggle',
+  },
+  {
+    key: 'submitAhead',
+    label: 'Queue Submit-Ahead',
+    description: 'Offloads D3D12 queue preparation onto a dedicated worker thread to reduce heavy render-thread hitches.',
     control: 'toggle',
   },
   {
@@ -469,7 +465,6 @@ export const keybindGroups: KeybindGroupMeta[] = [
 /** Player-facing primary Graphics tab fields (in clean player priority order). */
 export const graphicsTabFields: string[] = [
   'console',
-  'graphicsApi',
   'resizableBar',
   'display_mode',
   'hdr',
@@ -519,6 +514,7 @@ export const gameTabPathKeys: (keyof Paths)[] = ['gameDir', 'larpExe', 'dataDir'
 /** Advanced tuning fields moved cleanly out of everyday tabs. */
 export const advancedEngineFields: string[] = [
   'dstorageNvme',
+  'submitAhead',
   'dlssPreset',
   'dlssInt8',
   'upscaler_sharpener',

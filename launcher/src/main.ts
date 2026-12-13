@@ -1254,49 +1254,6 @@ function renderXessBannerOnPlay(): string {
     </div>`
 }
 
-function renderGraphicsApiCallouts(): string {
-  if (!runtimesChecked || config.launch.graphicsApi !== 'vulkan') return ''
-  const vkd3dMissing = packages.some(pkg => pkg.id === 'vkd3d' && pkg.status === 'Missing')
-  if (!vkd3dMissing) return ''
-  const unavailable = !config.paths.larpExe
-  const disabled = unavailable || runtimeBusy || isBusyProcess() || updateInstalling
-  return `
-    <div class="callout" role="note">
-      <div class="callout-body">
-        <span class="callout-icon">${icons.info}</span>
-        <p class="callout-text">${tx('Install {0} to use this option.', 'vkd3d-proton 3.2 (Vulkan API)')}</p>
-      </div>
-      <div class="callout-actions">
-        <button type="button" class="btn sm primary" data-runtime="vkd3d" data-unavailable="${unavailable}"${disabled ? ' disabled' : ''}>
-          ${icons.download}<span>${tx('Install {0}', 'vkd3d-proton')}</span>
-        </button>
-      </div>
-    </div>`
-}
-
-function renderVulkanBannerOnPlay(): string {
-  if (!runtimesChecked || config.launch.graphicsApi !== 'vulkan') return ''
-  const missing = packages.some(pkg => pkg.id === 'vkd3d' && pkg.status === 'Missing')
-  if (!missing) return ''
-  const unavailable = !config.paths.larpExe
-  const disabled = unavailable || runtimeBusy || isBusyProcess() || updateInstalling
-  return `
-    <div class="mfg-inline-bar is-missing">
-      <div class="mfg-inline-info">
-        <span class="dot warn"></span>
-        <span>
-          <strong>vkd3d-proton 3.2 (Vulkan API)</strong>
-          <span class="mfg-inline-sub">${tx('Install {0} to use this option.', 'vkd3d-proton 3.2 (Vulkan API)')}</span>
-        </span>
-      </div>
-      <div class="mfg-inline-actions">
-        <button type="button" class="btn sm primary" data-runtime="vkd3d" data-unavailable="${unavailable}"${disabled ? ' disabled' : ''}>
-          ${icons.download}<span>${tx('Install {0}', 'vkd3d-proton')}</span>
-        </button>
-      </div>
-    </div>`
-}
-
 function renderQuickGraphicsInner(): string {
   const up = settingValue('upscaler')
   const fg = settingValue('frame_generation')
@@ -1347,7 +1304,6 @@ function renderQuickGraphicsInner(): string {
         renderSegmentedHtml('setting', 'frame_rate', settingValue('frame_rate'), segmentedTitleControls.frame_rate),
       )}
     </div>
-    ${renderVulkanBannerOnPlay()}
     ${renderXessBannerOnPlay()}
     ${renderMfgBannerOnPlay()}`
 }
@@ -1364,14 +1320,13 @@ function renderFactsBarInner(): string {
   const gpuLine = vram ? `${gpuShort} · ${vram}` : gpuShort
   const gameName = config.paths.gameDir ? baseName(config.paths.gameDir) : t('Not set')
   const verifiedCount = packages.filter(p => p.status === 'Verified').length
-  const totalCount = packages.length || 10
+  const totalCount = packages.length || 9
   const rtOk = runtimesChecked && verifiedCount === totalCount
   const rtLabel = !runtimesChecked
     ? t('Checking runtimes…')
     : rtOk
       ? t('{0}/{1} runtimes verified', verifiedCount, totalCount)
       : t('Missing runtimes: {0}', totalCount - verifiedCount)
-  const apiChip = config.launch.graphicsApi === 'vulkan' ? 'Vulkan · vkd3d' : 'DX12'
   const rebarChip = config.launch.resizableBar === 'on' ? 'ReBAR On' : 'ReBAR Off'
 
   return `
@@ -1381,7 +1336,7 @@ function renderFactsBarInner(): string {
     </span>
     <button type="button" class="fact-item clickable" data-jump-settings="graphics">
       <span class="dot ok"></span>
-      <span>${esc(`${apiChip} · ${rebarChip}`)}</span>
+      <span>${esc(`DX12 · ${rebarChip}`)}</span>
     </button>
     <button type="button" class="fact-item clickable" data-jump-settings="game" title="${esc(config.paths.gameDir)}">
       ${icons.folder}
@@ -2359,7 +2314,6 @@ function drawSettingsTabContent(): void {
 
   if (settingsTab === 'graphics') {
     host.innerHTML = `
-      ${renderGraphicsApiCallouts()}
       <div class="flat-rows">${graphicsTabFields.map(renderFieldByKey).join('')}</div>
       <div class="adv-section">
         <h3 class="adv-section-title">${esc(t('Post-Processing & Screen Effects'))}</h3>
@@ -3577,7 +3531,7 @@ async function refreshRuntimes(rerender = true): Promise<void> {
       else if (tab === 'Play') {
         updateQuickGraphics()
         updateFactsBar()
-      } else if (tab === 'Settings' && (settingsTab === 'upscaling' || settingsTab === 'graphics')) {
+      } else if (tab === 'Settings' && settingsTab === 'upscaling') {
         drawSettingsTabContent()
         updateChrome()
       } else {
@@ -3721,7 +3675,7 @@ function setLaunchOptionValue(key: keyof LaunchOptions, value: string | boolean 
       })
       .catch(() => undefined)
   }
-  if (key === 'graphicsApi' || key === 'resizableBar') {
+  if (key === 'resizableBar') {
     updateFactsBar()
   }
   refreshSettingsViewPreservingFocus()
@@ -3823,6 +3777,11 @@ function applyHeapPreset(mode: 'auto' | '1024' | '2048'): void {
 
 function applyBestPreset(): void {
   const nvidia = isNvidiaGpu()
+  const rebarSupported = setupChecks?.some(c => c.id === 'rebar' && c.status === 'ok') ?? false
+  config.launch.submitAhead = true
+  if (rebarSupported) {
+    config.launch.resizableBar = 'on'
+  }
   pendingSettingWrites.frame_rate = '30'
   values.frame_rate = '30'
   if (nvidia) {
@@ -3840,6 +3799,7 @@ function applyBestPreset(): void {
     values.reflex = 'on'
     void flushSettingWrites(t('Stable 30 FPS + DLSS Quality + FG 2× (3×–6× selectable)'))
   } else {
+    void saveConfig(t('Performance preset updated')).catch(() => undefined)
     pendingSettingWrites.upscaler = 'fsr'
     pendingSettingWrites.upscaler_mode = 'quality'
     pendingSettingWrites.frame_generation = '2x'
@@ -3850,6 +3810,7 @@ function applyBestPreset(): void {
     values.frame_generator = 'fsr'
     void flushSettingWrites(t('Stable 30 FPS + FSR Quality + FG 2×'))
   }
+  updateFactsBar()
   refreshSettingsViewPreservingFocus()
 }
 
@@ -4515,26 +4476,24 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
  * ============================================================================ */
 
 const BUILTIN_WHATS_NEW = {
-  version: '0.1.3-rc3',
+  version: '0.1.3-rc.final',
   launcherNotes: [
-    'Hyperport Launcher v0.1.3-rc.3 + Hyperport Client v0.1.3-rc.3 (Test RC3 Pre-Release)',
-    'Added downloadable vkd3d-proton 3.2 runtime package in Runtimes (with automatic GitHub upstream updates and `.tar.zst` verification)',
-    'Promoted Graphics API and Resizable BAR (GPU Upload Heap) controls directly to Settings → Graphics plus active API/ReBAR chip on Play',
-    'Launcher automatically starts a clean Console session on each Play / Prepare Shaders run (while appending persistent history to launcher.log)',
+    'Hyperport Launcher v0.1.3-rc.final + Hyperport Client v0.1.3-rc.final (Final Test RC)',
+    'Streamlined graphics pipeline exclusively to DirectX 12 + Resizable BAR (removed experimental Vulkan/vkd3d-proton options and Vulkan runtime checks)',
+    'Added Queue Submit-Ahead (`LARP_SUBMIT_AHEAD`) option in Settings → Advanced and enabled it in 30 FPS quick setup alongside automatic Resizable BAR activation on supported GPUs',
+    'Promoted Resizable BAR (GPU Upload Heap) directly to Settings → Graphics with live DX12 · ReBAR status chip in Play and clean per-launch Console sessions',
   ],
   clientNotes: [
-    'Implemented true Experimental Vulkan 1.4 execution via MSVC `/DELAYLOAD:d3d12.dll` + vkd3d-proton preloading when Vulkan is selected (`DirectX 12 Primary` remains default)',
-    'Enabled vkd3d-proton `pipeline_library_app_cache`, DXR 1.1 (`VKD3D_CONFIG=dxr11`), dedicated `cache/vkd3d` shader cache, and isolated per-host blob folders on Windows',
-    'Guarded Streamline DX12 proxy & raw NVAPI Reflex COM pointers when executing via vkd3d-proton so Experimental Vulkan boots safely',
-    'Refined `LARP_HEAP_DIRECT` (Resizable BAR) tracking from 64 KiB to 4 KiB page stripes (16× finer granularity) to slash copy-queue fallbacks and reduce hitches',
-    'Added live `API | ReBAR` telemetry row directly inside the F9 expanded performance overlay and runtime console banner',
+    'DirectX 12 + Agility SDK 1.620.2 runs exclusively with direct D3D12 linking and 4 KiB page-striped `LARP_HEAP_DIRECT` (Resizable BAR) tracking (~68–100% in-place VRAM writes in gameplay)',
+    'Added live `DX12 | ReBAR On/Off` status row inside the expanded F9 performance overlay and startup console report',
+    'Includes all `v0.1.3` fixes: Windowed / Borderless / Exclusive Fullscreen transitions, clean-exit `safe-mode.marker` cleanup, 6× MFG ceiling, 3 GiB PSO headroom guard, TDR 10s safety, and NVMe DirectStorage optimization',
   ],
   fixes: [
-    'Fixes Vulkan selection previously falling back silently to DirectX 12 when testing Vulkan API mode',
-    'Passes active Graphics API and Resizable BAR env settings into Prepare Shaders as well as Play',
-    'Fixes false Resizable BAR visibility by surfacing status in Play footer, Console banner, and F9 overlay',
+    'Removes experimental Vulkan/vkd3d-proton complexity to focus stability, shaders, ray tracing, textures, and pipeline caches solely on native DirectX 12 + ReBAR',
+    'Fixes false Safe Mode lockouts, startup Agility SDK mismatches, and mixed Console session logs across back-to-back launches',
+    'Preserves existing saves, configs, shader caches, and pipeline caches cleanly across updates',
   ],
-  contributors: ['Zetra (mr-zetra)', 'Special Thanks: skuza-oss/vodka, larpcity/larp, Androtim/MiniXS, HansKristian-Work/vkd3d-proton'],
+  contributors: ['Zetra (mr-zetra)', 'Special Thanks: skuza-oss/vodka, larpcity/larp, Androtim/MiniXS'],
 }
 
 function formatReleaseBulletHtml(raw: string): string {
@@ -4881,7 +4840,7 @@ function wireEvents(): void {
         const val = button.dataset.segValue
         if (kind === 'setting') {
           saveTitleSetting(key, val)
-          if (key === 'graphicsApi' || key === 'resizableBar') {
+          if (key === 'resizableBar') {
     updateFactsBar()
   }
   refreshSettingsViewPreservingFocus()
@@ -4893,7 +4852,7 @@ function wireEvents(): void {
         const key = button.dataset.revertKey
         if (kind === 'setting') {
           saveTitleSetting(key, 'default')
-          if (key === 'graphicsApi' || key === 'resizableBar') {
+          if (key === 'resizableBar') {
     updateFactsBar()
   }
   refreshSettingsViewPreservingFocus()
@@ -5280,11 +5239,11 @@ function mountShell(): void {
           <button type="button" class="hp-header-link" data-action="open-link" data-link="github" title="github.com/mr-zetra/hyperport">
             <span>GitHub</span>
           </button>
-          <button type="button" class="hp-header-link" data-action="whats-new" title="${tx("View What's New in v0.1.3-rc3")}">
+          <button type="button" class="hp-header-link" data-action="whats-new" title="${tx("View What's New in v0.1.3-rc.final")}">
             <span>${tx("What's New")}</span>
           </button>
           <button type="button" class="hp-update-chip" id="rail-update-btn" data-action="check-update" title="${tx('Check for updates on GitHub (mr-zetra/hyperport)')}">
-            <span class="rail-update-ver">v0.1.3-rc3</span>
+            <span class="rail-update-ver">v0.1.3-rc.final</span>
             <span class="rail-update-label">${tx('Check updates')}</span>
           </button>
           <div class="hp-win-controls" aria-label="${tx('Window controls')}">

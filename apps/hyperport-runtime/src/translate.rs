@@ -989,8 +989,7 @@ pub fn prepare_shaders(
         crate::PrepareMode::Fast => "fast",
     };
     println!("prep_mode    {mode_name}");
-    let (backend_label, _) = larp_gpu::graphics_backend_report();
-    println!("graphics     {backend_label}");
+    println!("graphics     DirectX 12");
     println!("cache_dir    {}", cache_dir.display());
     println!(
         "host         wave32={} view_heap_limit={} view_title_limit={}",

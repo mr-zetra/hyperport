@@ -57,45 +57,10 @@ pub fn run(
             .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
             .unwrap_or_else(|| "Hyperport.exe".to_owned());
         crate::advisor::check(&own, None);
-        let api_pref = std::env::var("HYPERPORT_GRAPHICS_API")
-            .or_else(|_| std::env::var("LARP_GRAPHICS_API"))
-            .unwrap_or_else(|_| "dx12".into());
-        let vk_ver = probe_vulkan_version();
-        let (backend_label, loaded_d3d12) = larp_gpu::graphics_backend_report();
         let rebar_on = larp_gpu::rebar_active();
-        if api_pref.eq_ignore_ascii_case("vulkan") {
-            if larp_gpu::is_vkd3d_active() {
-                tracing::info!(
-                    vulkan = vk_ver.as_deref().unwrap_or("driver-ok"),
-                    backend = backend_label,
-                    d3d12 = %loaded_d3d12,
-                    rebar = rebar_on,
-                    "graphics api: Vulkan (Experimental) active via vkd3d-proton"
-                );
-            } else {
-                let backend_state = std::env::var("HYPERPORT_GRAPHICS_BACKEND").unwrap_or_default();
-                tracing::warn!(
-                    vulkan = vk_ver.as_deref().unwrap_or("unavailable"),
-                    reason = if backend_state == "dx12-fallback" {
-                        "vkd3d-proton (d3d12.dll) not installed in Runtimes yet"
-                    } else if vk_ver.is_none() {
-                        "vulkan-1.dll not found"
-                    } else {
-                        "vkd3d-proton DLL failed to bind"
-                    },
-                    "graphics api: Vulkan (Experimental) requested; using DirectX 12 (Primary) fallback"
-                );
-            }
-        } else {
-            tracing::info!(
-                vulkan = vk_ver.as_deref().unwrap_or("unavailable"),
-                backend = backend_label,
-                rebar = rebar_on,
-                "graphics api: DirectX 12 (Primary) active"
-            );
-        }
+        tracing::info!(rebar = rebar_on, "graphics api: DirectX 12 active");
         println!(
-            "graphics       {backend_label} | ReBAR: {}",
+            "graphics       DirectX 12 | ReBAR: {}",
             if rebar_on { "On (Direct Upload)" } else { "Off (Copy Queue)" }
         );
         let vm_mode = std::env::var("HYPERPORT_VIRTUAL_MEMORY").unwrap_or_else(|_| "auto".into());
@@ -694,40 +659,5 @@ impl LoaderLock {
             self.free.notify_one();
         }
         result
-    }
-}
-
-/// Probes `vulkan-1.dll` (`vkEnumerateInstanceVersion`) if installed on the host.
-fn probe_vulkan_version() -> Option<String> {
-    #[cfg(windows)]
-    {
-        use std::ffi::c_void;
-        unsafe extern "system" {
-            fn LoadLibraryA(name: *const u8) -> *mut c_void;
-            fn GetProcAddress(module: *mut c_void, proc_name: *const u8) -> *mut c_void;
-            fn FreeLibrary(module: *mut c_void) -> i32;
-        }
-        // SAFETY: safe Win32 DLL probe of standard system ICD loader `vulkan-1.dll`.
-        unsafe {
-            let lib = LoadLibraryA(b"vulkan-1.dll\0".as_ptr());
-            if lib.is_null() {
-                return None;
-            }
-            let sym = GetProcAddress(lib, b"vkEnumerateInstanceVersion\0".as_ptr());
-            let mut raw_ver: u32 = 1 << 22;
-            if !sym.is_null() {
-                let func: extern "system" fn(*mut u32) -> i32 = std::mem::transmute(sym);
-                let _ = func(&mut raw_ver);
-            }
-            FreeLibrary(lib);
-            let major = raw_ver >> 22;
-            let minor = (raw_ver >> 12) & 0x3FF;
-            let patch = raw_ver & 0xFFF;
-            Some(format!("{major}.{minor}.{patch}"))
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        None
     }
 }

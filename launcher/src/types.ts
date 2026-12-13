@@ -67,9 +67,9 @@ export interface LaunchOptions {
   mfgUnlocker: string
   virtualMemory: 'auto' | 'balanced' | 'high'
   shaderPrepMode: 'full' | 'balanced' | 'fast'
-  graphicsApi: 'dx12' | 'vulkan'
   resizableBar: 'off' | 'on'
   dstorageNvme: boolean
+  submitAhead: boolean
   discordRpc: boolean
   discordAppId: string
 }

@@ -1824,8 +1824,8 @@ fn create() -> windows::core::Result<Host> {
             .inspect_err(|_| crate::tdr::log())?;
         crate::adapter::made_on(device.GetAdapterLuid(), fell_back);
         crate::tdr::log();
-        // Before any swap chain is made (skip Streamline if Intel XeSS FG or vkd3d-proton is active).
-        if !crate::xefg::on() && !is_vkd3d_active() {
+        // Before any swap chain is made (skip Streamline if Intel XeSS FG is requested).
+        if !crate::xefg::on() {
             crate::streamline::init(&device);
         }
         #[cfg(feature = "aftermath")]
@@ -13825,52 +13825,6 @@ pub(crate) fn on_wine() -> bool {
             !ntdll.is_null() && GetProcAddress(ntdll, c"wine_get_version".as_ptr().cast()).is_some()
         }
     })
-}
-
-/// Resolved path of the loaded `d3d12.dll` module in this process, if already mapped.
-fn loaded_d3d12_path() -> String {
-    use windows_sys::Win32::System::LibraryLoader::{GetModuleFileNameW, GetModuleHandleA};
-    let mut buf = [0u16; 1024];
-    // SAFETY: queries already-loaded module path in the current process.
-    let len = unsafe {
-        let hmod = GetModuleHandleA(c"d3d12.dll".as_ptr().cast());
-        if hmod.is_null() {
-            0
-        } else {
-            GetModuleFileNameW(hmod, buf.as_mut_ptr(), buf.len() as u32) as usize
-        }
-    };
-    if len > 0 {
-        String::from_utf16_lossy(&buf[..len.min(buf.len())])
-    } else {
-        std::env::var("HYPERPORT_LOADED_D3D12").unwrap_or_default()
-    }
-}
-
-/// Whether vkd3d-proton (DX12-on-Vulkan) was preloaded in this process on Windows.
-pub fn is_vkd3d_active() -> bool {
-    if std::env::var("HYPERPORT_GRAPHICS_BACKEND")
-        .is_ok_and(|v| v.eq_ignore_ascii_case("vkd3d-proton"))
-    {
-        return true;
-    }
-    loaded_d3d12_path().to_ascii_lowercase().contains("vkd3d")
-}
-
-/// True whenever D3D12 commands translate to Vulkan through vkd3d-proton (either native Windows preloaded or Wine/Proton).
-pub(crate) fn using_vkd3d() -> bool {
-    on_wine() || is_vkd3d_active()
-}
-
-/// Returns `(short_backend_label, d3d12_module_path)` for logs and overlays.
-pub fn graphics_backend_report() -> (&'static str, String) {
-    let path = loaded_d3d12_path();
-    let label = if is_vkd3d_active() || on_wine() {
-        "Vulkan (vkd3d-proton)"
-    } else {
-        "DirectX 12 (Primary)"
-    };
-    (label, path)
 }
 
 /// Whether Resizable BAR direct-upload tuning was enabled via launcher / env (`LARP_HEAP_DIRECT` or `LARP_OBJECT_DIRECT`).

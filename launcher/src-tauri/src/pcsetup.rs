@@ -836,39 +836,6 @@ fn check_vcredist() -> Check {
     }
 }
 
-fn check_vulkan_runtime(root: &Path) -> Check {
-    let title = "Vulkan Runtime & vkd3d-proton";
-    let windir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into());
-    let dll = PathBuf::from(windir).join("System32").join("vulkan-1.dll");
-    let vkd3d_dll = root.join("vkd3d-proton").join("d3d12.dll");
-    match (dll.is_file(), vkd3d_dll.is_file()) {
-        (true, true) => {
-            let kb = fs::metadata(&dll).map_or(0, |m| m.len() / 1024);
-            Check::new(
-                "vulkan",
-                title,
-                Status::Ok,
-                format!("System vulkan-1.dll ({kb} KB) and vkd3d-proton (d3d12.dll) ready. DirectX 12 is Primary; Experimental Vulkan uses vkd3d-proton."),
-            )
-        }
-        (true, false) => {
-            let kb = fs::metadata(&dll).map_or(0, |m| m.len() / 1024);
-            Check::new(
-                "vulkan",
-                title,
-                Status::Info,
-                format!("System vulkan-1.dll ({kb} KB) detected; DirectX 12 runs natively. Install vkd3d-proton in Runtimes to run Experimental Vulkan mode."),
-            )
-        }
-        (false, _) => Check::new(
-            "vulkan",
-            title,
-            Status::Info,
-            "vulkan-1.dll not found in System32. Install Vulkan Runtime + vkd3d-proton in Runtimes for Experimental Vulkan; DirectX 12 runs natively.",
-        ),
-    }
-}
-
 fn check_rebar(facts: &Facts, exe: &Path, root: &Path) -> Option<Check> {
     if !exe.is_file() {
         return None;
@@ -1039,7 +1006,6 @@ pub fn run_checks(config: &Config, root: &Path, console: &str, texture: &str) ->
     checks.push(check_pagefile(&facts));
     checks.push(check_tdr());
     checks.push(check_vcredist());
-    checks.push(check_vulkan_runtime(root));
     if let Some(rebar) = check_rebar(&facts, exe, root) {
         checks.push(rebar);
     }

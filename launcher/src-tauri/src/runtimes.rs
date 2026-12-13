@@ -37,10 +37,6 @@ enum Source {
         url: &'static str,
         pin: Option<&'static str>,
     },
-    TarZst {
-        url: &'static str,
-        pin: Option<&'static str>,
-    },
     Files {
         base: &'static str,
     },
@@ -302,28 +298,6 @@ const PACKAGES: &[Package] = &[
             "ae31d1d40ad47c017e7a61c94b40ee828475ebc544bf4a84711c70b7fa46db7c",
         )],
     },
-    Package {
-        id: "vkd3d",
-        title: "vkd3d-proton 3.2 (Vulkan API)",
-        detail: "Translates Direct3D 12 calls to Vulkan 1.4 for Experimental Vulkan mode.",
-        folder: "vkd3d-proton",
-        source: Source::TarZst {
-            url: "https://github.com/HansKristian-Work/vkd3d-proton/releases/download/v3.2/vkd3d-proton-3.2.tar.zst",
-            pin: Some("48C7BEC7CE0846D045D97998A66A9D1A34BC7643EF6DAE75A3CB81E810D08D9B"),
-        },
-        members: &[
-            Member::new(
-                "d3d12.dll",
-                "x64/d3d12.dll",
-                "C53EF84C0948DF474B71C50C70DFD3E885101AF3A5582C276A48E181E760C90B",
-            ),
-            Member::new(
-                "d3d12core.dll",
-                "x64/d3d12core.dll",
-                "9718E470804F3F1BD78FA2CB6AF8DBECBB1B2184D2BECAB35B513723BE8A5340",
-            ),
-        ],
-    },
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -547,84 +521,6 @@ fn lookup(id: &str) -> Result<&'static Package> {
         .context("Unknown runtime package")
 }
 
-fn find_extracted_member(root: &Path, suffix: &str) -> Result<Option<PathBuf>> {
-    let norm = suffix.replace('\\', "/").to_ascii_lowercase();
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        for entry in fs::read_dir(&dir)? {
-            let entry = entry?;
-            let path = entry.path();
-            if path.is_dir() {
-                stack.push(path);
-            } else {
-                let rel = path
-                    .strip_prefix(root)
-                    .unwrap_or(&path)
-                    .to_string_lossy()
-                    .replace('\\', "/")
-                    .to_ascii_lowercase();
-                if rel == norm || rel.ends_with(&format!("/{norm}")) {
-                    return Ok(Some(path));
-                }
-            }
-        }
-    }
-    Ok(None)
-}
-
-fn extract_tar_zst<'a>(
-    mut archive: NamedTempFile,
-    parent: &Path,
-    members: &'a [Member],
-    pin: Option<&str>,
-    verify_member_hashes: bool,
-) -> Result<Staged<'a>> {
-    if let Some(pin) = pin {
-        archive.seek(SeekFrom::Start(0))?;
-        verify(&hash(&mut archive)?, pin, "the runtime archive")?;
-    }
-    let archive_path = archive.into_temp_path();
-    let unpack_dir = tempfile::tempdir_in(parent).context("Creating temporary unpack directory")?;
-    let mut cmd = std::process::Command::new("tar.exe");
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-    let status = cmd
-        .arg("-xf")
-        .arg(&*archive_path)
-        .arg("-C")
-        .arg(unpack_dir.path())
-        .status()
-        .context("Running tar.exe to unpack .tar.zst archive")?;
-    ensure!(status.success(), "tar.exe failed while unpacking .tar.zst runtime archive");
-
-    let mut staged = Vec::with_capacity(members.len());
-    for member in members {
-        let needle = if member.in_archive.is_empty() {
-            member.name
-        } else {
-            member.in_archive
-        };
-        let found = find_extracted_member(unpack_dir.path(), needle)?
-            .with_context(|| format!("Finding {needle} in extracted runtime archive"))?;
-        let mut src = File::open(&found).with_context(|| format!("Opening {}", found.display()))?;
-        if verify_member_hashes {
-            staged.push((member, stage(src, parent, member)?));
-        } else {
-            let mut out = NamedTempFile::new_in(parent)?;
-            let mut limited = std::io::Read::by_ref(&mut src).take(MAX_MEMBER + 1);
-            let copied = std::io::copy(&mut limited, &mut out)?;
-            ensure!(copied > 0 && copied <= MAX_MEMBER, "{} has invalid extracted size", member.name);
-            out.as_file().sync_all()?;
-            staged.push((member, out));
-        }
-    }
-    Ok(staged)
-}
-
 fn install_one(
     app: &AppHandle,
     client: &Client,
@@ -646,18 +542,6 @@ fn install_one(
             )?;
             progress(app, package, "Verifying archive files", 0, None);
             extract(file, &dir, package.members, pin)?
-        }
-        Source::TarZst { url, pin } => {
-            let file = download(
-                app,
-                client,
-                package,
-                &dir,
-                url,
-                "Downloading official archive",
-            )?;
-            progress(app, package, "Extracting and verifying files", 0, None);
-            extract_tar_zst(file, &dir, package.members, pin, true)?
         }
         Source::Files { base } => {
             let mut staged = Vec::new();
@@ -846,14 +730,6 @@ const PACKAGE_UPSTREAMS: &[PackageUpstream] = &[
             asset_prefix: "MFGUnlocker-",
         },
     },
-    PackageUpstream {
-        id: "vkd3d",
-        pinned_version: "3.2",
-        spec: UpstreamSpec::GitHubRelease {
-            repo: "HansKristian-Work/vkd3d-proton",
-            asset_prefix: "vkd3d-proton-",
-        },
-    },
 ];
 
 #[derive(Clone, Serialize)]
@@ -1011,22 +887,16 @@ fn check_single_upstream(
                 .iter()
                 .find(|a| {
                     let lower = a.name.to_ascii_lowercase();
-                    let ext_ok = if pkg.id == "vkd3d" {
-                        lower.ends_with(".tar.zst") || lower.ends_with(".zip")
-                    } else {
-                        lower.ends_with(".zip")
-                    };
-                    ext_ok
+                    lower.ends_with(".zip")
                         && !lower.contains("arm64")
                         && !lower.contains("linux")
                         && (asset_prefix.is_empty() || a.name.starts_with(asset_prefix))
                         && (pkg.id != "sdl" || lower.contains("win32-x64"))
                 })
                 .or_else(|| {
-                    rel.assets.iter().find(|a| {
-                        let lower = a.name.to_ascii_lowercase();
-                        lower.ends_with(".zip") || (pkg.id == "vkd3d" && lower.ends_with(".tar.zst"))
-                    })
+                    rel.assets
+                        .iter()
+                        .find(|a| a.name.to_ascii_lowercase().ends_with(".zip"))
                 });
             RuntimeUpdateStatus {
                 id: pkg.id.to_owned(),
@@ -1081,47 +951,10 @@ fn check_single_upstream(
     }
 }
 
-fn check_vulkan_upstream(client: &Client) -> RuntimeUpdateStatus {
-    let windir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into());
-    let dll = PathBuf::from(windir).join("System32").join("vulkan-1.dll");
-    let installed_version = if dll.is_file() {
-        format!("System32 ({} KB)", fs::metadata(&dll).map_or(0, |m| m.len() / 1024))
-    } else {
-        "Not installed".to_owned()
-    };
-    let sdk_ver = client
-        .get("https://vulkan.lunarg.com/sdk/latest/windows.txt")
-        .send()
-        .and_then(|r| r.error_for_status())
-        .and_then(|r| r.text())
-        .map(|s| normalize_version_str(&s))
-        .ok()
-        .filter(|s| !s.is_empty());
-    let latest_version = sdk_ver.clone().unwrap_or_else(|| "1.4.304.0".to_owned());
-    let has_update = !dll.is_file();
-    RuntimeUpdateStatus {
-        id: "vulkan".to_owned(),
-        title: "Khronos / LunarG Vulkan Runtime (Experimental API)".to_owned(),
-        installed_version,
-        latest_version: latest_version.clone(),
-        has_update,
-        release_url: "https://vulkan.lunarg.com/sdk/home#windows".to_owned(),
-        download_url: Some(format!(
-            "https://sdk.lunarg.com/sdk/download/{latest_version}/windows/VulkanRT-{latest_version}-Installer.exe"
-        )),
-        asset_name: Some(format!("VulkanRT-{latest_version}-Installer.exe")),
-        error: if sdk_ver.is_none() {
-            Some("Using fallback LunarG check metadata; click Download to open LunarG SDK.".into())
-        } else {
-            None
-        },
-    }
-}
-
 pub fn check_updates(root: Option<&Path>) -> Result<Vec<RuntimeUpdateStatus>> {
     let client = runtime_http_client()?;
     let saved = root.map(load_version_state).unwrap_or_default();
-    let mut results = Vec::with_capacity(PACKAGES.len() + 1);
+    let mut results = Vec::with_capacity(PACKAGES.len());
     for pkg in PACKAGES {
         let Some(upstream) = PACKAGE_UPSTREAMS.iter().find(|u| u.id == pkg.id) else {
             continue;
@@ -1133,7 +966,6 @@ pub fn check_updates(root: Option<&Path>) -> Result<Vec<RuntimeUpdateStatus>> {
             .unwrap_or_else(|| upstream.pinned_version.to_owned());
         results.push(check_single_upstream(&client, pkg, upstream, &installed_ver));
     }
-    results.push(check_vulkan_upstream(&client));
     Ok(results)
 }
 
@@ -1142,7 +974,6 @@ fn is_trusted_runtime_url(url: &str) -> bool {
         || url.starts_with("https://objects.githubusercontent.com/")
         || url.starts_with("https://raw.githubusercontent.com/")
         || url.starts_with("https://api.nuget.org/")
-        || url.starts_with("https://sdk.lunarg.com/")
 }
 
 fn select_compatible_nuget_version(versions: &[String], major_minor_prefix: Option<&str>) -> Option<String> {
@@ -1192,9 +1023,7 @@ pub fn update_latest(
         &format!("Updating {} to {}", package.title, version),
     )?;
     let lower_url = download_url.to_ascii_lowercase();
-    let staged = if lower_url.ends_with(".tar.zst") {
-        extract_tar_zst(file, &dir, package.members, None, false)?
-    } else if lower_url.ends_with(".zip") || lower_url.ends_with(".nupkg") {
+    let staged = if lower_url.ends_with(".zip") || lower_url.ends_with(".nupkg") {
         let mut staged = Vec::new();
         let mut archive = ZipArchive::new(file).context("Opening downloaded runtime archive")?;
         for member in package.members {

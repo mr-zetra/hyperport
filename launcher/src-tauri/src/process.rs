@@ -274,13 +274,10 @@ const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_KEPT_MIPS_MB",
     "LARP_DSTORAGE_CACHE_GB",
     "LARP_DSTORAGE_NVME",
+    "LARP_SUBMIT_AHEAD",
     "LARP_PS_INPUT",
     "LARP_DS_SDL",
     "LARP_DUALSENSE",
-    "LARP_GRAPHICS_API",
-    "HYPERPORT_GRAPHICS_API",
-    "HYPERPORT_VKD3D_PATH",
-    "LARP_VKD3D_PATH",
     "LARP_HEAP_DIRECT",
     "LARP_OBJECT_DIRECT",
     "HYPERPORT_REBAR",
@@ -354,19 +351,6 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     };
     child.env("LARP_SHADER_REPLACE", &dir).env("HYPERPORT_SHADER_REPLACE", dir);
     let launch = &config.launch;
-    let graphics_api = if launch.graphics_api.eq_ignore_ascii_case("vulkan") {
-        "vulkan"
-    } else {
-        "dx12"
-    };
-    child
-        .env("HYPERPORT_GRAPHICS_API", graphics_api)
-        .env("LARP_GRAPHICS_API", graphics_api);
-    if graphics_api == "vulkan" {
-        if let Some(vkd3d_dir) = resolve_runtime_dir(root, &paths.game_dir, "vkd3d-proton", "d3d12.dll") {
-            child.env("HYPERPORT_VKD3D_PATH", vkd3d_dir);
-        }
-    }
     let rebar = if matches!(launch.resizable_bar.to_ascii_lowercase().as_str(), "on" | "test" | "1" | "true") {
         child
             .env("LARP_HEAP_DIRECT", "1")
@@ -576,6 +560,9 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
         child.env("LARP_DSTORAGE_CACHE_GB", cap.to_string());
     }
     child.env("LARP_DSTORAGE_NVME", if launch.dstorage_nvme { "1" } else { "0" });
+    if launch.submit_ahead {
+        child.env("LARP_SUBMIT_AHEAD", "1");
+    }
 
     child
         .arg("run")
@@ -745,11 +732,6 @@ impl Runner {
             crate::discord::sync(true, &config.launch.discord_app_id, true);
         }
         thread::spawn(move || {
-            let api_label = if config.launch.graphics_api.eq_ignore_ascii_case("vulkan") {
-                "Vulkan (Experimental)"
-            } else {
-                "DirectX 12 (Primary)"
-            };
             let rebar_label = if matches!(
                 config.launch.resizable_bar.to_ascii_lowercase().as_str(),
                 "on" | "test" | "1" | "true"
@@ -759,7 +741,7 @@ impl Runner {
                 "Off"
             };
             output.note(format!(
-                "{} • {} | API: {api_label} | ReBAR: {rebar_label}",
+                "{} • {} | DirectX 12 | ReBAR: {rebar_label}",
                 kind.label(),
                 config.paths.larp_exe.display()
             ));

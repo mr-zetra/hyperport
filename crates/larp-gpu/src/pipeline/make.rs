@@ -101,7 +101,7 @@ fn preload_no_depth_mode() -> PreloadNoDepthMode {
     static MODE: OnceLock<PreloadNoDepthMode> = OnceLock::new();
     *MODE.get_or_init(|| {
         let env = std::env::var("LARP_PRELOAD_NO_DEPTH").ok();
-        let mode = parse_preload_no_depth_mode(env.as_deref(), crate::host::using_vkd3d());
+        let mode = parse_preload_no_depth_mode(env.as_deref(), crate::host::on_wine());
         tracing::info!(?mode, "pipelines: graphics_no_depth startup preload mode");
         mode
     })

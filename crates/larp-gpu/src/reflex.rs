@@ -343,9 +343,6 @@ pub(crate) fn interface() -> Result<Query, String> {
 }
 
 fn load() -> Result<Api, String> {
-    if crate::host::is_vkd3d_active() && !crate::host::on_wine() {
-        return Err("raw NVAPI Reflex skips Windows vkd3d-proton COM devices".into());
-    }
     let host = crate::host::host().ok_or("no host device")?;
     let query = interface()?;
     let find = |id: u32, name: &str| {
