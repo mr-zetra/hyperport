@@ -1430,4 +1430,7 @@ export default {
   "Open What's New & Updates panel": "Открыть панель «Что нового и обновления»",
   "Command Center": "Командный центр",
   "Support & Community": "Поддержка и сообщество",
+  "Send Report": "Отправить отчёт",
+  "Report summary copied & GitHub Issues opened. Attach ZIP: {0}": "Сводка скопирована и открыт GitHub Issues. Прикрепите ZIP: {0}",
+  "Report summary copied & GitHub Issues opened.": "Сводка скопирована и открыт GitHub Issues.",
 } satisfies Record<string, string>

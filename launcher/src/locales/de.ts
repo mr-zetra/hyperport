@@ -1117,4 +1117,7 @@ export default {
   "Open What's New & Updates panel": "Neuigkeiten- & Updates-Bereich öffnen",
   "Command Center": "Steuerzentrale",
   "Support & Community": "Support & Community",
+  "Send Report": "Bericht senden",
+  "Report summary copied & GitHub Issues opened. Attach ZIP: {0}": "Berichtszusammenfassung kopiert & GitHub Issues geöffnet. ZIP anhängen: {0}",
+  "Report summary copied & GitHub Issues opened.": "Berichtszusammenfassung kopiert & GitHub Issues geöffnet.",
 } satisfies Record<string, string>

@@ -1384,4 +1384,7 @@ export default {
   "Open What's New & Updates panel": "새 소식 및 업데이트 패널 열기",
   "Command Center": "커맨드 센터",
   "Support & Community": "후원 및 커뮤니티",
+  "Send Report": "리포트 전송",
+  "Report summary copied & GitHub Issues opened. Attach ZIP: {0}": "리포트 요약이 복사되었고 GitHub Issues가 열렸습니다. ZIP 첨부: {0}",
+  "Report summary copied & GitHub Issues opened.": "리포트 요약이 복사되었고 GitHub Issues가 열렸습니다.",
 } satisfies Record<string, string>

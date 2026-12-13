@@ -2985,6 +2985,7 @@ function renderConsole(): string {
           <button type="button" class="btn sm" data-action="extract-errors">${icons.info}<span>${tx('Extract Errors')}</span></button>
           <button type="button" class="btn sm" data-action="download-logs">${icons.download}<span>${tx('Download Logs')}</span></button>
           <button type="button" class="btn sm" data-action="export-diagnostics">${icons.download}<span>${tx('Export ZIP')}</span></button>
+          <button type="button" class="btn sm primary" data-action="send-report">${icons.github}<span>${tx('Send Report')}</span></button>
           <button type="button" class="btn sm" data-action="open-logs">${icons.folder}<span>${tx('Open Logs Folder')}</span></button>
         </div>
       </div>
@@ -4425,6 +4426,47 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       }
       break
     }
+    case 'send-report': {
+      try {
+        let zipPath = ''
+        if (config.paths.larpExe) {
+          zipPath = await invoke<string>('export_diagnostics', { larpExe: config.paths.larpExe })
+        }
+        const extracted = await invoke<ExtractedErrorsResult>('extract_error_logs', {
+          extraLines: logLines.map(l => `[${l.source}] ${l.text}`),
+        })
+        extractedErrors = extracted
+        if (tab === 'Console') renderPane()
+        const hw = hardware
+        const vramLabel = hw?.vramBytes ? `${Math.round(hw.vramBytes / (1024 * 1024))} MB` : 'unknown'
+        const reportBody = [
+          '## Hyperport Bug / Performance Report',
+          `- Launcher: v${boot?.appVersion || BUILTIN_WHATS_NEW.version} | Client: v${boot?.clientVersion || 'unknown'}`,
+          `- OS / Threads: ${hw?.os || 'Windows'} (${hw?.logicalCores || '?'} logical threads)`,
+          `- GPU: ${hw?.gpu || 'unknown'} (${vramLabel} VRAM)`,
+          `- Profile / Display: ${settingValue('console') || 'auto'} | ${settingValue('display_mode') || 'borderless'} | ${settingValue('resolution') || config.launch.resolution || 'default'}`,
+          `- Upscaler / FG: ${settingValue('upscaler') || 'auto'} (${settingValue('upscaler_mode') || 'auto'}) | FG ${settingValue('frame_generation') || 'off'} (${settingValue('frame_generator') || 'dlss'}) | ReBAR: ${config.launch.resizableBar}`,
+          zipPath ? `- Diagnostic ZIP saved locally (attach this file to your issue): ${zipPath}` : '',
+          '',
+          '### Extracted Errors / Warnings',
+          '```text',
+          ...(extracted.lines.length ? extracted.lines.slice(-40) : ['(No ERROR/crash lines captured in current session)']),
+          '```',
+        ]
+          .filter(Boolean)
+          .join('\n')
+        await navigator.clipboard.writeText(reportBody)
+        await invoke<void>('open_link', { name: 'github-issues' })
+        setNotice(
+          zipPath
+            ? t('Report summary copied & GitHub Issues opened. Attach ZIP: {0}', zipPath)
+            : t('Report summary copied & GitHub Issues opened.'),
+        )
+      } catch (error) {
+        setNotice(String(error), true)
+      }
+      break
+    }
     case 'vodka-import': {
       if (!config.paths.larpExe) {
         setNotice(t('Configure Hyperport.exe first to import VODKA data.'), true)
@@ -4522,19 +4564,20 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
  * ============================================================================ */
 
 const BUILTIN_WHATS_NEW = {
-  version: '0.1.4-rc.1.5',
+  version: '0.1.4-rc.2',
   launcherNotes: [
-    'Hotfix: clears inherited `HYPERPORT_SAFE_MODE` / `LARP_SAFE_MODE` / `LARP_SAFE_STRICT` env vars on normal launches so Frame Generation & MFG always honor your saved Launcher & F10 settings',
-    'Includes the Hyperport by Zetra Command-Station UI, silent startup with dedicated **What’s New** workstation (Latest Stable + Test RC), Support & Community dock, and Storage-Tier diagnostics',
+    'Added 1-click **Send Report** in Console toolbar: creates a sanitized diagnostic ZIP, copies a Markdown system & error summary to clipboard, and opens GitHub Issues cleanly',
+    'Upgraded **1024 MB Compact** (`keptMipsMb: 128`, High VM) and **2048 MB Balanced** (`keptMipsMb: 256`, Balanced VM) 3-Memory heap presets alongside Auto',
+    'Dual-channel **What’s New** workstation shows Latest Stable & Test RC tracks + developer changelogs without startup popups',
   ],
   clientNotes: [
-    'Hotfix: non-strict Safe Mode & automatic crash-recovery no longer lock `LARP_FRAME_GENERATION=off` or `LARP_MFG_UNLOCKER=0`, preserving 30 FPS Upscaling + 2×–6× FG/MFG in normal Play & F10 (`--safe-strict` keeps FG off only for strict troubleshooting)',
-    'Ensures `LARP_CACHE_DIR` is populated at runtime startup so `safe-mode.marker` always clears cleanly on normal game exit',
-    'Retains `v0.1.4-rc.1` PSO priority-inversion fix (`notify_all` + compiler `EcoQoS` lift), DirectStorage storage-tier scaling (`NVMe` / `SATA SSD` / `HDD`), and `LARP_MIP_BIAS=auto-soft`',
+    'Added `Figures::residency_target()` (`cardmem.rs`) for 6–8 GB NVIDIA RTX GPUs so adaptive distant-band thinning & kept-mip trims engage BEFORE DXGI spills `1.0+ GB` to PCIe shared RAM',
+    'Reworked `heaps::trim_idle_card_spare()` (`heaps.rs`) with `1.5s` pressure reclaim (`SPARE_IDLE_PRESSURE_MS`) releasing all fragmented idle `Card` & `CardTilesFixed` blocks back to DXGI under pressure',
+    'Updated `mips::Store::trim()` and texheap compaction pressure to free stale kept textures before `dropped` evictions spike `1% low` frametimes',
   ],
   fixes: [
-    'Fixes F10 showing `Frame generation: off (environment)` / `Fixed by LARP_FRAME_GENERATION=off` when 2× FG or 3×–6× MFG is selected',
-    'Built on DirectX 12 Primary + Agility SDK 1.620.2, ReBAR, Intel Core i5+ / NVIDIA RTX 20–50 support, and 16 GB+ RAM / Virtual Memory balance',
+    'Directly targets the `1.0 GB` shared-RAM spill, `dropped=435` evictions, and `1% low: 9 fps (113–151 ms)` hitches measured in `v0.1.4-rc.1.5`',
+    'Includes `v0.1.4-rc.1.5` Safe Mode FG/MFG preservation (`2×`–`6×`), `v0.1.4-rc.1` PSO P-core wake-all boost, DirectStorage tier scaling (`NVMe` / `SATA SSD` / `HDD`), and `LARP_MIP_BIAS=auto-soft`',
   ],
   contributors: ['Zetra (mr-zetra)', 'Special Thanks: skuza-oss/vodka, larpcity/larp, Androtim/MiniXS'],
 }

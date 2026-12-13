@@ -1117,4 +1117,7 @@ export default {
   "Open What's New & Updates panel": "Yenilikler ve Güncellemeler panelini aç",
   "Command Center": "Komuta Merkezi",
   "Support & Community": "Destek ve Topluluk",
+  "Send Report": "Rapor Gönder",
+  "Report summary copied & GitHub Issues opened. Attach ZIP: {0}": "Rapor özeti kopyalandı ve GitHub Issues açıldı. ZIP dosyasını ekleyin: {0}",
+  "Report summary copied & GitHub Issues opened.": "Rapor özeti kopyalandı ve GitHub Issues açıldı.",
 } satisfies Record<string, string>

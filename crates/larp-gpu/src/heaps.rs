@@ -63,8 +63,10 @@ const HEAP: u64 = 128 << 20;
 const MOST: u64 = 32 << 20;
 /// What a buffer is placed on (`D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT`).
 const STEP: u64 = 64 << 10;
-/// Let buffers made every frame keep reusing the spare under pressure.
+/// Let buffers made every frame keep reusing the spare under normal headroom,
+/// and release idle spares sooner on tight budgets nearing WDDM spill.
 const SPARE_IDLE_MS: u64 = 5_000;
+const SPARE_IDLE_PRESSURE_MS: u64 = 1_500;
 
 /// A heap's size for [`Kind::CardTilesFixed`]. Port of the standalone
 /// fixed-heap sizing of LarpCity PR #5692 (commit `15e0c686`), without the
@@ -495,24 +497,64 @@ fn release(kind: Kind, released: Option<Heap>) {
 }
 
 fn spare_idle(empty_since: Option<u64>, now: u64) -> bool {
-    empty_since.is_some_and(|since| now.saturating_sub(since) >= SPARE_IDLE_MS)
+    spare_idle_for(empty_since, now, false)
 }
 
-/// Releases a cold, fully empty DEFAULT heap under local memory pressure.
-/// The pool lock covers the age check and removal, so a racing allocation
-/// either gets the heap and clears its age or searches for another one.
+fn spare_idle_for(empty_since: Option<u64>, now: u64, under_pressure: bool) -> bool {
+    let limit = if under_pressure { SPARE_IDLE_PRESSURE_MS } else { SPARE_IDLE_MS };
+    empty_since.is_some_and(|since| now.saturating_sub(since) >= limit)
+}
+
+/// Releases cold, fully empty DEFAULT card heaps (`Card` and `CardTilesFixed`)
+/// under local memory pressure so fragmented heap blocks return to WDDM before
+/// shared system-RAM paging starts.
 pub(crate) fn trim_idle_card_spare() {
-    if !crate::cardmem::tight_budget() || !crate::cardmem::figures().is_some_and(|f| f.used >= f.target()) {
+    let Some(f) = crate::cardmem::figures() else { return };
+    let res_target = f.residency_target(crate::cardmem::upscaler_on());
+    let tight = crate::cardmem::tight_budget();
+    let approaching = tight && f.used >= res_target.saturating_sub(256 << 20);
+    let over_target = f.used >= res_target || f.used >= f.target();
+    if !approaching && !over_target {
         return;
     }
     let now = crate::host::now_ms();
-    let released = {
+    let mut released_card = Vec::new();
+    let mut released_tiles = Vec::new();
+    {
         let mut pools = pools();
-        pools[Kind::Card as usize].heaps.iter_mut()
-            .find(|h| h.as_ref().is_some_and(|h| spare_idle(h.empty_since, now)))
-            .and_then(Option::take)
-    };
-    release(Kind::Card, released);
+        // Keep 1 warm spare below target when approaching limit; release all idle
+        // spares once at or above target to hand VRAM back to DXGI.
+        let mut keep_card_spare = usize::from(!over_target);
+        for slot in &mut pools[Kind::Card as usize].heaps {
+            if let Some(h) = slot.as_ref()
+                && spare_idle_for(h.empty_since, now, tight)
+            {
+                if keep_card_spare > 0 {
+                    keep_card_spare -= 1;
+                } else if let Some(heap) = slot.take() {
+                    released_card.push(heap);
+                }
+            }
+        }
+        let mut keep_tile_spare = usize::from(!over_target);
+        for slot in &mut pools[Kind::CardTilesFixed as usize].heaps {
+            if let Some(h) = slot.as_ref()
+                && spare_idle_for(h.empty_since, now, tight)
+            {
+                if keep_tile_spare > 0 {
+                    keep_tile_spare -= 1;
+                } else if let Some(heap) = slot.take() {
+                    released_tiles.push(heap);
+                }
+            }
+        }
+    }
+    for h in released_card {
+        release(Kind::Card, Some(h));
+    }
+    for h in released_tiles {
+        release(Kind::CardTilesFixed, Some(h));
+    }
 }
 
 #[cfg(test)]
@@ -545,6 +587,8 @@ mod tests {
         assert!(!spare_idle(Some(1_000), 1_000 + SPARE_IDLE_MS - 1));
         assert!(spare_idle(Some(1_000), 1_000 + SPARE_IDLE_MS));
         assert!(!spare_idle(Some(6_001), 6_001));
+        assert!(!spare_idle_for(Some(1_000), 1_000 + SPARE_IDLE_PRESSURE_MS - 1, true));
+        assert!(spare_idle_for(Some(1_000), 1_000 + SPARE_IDLE_PRESSURE_MS, true));
     }
 
     #[test]

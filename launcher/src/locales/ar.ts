@@ -1117,4 +1117,7 @@ export default {
   "Open What's New & Updates panel": "فتح لوحة ما الجديد والتحديثات",
   "Command Center": "مركز التحكم",
   "Support & Community": "الدعم والمجتمع",
+  "Send Report": "إرسال تقرير",
+  "Report summary copied & GitHub Issues opened. Attach ZIP: {0}": "تم نسخ ملخص التقرير وفتح مشكلات GitHub. أرفق ملف ZIP: {0}",
+  "Report summary copied & GitHub Issues opened.": "تم نسخ ملخص التقرير وفتح مشكلات GitHub.",
 } satisfies Record<string, string>

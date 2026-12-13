@@ -1370,4 +1370,7 @@ export default {
   "Open What's New & Updates panel": "打开更新日志与版本更新面板",
   "Command Center": "控制中心",
   "Support & Community": "支持与社区",
+  "Send Report": "发送报告",
+  "Report summary copied & GitHub Issues opened. Attach ZIP: {0}": "报告摘要已复制并打开 GitHub Issues。请附加 ZIP：{0}",
+  "Report summary copied & GitHub Issues opened.": "报告摘要已复制并打开 GitHub Issues。",
 } satisfies Record<string, string>

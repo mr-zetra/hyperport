@@ -126,6 +126,21 @@ impl Figures {
         self.budget.saturating_sub((self.budget / 32).max(MARGIN_LEAST))
     }
 
+    /// Residency threshold used for proactive pressure, heap growth, and
+    /// spare-heap reclamation on tight-budget (`< 10 GiB`) cards so WDDM does
+    /// not spill `1+ GB` into shared system RAM before adaptive thinning engages.
+    pub(crate) fn residency_target(&self, upscaler: bool) -> u64 {
+        if self.budget >= SHARE_UNDER {
+            return self.target();
+        }
+        let margin = if upscaler {
+            (self.budget / 14).clamp(448 << 20, 640 << 20)
+        } else {
+            (self.budget / 20).clamp(320 << 20, 512 << 20)
+        };
+        self.budget.saturating_sub(margin).min(self.target())
+    }
+
     /// The free space the streamed textures' heaps are held at while the
     /// use is near the target (`crate::mips` `Store::trim`): what the
     /// textures of the next frames take with no heap made. A sixteenth of
@@ -389,7 +404,8 @@ pub(crate) fn pressure_tick(frame: u64) {
     let (p, seen) = &mut *g;
     let refused = refused_total.saturating_sub(*seen);
     *seen = refused_total;
-    let card_over = figures().is_some_and(|f| f.used > f.target());
+    let res_target = figures().map(|f| (f.used, f.residency_target(upscaler_on())));
+    let card_over = res_target.is_some_and(|(used_card, tgt)| used_card > tgt);
     let pool_milli = if budget == 0 { 0 } else { (u128::from(used) * 1000 / u128::from(budget)) as u64 };
     if frame % SUMMARY_FRAMES == 0 {
         summary(p.level, used, budget, refused);
@@ -409,8 +425,8 @@ pub(crate) fn pressure_tick(frame: u64) {
     drop(g);
     // The pool's budget follows a new scene's demand while the card has room
     // (`crate::pager` "The elastic budget"), outside the pressure's lock.
-    if let Some(f) = figures() {
-        crate::pager::elastic_tick(f.used, texture_heap_room(), f.target());
+    if let Some((card_used, tgt)) = res_target {
+        crate::pager::elastic_tick(card_used, texture_heap_room(), tgt);
     }
 }
 
@@ -497,7 +513,7 @@ pub fn texture_drop_status() -> String {
 pub(crate) fn may_grow(bytes: u64) -> bool {
     let (Some(f), at_look) = look() else { return true };
     let grown = crate::texheap::bytes().map_or(0, |[heaps, _]| heaps.saturating_sub(at_look));
-    f.used + grown + bytes <= f.target()
+    f.used + grown + bytes <= f.residency_target(upscaler_on())
 }
 
 /// Whether a copy of title memory of `bytes` may be made in the card's
@@ -542,7 +558,7 @@ fn placement_cap(budget: u64, upscaler: bool) -> u64 {
 
 /// Whether Ray Reconstruction or frame generation is on, so takes card
 /// memory of its own ([`placement_cap`]).
-fn upscaler_on() -> bool {
+pub(crate) fn upscaler_on() -> bool {
     crate::rr::ready() || crate::dlssfg::generated_each() > 0
 }
 
@@ -707,6 +723,20 @@ mod tests {
         // (LarpCity PR #5691: the margin is a thirty-second now.)
         let f = Figures { budget: EIGHT_GB_BUDGET, system: EIGHT_GB_BUDGET, used: 0 };
         assert_eq!(f.target(), EIGHT_GB_BUDGET - EIGHT_GB_BUDGET / 32);
+    }
+
+    #[test]
+    fn eight_gb_residency_target_preserves_dxgi_spill_headroom() {
+        let f = Figures { budget: EIGHT_GB_BUDGET, system: EIGHT_GB_BUDGET, used: 0 };
+        let base = f.target();
+        let res_plain = f.residency_target(false);
+        let res_fg = f.residency_target(true);
+        assert!(res_plain < base);
+        assert!(res_fg < res_plain);
+        assert!(EIGHT_GB_BUDGET - res_fg >= (448 << 20));
+        // Large cards keep target() unchanged.
+        let large = Figures { budget: 16 << 30, system: 16 << 30, used: 0 };
+        assert_eq!(large.residency_target(true), large.target());
     }
 
     // LarpCity PR #5691: the streaming pressure.

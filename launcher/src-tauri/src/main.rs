@@ -460,6 +460,7 @@ const COMMUNITY_LINKS: &[(&str, &str)] = &[
     ("support-zetra", "https://ko-fi.com/zetrax472"),
     ("github", "https://github.com/mr-zetra/hyperport"),
     ("github-releases", "https://github.com/mr-zetra/hyperport/releases"),
+    ("github-issues", "https://github.com/mr-zetra/hyperport/issues/new"),
     ("youtube", "https://www.youtube.com/@Zetra-PlaYZ"),
     ("discord", "https://discord.gg/sxa6xceAxS"),
     ("fluxer", "https://fluxer.gg/VX93DdcY"),
