@@ -472,7 +472,7 @@ const COMMUNITY_LINKS: &[(&str, &str)] = &[
     ("minixs-repo", "https://github.com/Androtim/MiniXS"),
     ("minixs-launcher-repo", "https://github.com/Androtim/MiniXS-Launcher"),
     ("portwatch", "https://portwatch-vi.xyz/"),
-    ("mod-worldsmith", "https://git.gtahub.st/WorldSmith/WorldSmithTrainerVI"),
+    ("mod-worldsmith", "https://gitlab.com/WorldSmithVI/WorldSmithTrainerVI"),
     ("mod-achievements", "https://github.com/Sumo1433/SumoNoir-Achievements"),
     ("mod-menyoo", "https://github.com/joeplenty/menyoo-dx12"),
     ("mod-kerosene", "https://github.com/ACDevkit/Kerosene"),

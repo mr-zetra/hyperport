@@ -20,6 +20,8 @@ const MAX_MOD_MEMBER: u64 = 192 * 1024 * 1024;
 #[derive(Clone, Copy)]
 enum RepoHost {
     GitHub { repo: &'static str },
+    GitLab { api_url: &'static str, web_base: &'static str },
+    #[allow(dead_code)]
     Gitea { api_base: &'static str, web_base: &'static str },
 }
 
@@ -50,11 +52,11 @@ const MOD_CATALOG: &[ModCatalogEntry] = &[
         id: "worldsmith",
         title: "WorldSmith Trainer VI",
         detail: "Full native C++ story-mode trainer (worldsmith.dll) with teleport, spawn, time/weather & character controls.",
-        repo_url: "https://git.gtahub.st/WorldSmith/WorldSmithTrainerVI",
+        repo_url: "https://gitlab.com/WorldSmithVI/WorldSmithTrainerVI",
         primary_rel: "worldsmith.dll",
-        host: RepoHost::Gitea {
-            api_base: "https://git.gtahub.st/api/v1/repos/WorldSmith/WorldSmithTrainerVI",
-            web_base: "https://git.gtahub.st/WorldSmith/WorldSmithTrainerVI",
+        host: RepoHost::GitLab {
+            api_url: "https://gitlab.com/api/v4/projects/WorldSmithVI%2FWorldSmithTrainerVI/releases?per_page=1",
+            web_base: "https://gitlab.com/WorldSmithVI/WorldSmithTrainerVI",
         },
         install_kind: InstallKind::DirectDll,
     },
@@ -151,6 +153,66 @@ struct ApiAssetResp {
     browser_download_url: String,
 }
 
+#[derive(Deserialize)]
+struct GitLabReleaseResp {
+    tag_name: Option<String>,
+    #[serde(rename = "_links")]
+    links: Option<GitLabReleaseLinks>,
+    assets: Option<GitLabAssets>,
+}
+
+#[derive(Deserialize)]
+struct GitLabReleaseLinks {
+    #[serde(rename = "self")]
+    self_url: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct GitLabAssets {
+    #[serde(default)]
+    links: Vec<GitLabAssetLink>,
+}
+
+#[derive(Deserialize)]
+struct GitLabAssetLink {
+    name: String,
+    url: Option<String>,
+    direct_asset_url: Option<String>,
+}
+
+fn parse_release_for_host(host: RepoHost, resp_text: &str) -> Result<ApiReleaseResp> {
+    match host {
+        RepoHost::GitHub { .. } | RepoHost::Gitea { .. } => Ok(serde_json::from_str(resp_text)?),
+        RepoHost::GitLab { .. } => {
+            let releases: Vec<GitLabReleaseResp> = serde_json::from_str(resp_text)?;
+            let first = releases
+                .into_iter()
+                .next()
+                .context("No GitLab release published")?;
+            let assets = first
+                .assets
+                .map(|a| {
+                    a.links
+                        .into_iter()
+                        .filter_map(|link| {
+                            let url = link.direct_asset_url.or(link.url)?;
+                            Some(ApiAssetResp {
+                                name: link.name,
+                                browser_download_url: url,
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            Ok(ApiReleaseResp {
+                tag_name: first.tag_name,
+                html_url: first.links.and_then(|l| l.self_url),
+                assets,
+            })
+        }
+    }
+}
+
 fn load_mod_versions(mods_dir: &Path) -> ModVersionState {
     let path = mods_dir.join(MOD_VERSION_STATE_FILE);
     fs::read_to_string(path)
@@ -221,6 +283,7 @@ pub fn is_trusted_mod_url(url: &str) -> bool {
         || url.starts_with("https://objects.githubusercontent.com/")
         || url.starts_with("https://release-assets.githubusercontent.com/")
         || url.starts_with("https://raw.githubusercontent.com/")
+        || url.starts_with("https://gitlab.com/")
         || url.starts_with("https://git.gtahub.st/")
 }
 
@@ -329,13 +392,13 @@ fn pick_mod_asset<'a>(entry: &ModCatalogEntry, assets: &'a [ApiAssetResp]) -> Op
 
 fn check_single_mod(client: &Client, mods_dir: &Path, entry: &ModCatalogEntry, saved: &ModVersionState) -> ModRepoStatus {
     let mut row = status_from_local(mods_dir, entry, saved);
-    let api_url = match entry.host {
-        RepoHost::GitHub { repo } => format!("https://api.github.com/repos/{repo}/releases/latest"),
-        RepoHost::Gitea { api_base, .. } => format!("{api_base}/releases/latest"),
-    };
-    let fallback_release_url = match entry.host {
-        RepoHost::GitHub { repo } => format!("https://github.com/{repo}/releases"),
-        RepoHost::Gitea { web_base, .. } => format!("{web_base}/releases"),
+    let (api_url, fallback_release_url) = match entry.host {
+        RepoHost::GitHub { repo } => (
+            format!("https://api.github.com/repos/{repo}/releases/latest"),
+            format!("https://github.com/{repo}/releases"),
+        ),
+        RepoHost::GitLab { api_url, web_base } => (api_url.to_owned(), format!("{web_base}/-/releases")),
+        RepoHost::Gitea { api_base, web_base } => (format!("{api_base}/releases/latest"), format!("{web_base}/releases")),
     };
     let resp_text = match client.get(&api_url).send().and_then(|r| r.error_for_status()).and_then(|r| r.text()) {
         Ok(text) => text,
@@ -344,7 +407,7 @@ fn check_single_mod(client: &Client, mods_dir: &Path, entry: &ModCatalogEntry, s
             return row;
         }
     };
-    let rel: ApiReleaseResp = match serde_json::from_str(&resp_text) {
+    let rel = match parse_release_for_host(entry.host, &resp_text) {
         Ok(parsed) => parsed,
         Err(err) => {
             row.error = Some(format!("Release metadata parse error: {err}"));
@@ -751,5 +814,33 @@ mod tests {
         assert_eq!(fs::read(user_data.join("youtube.txt")).unwrap(), b"https://example.invalid");
         assert_eq!(fs::read(user_data.join("fonts/Barlow-SemiBold.ttf")).unwrap(), b"FONT");
         assert_eq!(fs::read(user_data.join("README.txt")).unwrap(), b"DOCS");
+    }
+
+    #[test]
+    fn gitlab_worldsmith_release_parses_and_trusts_gitlab_urls() {
+        assert!(is_trusted_mod_url("https://gitlab.com/WorldSmithVI/WorldSmithTrainerVI/-/releases/v2026.12.11/downloads/worldsmith.dll"));
+        assert!(is_trusted_mod_url("https://gitlab.com/-/project/90143174/uploads/e9bff3d63ecaec2eba5f00f9616af955/worldsmith.dll"));
+        assert!(!is_trusted_mod_url("https://gitlab.com.evil.example/worldsmith.dll"));
+
+        let sample = r#"[{
+            "tag_name": "v2026.12.11",
+            "_links": { "self": "https://gitlab.com/WorldSmithVI/WorldSmithTrainerVI/-/releases/v2026.12.11" },
+            "assets": {
+                "links": [
+                    {
+                        "name": "worldsmith.dll",
+                        "url": "https://gitlab.com/-/project/90143174/uploads/e9bff3d63ecaec2eba5f00f9616af955/worldsmith.dll",
+                        "direct_asset_url": "https://gitlab.com/WorldSmithVI/WorldSmithTrainerVI/-/releases/v2026.12.11/downloads/worldsmith.dll"
+                    }
+                ]
+            }
+        }]"#;
+        let worldsmith = MOD_CATALOG.iter().find(|m| m.id == "worldsmith").unwrap();
+        let parsed = parse_release_for_host(worldsmith.host, sample).unwrap();
+        assert_eq!(parsed.tag_name.as_deref(), Some("v2026.12.11"));
+        assert_eq!(parsed.html_url.as_deref(), Some("https://gitlab.com/WorldSmithVI/WorldSmithTrainerVI/-/releases/v2026.12.11"));
+        let picked = pick_mod_asset(worldsmith, &parsed.assets).unwrap();
+        assert_eq!(picked.name, "worldsmith.dll");
+        assert!(is_trusted_mod_url(&picked.browser_download_url));
     }
 }

@@ -4804,23 +4804,34 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
  * ============================================================================ */
 
 const BUILTIN_WHATS_NEW = {
-  version: '0.1.4-rc.5',
+  version: '0.1.4',
   launcherNotes: [
-    'Added **Mod Repositories (Downloads & Updates)** in Mods tab for **WorldSmith Trainer VI**, **SumoNoir Achievements**, **Menyoo DX12** (`mods\\` clean mode preserving `menyooConfig.ini`), **Kerosene** (preserving `.ini`), and **GTA 6 Custom Radio Station** (`plugins/` preserving `radio.ini`, `youtube.txt` & `music/`)',
-    'Added **Remove** (`uninstall_mod`), **Open Mods Folder**, and live per-mod download progress bars alongside existing local mod/VISE toggles',
-    'Fixed **Runtime Updater UI Refresh Bug** (`installLatestRuntime()` checking updates while `runtimeBusy` was still locked), removed dead Vulkan UI remnants, and synced `HyperportLauncher` HTTP User-Agent + `release-assets.githubusercontent.com` download trust',
+    '**`v0.1.4` Final**: Added **GitLab (`gitlab.com/WorldSmithVI/WorldSmithTrainerVI`)** trusted release API & download verification for **WorldSmith Trainer VI**, updated community mod links, and unified **What\'s New** (consolidating all `rc.1`–`rc.5` + Stable highlights)',
+    '**`rc.5` Mod Repositories (Downloads & Updates)**: 1-click install, update, toggle, **Remove** (`uninstall_mod`), **Open Mods Folder**, and live per-mod download progress bars for **WorldSmith Trainer VI**, **SumoNoir Achievements**, **Menyoo DX12** (`mods\\` clean mode), **Kerosene**, and **GTA 6 Custom Radio Station** (`plugins/`)',
+    '**`rc.5` Updater & Runtime Fixes**: Fixed `installLatestRuntime()` refreshing updates while `runtimeBusy` was locked, removed dead Vulkan UI remnants, added `release-assets.githubusercontent.com` trust, and synced `HyperportLauncher` User-Agent versioning',
+    '**`rc.2` 1-Click Console Send Report**: Generates a sanitized `hyperport-logs-*.zip`, copies hardware/version/error summaries to clipboard, and opens GitHub Issues (`mr-zetra/hyperport`) directly',
+    '**`rc.2` 3-Memory & Heap Presets**: **1024 MB Compact** (`keptMipsMb: 128`, High VM) and **2048 MB Balanced** (`keptMipsMb: 256`, Balanced VM) presets alongside **Auto**',
+    '**`rc.1` Command-Station UI & Diagnostics**: Redesigned **Hyperport by Zetra** shell (`232px` dock, Play hardware/DX12 telemetry strip, Palette Studio themes, strictly windowed launcher), **Support & Community Dock** (`Support Zetra`, `GitHub`, `YouTube`, `Discord`, `Fluxer`), silent startup, and **Storage-Tier Hardware Check** (`NVMe` / `SATA SSD` / `HDD` + `RAM`/`VRAM`/`VM`)',
   ],
   clientNotes: [
-    'Verified **`v0.1.4-rc.4` Hotfix** in live gameplay: `0` crashes, `0` `0x887A0005` errors, `0` PSO compile waits, crisp Cinematic Mode black-bar edges, and locked `30.0 fps` (`median 33.3 ms`, `99th 33.8 ms`, `1% low: 18 fps`) with `6.0 GB` VRAM used',
-    'Includes `LetterboxPass` single-`u0` compute MV sanitizer, `camera_cut()` temporal resets across DLSS-G/FSR-FG/XeSS-FG, and `pipeline/make.rs` standby-RAM PSO un-throttling',
-    'Includes `cardmem::residency_target()`, `heaps::trim_idle_card_spare()`, `mips::Store::trim()`, DirectStorage NVMe/SSD/HDD scaling, and Safe Mode FG/MFG preservation (`2×–6×`)',
+    '**`v0.1.4` Verified Gameplay**: Tested on RTX 5060 + Intel Core i5 (`1920x1080` + `1280x720` DLSS Quality + `3x` DLSS-G MFG): `0` crashes, `0` `0x887A0005` errors, `0` PSO waits, locked `30.0 (90) fps` (`median 33.3 ms`, `99th 34.2 ms`)',
+    '**`rc.4` Hotfix (`dlssfg.rs`)**: Fixed `0x887A0005` / `0x887A0001` D3D12 null UAV descriptor crash on first Frame Generation frame by splitting single-`u0` compute shaders (`LETTERBOX_MASK2_HLSL` / `LETTERBOX_MASK4_HLSL`) and validating `src.GetDesc().Format` + resource flags',
+    '**`rc.3` Cinematic Black-Bar & Camera-Cut Engine (`dlssfg.rs`, `xefg.rs`)**: GPU compute letterbox MV sanitizer (`LETTERBOX_DETECT_HLSL`), single-plane `BUFFER_HUDLESS` gating on `Series X` output, and `camera_cut()` temporal history resets (`> 12 m` teleport, `> 45°` snap, `> 0.14 rad` FOV)',
+    '**`rc.2` DXGI Spill Guard & VRAM Reclaim (`cardmem.rs`, `heaps.rs`, `mips.rs`)**: Added `Figures::residency_target()` (`448–640 MiB` headroom on `< 10 GiB` GPUs), `trim_idle_card_spare()` `1.5s` pressure reclaim (`64 MiB` / `4 MiB` blocks), and early kept-mip `Store::trim()` + sparse compaction',
+    '**`rc.1.5` Frame Generation Preservation (`safe_mode.rs`, `run.rs`)**: Keeps `2×` FG & `3×–6×` MFG (`DLSS` / `FSR 3.1.6` / `XeSS 2.0.2`) active during normal Play & automatic `safe-mode.marker` recovery (reserving `LARP_FRAME_GENERATION=off` strictly for `--safe-strict`), plus guaranteed `LARP_CACHE_DIR` cleanup on exit',
+    '**`rc.1` PSO Priority & DirectStorage Engine (`pipeline/make.rs`, `dstorage.rs`)**: Added `notify_all()` on blocking `REQUESTED` PSOs, hybrid Intel P/E-core worker scaling, automatic `EcoQoS` lift for D3D12 + `nvgpucomp64.dll` compiler threads, standby-RAM `headroom_is_low()` un-throttling (`rc.3`), `StorageTier` (`Nvme`/`Ssd`/`Hdd`) worker scaling, and `LARP_MIP_BIAS=auto-soft`',
   ],
   fixes: [
-    'Mods installed or updated from repos never touch Windows system proxies (`dxgi.dll`, `xinput1_4.dll`) or GTA VI game files — everything installs cleanly inside `%APPDATA%\\Zetra\\Launcher\\mods\\`',
-    'Preserves existing user configs (`menyooConfig.ini`, `kerosene.ini`, `radio.ini`, `youtube.txt`, `music/`) across mod updates',
-    'Includes 1-click Console **Send Report** network diagnostics (`github-issues` + sanitized ZIP bundle)',
+    'Trusted `https://gitlab.com/` downloads & redirects cleanly for **WorldSmith Trainer VI**, while keeping all repo mods strictly isolated inside `%APPDATA%\\Zetra\\Launcher\\mods\\` (`dxgi.dll`, `xinput1_4.dll`, and GTA VI game files untouched)',
+    'Preserves existing user configs (`menyooConfig.ini`, `kerosene.ini`, `radio.ini`, `youtube.txt`, `music/`) across mod updates and preserves saves, key bindings, and compatible shader/pipeline caches across launcher updates',
+    'Eliminated `0x887A0005` DXGI device-removed stalls, Cinematic Mode black-bar edge flickering/smearing, `12.88s`/`2.99s` PSO starvation stalls on standby-cached 16 GB Windows 11 PCs, and `LARP_FRAME_GENERATION=off` Safe Mode environment locks',
+    'Prioritizes physical RAM + VRAM with Virtual Memory as secondary overflow, applies the NVIDIA shader-heap driver profile (`0x001abc0f`), supports Fullscreen/Borderless/Windowed client modes cleanly, and syncs localization across all 12 languages',
   ],
-  contributors: ['Zetra (mr-zetra)', 'Special Thanks: skuza-oss/vodka, larpcity/larp, Androtim/MiniXS, WorldSmith, JoePlenty, ACDevkit, Sumo1433, kunaiss'],
+  contributors: [
+    'Zetra (mr-zetra) — Lead Builder, Integration, Architecture & Verification',
+    'Special Thanks: skuza-oss/vodka, larpcity/larp, Androtim/MiniXS',
+    'Community Mods: WorldSmith, Sumo1433, JoePlenty, ACDevkit, kunaiss',
+  ],
 }
 
 function formatReleaseBulletHtml(raw: string): string {
@@ -4865,98 +4876,53 @@ function renderWhatsNewCols(info?: UpdateInfo): string {
   return renderWhatsNewColsFromNotes(launcherItems, clientItems, fixesItems, contributorsItems)
 }
 
-function renderTrackCard(
-  kind: 'stable' | 'rc',
-  track: ReleaseTrack | null | undefined,
-  fallbackBuiltin = false,
-): string {
-  const isRc = kind === 'rc'
-  const badgeLabel = isRc ? t('Test Builds (RC 1–5)') : t('Stable')
-  const badgeCls = isRc ? 'is-rc' : 'is-stable'
-  const busy = isBusyProcess() || runtimeBusy || updateInstalling
-  if (!track) {
-    if (fallbackBuiltin) {
-      const localVer = boot?.appVersion || BUILTIN_WHATS_NEW.version
-      return `
-        <article class="wn-track-card is-rc">
-          <div class="wn-track-head">
-            <div>
-              <div class="wn-track-badges">
-                <span class="wn-kind-pill ${badgeCls}">${esc(badgeLabel)}</span>
-                <span class="hp-tester-pill">${tx('Local / Tester Build')}</span>
-              </div>
-              <div class="wn-track-title">Hyperport v${esc(localVer)}</div>
-              <div class="wn-track-sub">${tx('Active Test Build release notes (connect GitHub to compare remote tracks)')}</div>
-            </div>
-            <div class="wn-track-actions">
-              <button type="button" class="btn sm" data-action="check-update">${icons.refresh}<span>${tx('Check GitHub')}</span></button>
-            </div>
-          </div>
-          ${renderWhatsNewCols()}
-        </article>`
-    }
-    return `
-      <article class="wn-track-card${isRc ? ' is-rc' : ''}">
-        <div class="wn-track-head">
-          <div>
-            <div class="wn-track-badges">
-              <span class="wn-kind-pill ${badgeCls}">${esc(badgeLabel)}</span>
-            </div>
-            <div class="wn-track-title">${tx(isRc ? 'No Test RC Published Yet' : 'Stable Channel Ready')}</div>
-            <div class="wn-track-sub">${tx('Click Check GitHub above to fetch live release versions and changelog notes.')}</div>
-          </div>
-        </div>
-      </article>`
-  }
-
-  const sizeText = track.assetSize ? ` · ${formatBytes(track.assetSize)}` : ''
-  const statusPill = track.updateAvailable
-    ? `<span class="hp-tester-pill">${tx('Update Available')}</span>`
-    : track.isTester
-      ? `<span class="hp-tester-pill">${tx('Tester Build')}</span>`
-      : `<span class="wn-kind-pill is-stable">${tx('Installed')}</span>`
-  const hasNotes =
-    track.launcherNotes.length || track.clientNotes.length || track.fixes.length || track.contributors.length
-  const colsHtml = hasNotes
-    ? renderWhatsNewColsFromNotes(track.launcherNotes, track.clientNotes, track.fixes, track.contributors)
-    : track.notes.trim()
-      ? `<p class="setting-desc">${esc(track.notes.slice(0, 500))}</p>`
-      : fallbackBuiltin
-        ? renderWhatsNewCols()
-        : ''
-
-  return `
-    <article class="wn-track-card${isRc ? ' is-rc' : ''}">
-      <div class="wn-track-head">
-        <div>
-          <div class="wn-track-badges">
-            <span class="wn-kind-pill ${badgeCls}">${esc(badgeLabel)}</span>
-            ${statusPill}
-          </div>
-          <div class="wn-track-title">${esc(track.releaseName || `Hyperport v${track.version}`)}</div>
-          <div class="wn-track-sub">v${esc(track.version)}${esc(sizeText)}</div>
-        </div>
-        <div class="wn-track-actions">
-          <button type="button" class="btn sm" data-action="open-link" data-link="github-releases">${tx('Releases')}</button>
-          ${
-            track.updateAvailable && track.assetUrl
-              ? `<button type="button" class="btn sm primary" data-install-channel="${kind}"${busy ? ' disabled' : ''}>
-                  ${icons.download}<span>${tx('Update & Restart')}</span>
-                </button>`
-              : ''
-          }
-        </div>
-      </div>
-      ${colsHtml}
-    </article>`
-}
-
 function renderWhatsNew(): string {
   const version = boot?.appVersion || BUILTIN_WHATS_NEW.version
   const clientVer = updateInfo?.clientVersion ?? boot?.clientVersion ?? null
-  const chLabel = (config.updateChannel || 'stable') === 'rc' ? t('Test Builds (RC 1–5)') : t('Stable')
-  const showBuiltInTester =
-    !updateInfo?.rcRelease || updateInfo.rcRelease.isTester || version !== updateInfo.rcRelease.version
+  const isRcChannel = (config.updateChannel || 'stable') === 'rc'
+  const chLabel = isRcChannel ? t('Test Builds (RC 1–5)') : t('Stable')
+  const badgeCls = isRcChannel ? 'is-rc' : 'is-stable'
+  const busy = isBusyProcess() || runtimeBusy || updateInstalling
+
+  const activeTrack = isRcChannel
+    ? updateInfo?.rcRelease || updateInfo?.stableRelease
+    : updateInfo?.stableRelease || updateInfo?.rcRelease
+  const showRemoteUpdate = Boolean(activeTrack?.updateAvailable && activeTrack.assetUrl)
+  const hasRemoteNotes = Boolean(
+    activeTrack &&
+      (activeTrack.launcherNotes.length ||
+        activeTrack.clientNotes.length ||
+        activeTrack.fixes.length ||
+        activeTrack.contributors.length),
+  )
+
+  const statusPill = showRemoteUpdate
+    ? `<span class="hp-tester-pill">${tx('Update Available')}</span>`
+    : updateInfo?.isTester
+      ? `<span class="hp-tester-pill">${tx('Tester Build')}</span>`
+      : `<span class="wn-kind-pill is-stable">${tx('Installed')}</span>`
+
+  const remoteSummaryParts: string[] = []
+  if (updateInfo?.stableRelease) remoteSummaryParts.push(`GitHub ${t('Stable')}: v${updateInfo.stableRelease.version}`)
+  if (updateInfo?.rcRelease) remoteSummaryParts.push(`GitHub RC: v${updateInfo.rcRelease.version}`)
+
+  const cardTitle = showRemoteUpdate && activeTrack
+    ? activeTrack.releaseName || `Hyperport v${activeTrack.version}`
+    : `Hyperport v${version}`
+  const cardSub = showRemoteUpdate && activeTrack
+    ? `v${activeTrack.version}${activeTrack.assetSize ? ` · ${formatBytes(activeTrack.assetSize)}` : ''}`
+    : `${tx('Client')}: ${clientVer ? `v${clientVer}` : t('Not detected')}${remoteSummaryParts.length ? ` · ${remoteSummaryParts.join(' · ')}` : ''}`
+
+  const colsHtml = showRemoteUpdate && activeTrack && hasRemoteNotes
+    ? renderWhatsNewColsFromNotes(
+        activeTrack.launcherNotes,
+        activeTrack.clientNotes,
+        activeTrack.fixes,
+        activeTrack.contributors,
+      )
+    : showRemoteUpdate && activeTrack?.notes.trim()
+      ? `<p class="setting-desc">${esc(activeTrack.notes.slice(0, 600))}</p>`
+      : renderWhatsNewCols()
 
   return `
     <div class="whatsnew-stack">
@@ -4972,8 +4938,8 @@ function renderWhatsNew(): string {
         </div>
         <div class="wn-track-actions">
           <div class="segmented" role="radiogroup" aria-label="${tx('Update Channel')}">
-            <button type="button" class="seg-btn" data-update-channel="stable" aria-pressed="${config.updateChannel !== 'rc'}">${tx('Stable')}</button>
-            <button type="button" class="seg-btn" data-update-channel="rc" aria-pressed="${config.updateChannel === 'rc'}">${tx('Test Builds (RC 1–5)')}</button>
+            <button type="button" class="seg-btn" data-update-channel="stable" aria-pressed="${!isRcChannel}">${tx('Stable')}</button>
+            <button type="button" class="seg-btn" data-update-channel="rc" aria-pressed="${isRcChannel}">${tx('Test Builds (RC 1–5)')}</button>
           </div>
           <button type="button" class="btn sm primary" data-action="check-update"${updateChecking ? ' disabled' : ''}>
             ${icons.refresh}<span>${tx(updateChecking ? 'Checking…' : 'Check GitHub')}</span>
@@ -4981,25 +4947,29 @@ function renderWhatsNew(): string {
         </div>
       </section>
 
-      <div class="wn-tracks-grid">
-        ${renderTrackCard('stable', updateInfo?.stableRelease, false)}
-        ${renderTrackCard('rc', showBuiltInTester && !updateInfo?.rcRelease ? null : updateInfo?.rcRelease, true)}
-      </div>
-      ${
-        updateInfo?.rcRelease && (updateInfo.rcRelease.isTester || updateInfo.rcRelease.version !== version)
-          ? `<section class="card">
-              <div class="wn-track-head">
-                <div>
-                  <div class="wn-track-badges">
-                    <span class="wn-kind-pill is-rc">${tx('Local Build Notes')}</span>
-                  </div>
-                  <div class="wn-track-title">Hyperport v${esc(version)}</div>
-                </div>
-              </div>
-              ${renderWhatsNewCols()}
-            </section>`
-          : ''
-      }
+      <article class="wn-track-card${isRcChannel ? ' is-rc' : ''}">
+        <div class="wn-track-head">
+          <div>
+            <div class="wn-track-badges">
+              <span class="wn-kind-pill ${badgeCls}">${esc(chLabel)}</span>
+              ${statusPill}
+            </div>
+            <div class="wn-track-title">${esc(cardTitle)}</div>
+            <div class="wn-track-sub">${esc(cardSub)}</div>
+          </div>
+          <div class="wn-track-actions">
+            <button type="button" class="btn sm" data-action="open-link" data-link="github-releases">${tx('Releases')}</button>
+            ${
+              showRemoteUpdate && activeTrack?.assetUrl
+                ? `<button type="button" class="btn sm primary" data-install-channel="${isRcChannel ? 'rc' : 'stable'}"${busy ? ' disabled' : ''}>
+                    ${icons.download}<span>${tx('Update & Restart')}</span>
+                  </button>`
+                : ''
+            }
+          </div>
+        </div>
+        ${colsHtml}
+      </article>
     </div>`
 }
 
