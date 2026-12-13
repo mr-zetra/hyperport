@@ -49,6 +49,18 @@ const MAX_RELEASE_MEMBER: u64 = 128 * 1024 * 1024;
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct PreviousRelease {
+    pub version: String,
+    pub tag: String,
+    pub name: String,
+    pub release_url: String,
+    pub asset_url: String,
+    pub asset_size: u64,
+    pub checksums_url: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct UpdateInfo {
     pub current_version: String,
     pub client_version: Option<String>,
@@ -70,6 +82,8 @@ pub struct UpdateInfo {
     pub asset_url: Option<String>,
     pub asset_size: Option<u64>,
     pub checksums_url: Option<String>,
+    /// Eligible older stable releases users can roll back to from Game & Paths -> Previous versions.
+    pub previous_releases: Vec<PreviousRelease>,
     /// Which release host this came from ("GitHub").
     pub source: String,
 }
@@ -200,7 +214,18 @@ fn parse_semver(raw: &str) -> Option<SemVer> {
     // Build metadata (`+...`) carries no precedence in SemVer, so drop it.
     let stripped = stripped.split_once('+').map_or(stripped, |(v, _)| v);
     let (core, pre) = match stripped.split_once('-') {
-        Some((c, p)) => (c, p.to_owned()),
+        Some((c, p)) => {
+            let lower = p.to_ascii_lowercase();
+            let normalized = if let Some(digits) = lower
+                .strip_prefix("rc")
+                .filter(|r| !r.is_empty() && r.bytes().all(|b| b.is_ascii_digit()))
+            {
+                format!("rc.{digits}")
+            } else {
+                p.to_owned()
+            };
+            (c, normalized)
+        }
         None => (stripped, String::new()),
     };
     let mut parts = core.split('.');
@@ -420,6 +445,41 @@ pub fn check(channel: &str, client_version: Option<&str>) -> Result<UpdateInfo> 
         .map_err(|github| anyhow!("Could not check GitHub ({REPO}) for updates: {github:#}"))
 }
 
+fn collect_previous_releases(list: &[GitHubRelease], current_ver: &str, latest_stable: Option<&str>) -> Vec<PreviousRelease> {
+    let cur_sem = parse_semver(current_ver);
+    let latest_sem = latest_stable.and_then(parse_semver);
+    let mut rows: Vec<(SemVer, PreviousRelease)> = list
+        .iter()
+        .filter(|r| !r.draft && !r.prerelease)
+        .filter_map(|r| {
+            let sem = parse_semver(&r.tag_name)?;
+            let older_than_latest = latest_sem.as_ref().is_some_and(|l| sem < *l);
+            let older_than_cur = cur_sem.as_ref().is_some_and(|c| sem < *c);
+            if !older_than_latest && !older_than_cur {
+                return None;
+            }
+            let asset = r.assets.iter().find(|a| a.name.eq_ignore_ascii_case(ASSET_NAME))?;
+            let sums = r.assets.iter().find(|a| a.name.eq_ignore_ascii_case(CHECKSUMS_NAME))?;
+            if !allowed_update_url(&asset.browser_download_url) || !allowed_update_url(&sums.browser_download_url) {
+                return None;
+            }
+            let version = strip_v_tag(&r.tag_name);
+            let item = PreviousRelease {
+                version: version.clone(),
+                tag: r.tag_name.clone(),
+                name: if r.name.trim().is_empty() { format!("Hyperport v{version}") } else { r.name.clone() },
+                release_url: r.html_url.clone(),
+                asset_url: asset.browser_download_url.clone(),
+                asset_size: asset.size,
+                checksums_url: sums.browser_download_url.clone(),
+            };
+            Some((sem, item))
+        })
+        .collect();
+    rows.sort_by(|a, b| b.0.cmp(&a.0));
+    rows.into_iter().map(|(_, item)| item).collect()
+}
+
 fn check_source(
     source: Source,
     channel: &'static str,
@@ -465,6 +525,7 @@ fn check_source(
         asset_url: None,
         asset_size: None,
         checksums_url: None,
+        previous_releases: Vec::new(),
         source: name.to_owned(),
     };
     if response.status() == reqwest::StatusCode::NOT_FOUND {
@@ -500,6 +561,7 @@ fn check_source(
     let latest_rc_version = rc_rel.map(|r| strip_v_tag(&r.tag_name));
     let latest_rc_url = rc_rel
         .map(|r| if r.html_url.is_empty() { source.releases_page() } else { r.html_url.clone() });
+    let previous_releases = collect_previous_releases(&list, CURRENT_VERSION, latest_stable_version.as_deref());
 
     let release = if channel == "rc" {
         pick_rc_release(list)
@@ -567,6 +629,7 @@ fn check_source(
         asset_url: asset.map(|a| a.browser_download_url.clone()),
         asset_size: asset.map(|a| a.size),
         checksums_url: checksums.map(|a| a.browser_download_url.clone()),
+        previous_releases,
         source: name.to_owned(),
     })
 }
@@ -903,6 +966,40 @@ pub fn install_and_restart(
     if !info.update_available {
         bail!("HYPERPORT v{} is already up to date", info.current_version);
     }
+    install_info_and_restart(app, base, core_exe, info)
+}
+
+/// Install an eligible older stable release selected under `Game & Paths -> Previous versions`.
+pub fn install_tag_and_restart(
+    app: &AppHandle,
+    base: &Path,
+    core_exe: &Path,
+    tag: &str,
+    client_version: Option<&str>,
+) -> Result<UpdateInfo> {
+    let mut info = check("stable", client_version)?;
+    let chosen = info
+        .previous_releases
+        .iter()
+        .find(|r| r.tag.eq_ignore_ascii_case(tag) || r.version.eq_ignore_ascii_case(tag))
+        .cloned()
+        .with_context(|| format!("Release {tag} is not an eligible older stable release"))?;
+    info.latest_version = chosen.version;
+    info.release_name = chosen.name;
+    info.release_url = chosen.release_url;
+    info.asset_url = Some(chosen.asset_url);
+    info.asset_size = Some(chosen.asset_size);
+    info.checksums_url = Some(chosen.checksums_url);
+    info.update_available = true;
+    install_info_and_restart(app, base, core_exe, info)
+}
+
+fn install_info_and_restart(
+    app: &AppHandle,
+    base: &Path,
+    core_exe: &Path,
+    info: UpdateInfo,
+) -> Result<UpdateInfo> {
 
     let current_exe = std::env::current_exe().context("Locating current launcher executable")?;
     let install_dir = if !core_exe.as_os_str().is_empty() {
@@ -1187,5 +1284,10 @@ mod tests {
         assert_eq!(notes.client_notes, vec!["Tuned 32 MiB heaps"]);
         assert_eq!(notes.fixes, vec!["Fixed DXGI budget spill"]);
         assert_eq!(notes.contributors, vec!["Zetra"]);
+
+        assert!(!is_newer("0.1.3-rc.1", "v0.1.3-rc1"));
+        assert!(!is_newer("v0.1.3-rc1", "0.1.3-rc.1"));
+        assert!(is_newer("0.1.3-rc1", "0.1.3-rc2"));
+        assert!(is_newer("0.1.3-rc.1", "0.1.3"));
     }
 }

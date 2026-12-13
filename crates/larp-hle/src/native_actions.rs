@@ -98,11 +98,29 @@ const CLASS_THRESHOLD: u64 = 0x065b_4f20;
 /// Sentinel for "no second source" in a 12-byte mapping source entry.
 const NO_SOURCE: u32 = 0xf000;
 
-/// Pad stick sources (`0x3010..=0x3013`).
+/// Pad analog trigger & stick sources (`0x300e..=0x3013`).
+const LEFT_TRIGGER: u32 = 0x300e;
+const RIGHT_TRIGGER: u32 = 0x300f;
 const LEFT_X: u32 = 0x3010;
 const LEFT_Y: u32 = 0x3011;
 const RIGHT_X: u32 = 0x3012;
 const RIGHT_Y: u32 = 0x3013;
+
+/// Normal on-foot / vehicle LT/RT trigger actions so minigame trigger-pair
+/// detection ignores normal aiming, shooting, driving, and flight throttle.
+const STANDARD_TRIGGER_HASHES: &[u32] = &[
+    joaat("INPUT_AIM"),
+    joaat("INPUT_ATTACK"),
+    joaat("INPUT_ATTACK2"),
+    joaat("INPUT_VEH_ACCELERATE"),
+    joaat("INPUT_VEH_BRAKE"),
+    joaat("INPUT_VEH_FLY_THROTTLE_UP"),
+    joaat("INPUT_VEH_FLY_THROTTLE_DOWN"),
+    joaat("INPUT_VEH_SUB_ASCEND"),
+    joaat("INPUT_VEH_SUB_DESCEND"),
+    joaat("INPUT_VEH_PASSENGER_AIM"),
+    joaat("INPUT_VEH_PASSENGER_ATTACK"),
+];
 
 /// Button copy sources (`0x1020..=0x1028`) and analog combo sources (`0x2200..=0x2208`).
 /// Never overlaps `0x1040`/`0x1041` (cursor buttons).
@@ -423,6 +441,7 @@ pub(crate) fn clear_wheel() {
 static BASE: AtomicUsize = AtomicUsize::new(0);
 static KBM_SUBSCRIBED: AtomicBool = AtomicBool::new(false);
 static STICK_CONTEXT: AtomicU8 = AtomicU8::new(StickContext::Idle as u8);
+static TRIGGER_PAIR_ACTIVE: AtomicBool = AtomicBool::new(false);
 static FRAME_COUNT: AtomicU64 = AtomicU64::new(0);
 static FORCE_RESCAN: AtomicBool = AtomicBool::new(false);
 static SLOT_USES_BUTTON: [AtomicBool; SLOT_COUNT] = [const { AtomicBool::new(false) }; SLOT_COUNT];
@@ -492,6 +511,10 @@ impl StickContext {
 
 pub(crate) fn right_stick_context(seat: impl FnOnce() -> crate::vehicle::Seat) -> StickContext {
     StickContext::resolve(STICK_CONTEXT.load(Ordering::Acquire), seat)
+}
+
+pub(crate) fn trigger_pair_active() -> bool {
+    TRIGGER_PAIR_ACTIVE.load(Ordering::Acquire)
 }
 
 /// Installs the surgical native-action and active-context hook when `mnk` is active
@@ -576,6 +599,8 @@ unsafe extern "C" fn input_update(_regs: *mut Regs) {
             update_control_indices(base as u64, &mut st);
             let (context, matched_ctl) =
                 scan_minigame_active(base as u64, &st.minigame_ctls, &st.camera_look_ctls);
+            let trigger_pair = scan_trigger_pair_active(base as u64);
+            TRIGGER_PAIR_ACTIVE.store(trigger_pair, Ordering::Release);
             if due_scan {
                 log_new_right_stick_controls(base as u64, &mut st.seen_right_stick_hashes);
             }
@@ -811,6 +836,74 @@ unsafe fn scan_minigame_active_in_map(
         }
     }
     (StickContext::Idle, None)
+}
+
+unsafe fn scan_trigger_pair_active(base: u64) -> bool {
+    let Some((controls_count, controls_ptr)) = (unsafe { controls_header(base) }) else {
+        return false;
+    };
+    let hdr = (base as usize + SOURCES_CAP) as *const u8;
+    let groups = (unsafe { hdr.cast::<u32>().read_unaligned() } & 0x0fff_ffff) as usize;
+    let gptr = unsafe { hdr.add(8).cast::<u64>().read_unaligned() };
+    unsafe { scan_trigger_pair_active_in_map(groups, gptr, controls_count, controls_ptr) }
+}
+
+unsafe fn scan_trigger_pair_active_in_map(
+    groups: usize,
+    gptr: u64,
+    controls_count: usize,
+    controls_ptr: u64,
+) -> bool {
+    if groups == 0 || groups >= 4096 || !ptr_ok(gptr) || controls_count == 0 || controls_ptr == 0 {
+        return false;
+    }
+    let mut lt_non_std = false;
+    let mut rt_non_std = false;
+    for g in 0..groups {
+        let blk = gptr + (g * 0x790) as u64;
+        for j in 0..16u64 {
+            let ctrl = unsafe { ((blk + j) as *const u8).read() };
+            if ctrl >= 0x80 {
+                continue;
+            }
+            let rec = blk + 0x10 + j * 0x78;
+            let key = unsafe { (rec as *const u32).read_unaligned() };
+            if key != LEFT_TRIGGER && key != RIGHT_TRIGGER {
+                continue;
+            }
+            for (cnt_off, ptr_off) in [(0x0cu64, 0x10u64), (0x1cu64, 0x20u64)] {
+                let n = unsafe { ((rec + cnt_off) as *const u32).read_unaligned() } as usize;
+                let p = unsafe { ((rec + ptr_off) as *const u64).read_unaligned() };
+                if n == 0 || n > 256 || !ptr_ok(p) {
+                    continue;
+                }
+                for q in 0..n {
+                    let m = unsafe { ((p + (q * 8) as u64) as *const u64).read_unaligned() };
+                    if !ptr_ok(m) || unsafe { ((m + 0x41) as *const u8).read() } != 1 {
+                        continue;
+                    }
+                    let ctl = unsafe { ((m + 0x18) as *const u16).read_unaligned() };
+                    if !unsafe { control_enabled(controls_ptr, controls_count, ctl) } {
+                        continue;
+                    }
+                    let idx = usize::from(ctl);
+                    if idx >= controls_count {
+                        continue;
+                    }
+                    let hash = unsafe { control_hash(controls_ptr, idx) };
+                    if STANDARD_TRIGGER_HASHES.contains(&hash) {
+                        return false;
+                    }
+                    if key == LEFT_TRIGGER {
+                        lt_non_std = true;
+                    } else {
+                        rt_non_std = true;
+                    }
+                }
+            }
+        }
+    }
+    lt_non_std && rt_non_std
 }
 
 /// Logs each distinct active (`+0x41 == 1`) control hash bound to `RIGHT_X`/`RIGHT_Y`
@@ -1439,13 +1532,15 @@ unsafe fn feed_slots(base: usize, cfg: mnk::NativeActionSettings) {
         && !mnk::force_on_foot_mode()
         && crate::vehicle::keyboard_driving();
 
+    let piloting = in_world && crate::vehicle::seat() == crate::vehicle::Seat::AircraftPilot;
+    let quick_throw_suppressed = piloting && cfg.quick_throw == mnk::aircraft_gear_key();
     let desired: [bool; SLOT_COUNT] = [
         wheel_dir == Some(WheelDir::Down) && !radial, // SLOT_WHEEL_NEXT_FOOT
         wheel_dir == Some(WheelDir::Up) && !radial,   // SLOT_WHEEL_PREV_FOOT
         wheel_dir == Some(WheelDir::Down) && radial,  // SLOT_WHEEL_NEXT_HUD
         wheel_dir == Some(WheelDir::Up) && radial,    // SLOT_WHEEL_PREV_HUD
         in_world && vk_down(cfg.headlights),          // SLOT_HEADLIGHTS
-        in_world && vk_down(cfg.quick_throw),         // SLOT_QUICK_THROW
+        in_world && !quick_throw_suppressed && vk_down(cfg.quick_throw), // SLOT_QUICK_THROW
         in_world && vk_down(cfg.switch_shoulder),     // SLOT_SWITCH_SHOULDER
         in_world && vk_down(cfg.dive),                // SLOT_DIVE
         vehicle_aim_allowed && vk_down(cfg.vehicle_aim), // SLOT_VEHICLE_AIM

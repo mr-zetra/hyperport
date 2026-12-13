@@ -174,10 +174,14 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     uint maskAmt  = select(checkerboardMode != 0u, 2u, 6u);
     uint tileWord = WaveReadLaneFirst(asuint(tileListBuf[min(groupId >> shiftAmt, BUF_MAX_INDEX)].x));
 
+    uint2 cbMain32zw = cbMain.Load2(min(cbMainBase + 40u, RAW_MAX_OFFSET)); // +32 .zw
+    const uint frameIndex = cbMain32zw.x;
+    const uint packFlag   = cbMain32zw.y;
+
     uint localX = ((groupId << 3u) & 8u) + gtid.x;
     uint localY = ((groupId & maskAmt) << 1u) + gtid.y;
     uint pixX   = (tileWord & 65535u) + localX;
-    uint pixY   = (tileWord >> 16u) + select(checkerboardMode != 0u, ((tileWord + localX) & 1u) + (localY << 1u), localY);
+    uint pixY   = (tileWord >> 16u) + select(checkerboardMode != 0u, ((tileWord + localX + frameIndex) & 1u) + (localY << 1u), localY);
     const uint2 pix = uint2(pixX, pixY);
 
     float4 screenParams = asfloat(cbMain.Load4(min(cbMainBase + 16u, RAW_MAX_OFFSET)));
@@ -185,10 +189,6 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     {
         return;
     }
-
-    uint2 cbMain32zw = cbMain.Load2(min(cbMainBase + 40u, RAW_MAX_OFFSET)); // +32 .zw
-    const uint frameIndex = cbMain32zw.x;
-    const uint packFlag   = cbMain32zw.y;
 
     // 2. Depth == 0 or optional 16x16 tile skip mask -> unified early clear.
     Texture2D<float4> depthTex = ResourceDescriptorHeap[min(table_word_at(t0Base, 2752u), NULL_VIEW_SLOT)];
@@ -620,19 +620,25 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     const bool doSpec2 = ((giFlags >> 3u) & 1u) != 0u;
     const bool isEvenPix = ((pixX | pixY) & 1u) == 0u;
 
+    const bool hasSelProbe = selectedProbe >= 0;
     RWTexture2D<float4> outSpec1Tex = ResourceDescriptorHeap[min(tab1_320.z, NULL_VIEW_SLOT)];
-    if (!doSpec1)
+    if (!doSpec1 || !hasSelProbe)
     {
         outSpec1Tex[pix] = 0.0f;
     }
+    if (doSpec2 && !hasSelProbe)
+    {
+        RWTexture2D<float4> outSpec2Tex = ResourceDescriptorHeap[min(tab1_320.w, NULL_VIEW_SLOT)];
+        outSpec2Tex[pix] = 0.0f;
+    }
 
     uint3 selProbeRaw = 0u;
-    if (doSpec1 | doSpec2 | isEvenPix)
+    if (hasSelProbe && (doSpec1 || doSpec2 || isEvenPix))
     {
         selProbeRaw = probeBuf.Load3(raw_off(probeBase, asuint(selectedProbe) * 12u));
     }
 
-    if (doSpec1 | doSpec2)
+    if (hasSelProbe && (doSpec1 || doSpec2))
     {
         Texture2D<float4> probeAtlasTex = ResourceDescriptorHeap[min(table_word_at(t0Base, 2528u), NULL_VIEW_SLOT)];
         float2 invAtlasSize = asfloat(giBuf.Load2(raw_off(giBase, 1812u)));
@@ -647,7 +653,11 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
         float ab       = a * pN.x;
         float3 basisX  = float3(mad(b, s * pN.x, -1.0f), s * ab, s * pN.x);
         float3 basisY  = float3(ab, mad(a, pN.y, -s), pN.y);
-        float2 tileXY  = float2((float)((asuint(selectedProbe) << 3u) & 2040u), (float)((asuint(selectedProbe) >> 5u) & 134217720u));
+        uint selProbeU    = asuint(selectedProbe);
+        uint probesPerRow = max(1u, (uint)round(0.125f / max(invAtlasSize.x, 1e-6f)));
+        uint probeTileY   = selProbeU / probesPerRow;
+        uint probeTileX   = selProbeU - probeTileY * probesPerRow;
+        float2 tileXY     = float2((float)(probeTileX << 3u), (float)(probeTileY << 3u));
 
         [loop]
         for (uint sp = 0u; sp < 2u; ++sp)
@@ -722,7 +732,7 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     }
 
     // 10. Half-resolution 6-5-5 probe depth-offset output (even pixels only).
-    if (isEvenPix)
+    if (isEvenPix && hasSelProbe)
     {
         float2 pNdc = float2(
             mad(cam68.z + cam68.z, (float)(selProbeRaw.x & 8191u) + 0.5f, -1.0f),

@@ -63,6 +63,8 @@ pub struct LaunchOptions {
     pub vsync: bool,
     pub async_compute: bool,
     pub weather_fix: bool,
+    #[serde(default = "default_ps_input")]
+    pub ps_input: String,
     pub ds_triggers: bool,
     pub ds_trigger_strength: String,
     pub ds_lightbar: String,
@@ -72,6 +74,16 @@ pub struct LaunchOptions {
     pub mfg_unlocker: PathBuf,
     #[serde(default = "default_virtual_memory")]
     pub virtual_memory: String,
+    #[serde(default = "default_shader_prep_mode")]
+    pub shader_prep_mode: String,
+}
+
+fn default_shader_prep_mode() -> String {
+    "balanced".into()
+}
+
+fn default_ps_input() -> String {
+    "auto".into()
 }
 
 fn default_virtual_memory() -> String {
@@ -104,6 +116,7 @@ impl Default for LaunchOptions {
             vsync: false,
             async_compute: true,
             weather_fix: false,
+            ps_input: default_ps_input(),
             ds_triggers: true,
             ds_trigger_strength: "strong".into(),
             ds_lightbar: "dynamic".into(),
@@ -112,6 +125,7 @@ impl Default for LaunchOptions {
             use_mfg_unlocker: true,
             mfg_unlocker: PathBuf::new(),
             virtual_memory: default_virtual_memory(),
+            shader_prep_mode: default_shader_prep_mode(),
         }
     }
 }

@@ -64,9 +64,11 @@ import type {
   PathCheckState,
   Paths,
   PresetId,
+  PreviousRelease,
   ProcessKind,
   ProcessStatus,
   PromptStyle,
+  RepairOption,
   RuntimeProgress,
   SaveSource,
   SetupCheck,
@@ -100,6 +102,7 @@ const TABS: { id: Tab; label: string; icon: string }[] = [
 const TITLE_CASE: Values = {
   default: 'Auto',
   borderless: 'Borderless',
+  fullscreen: 'Fullscreen',
   windowed: 'Windowed',
   dlss: 'DLSS',
   fsr: 'FSR',
@@ -193,6 +196,16 @@ let lookKeysOpen = false
 let telemetry: LiveTelemetry = { startedAt: null, fps: null, frameMs: null }
 let shaderStats: ShaderStats = { translated: null, total: null, cached: null, pipelines: null }
 let shaderPipelineSum = 0
+interface ShaderPrepResult {
+  mode: string
+  status: string
+  translated: number
+  total: number
+  cached: number
+  pipelines: number
+  elapsed: string
+}
+let lastShaderPrepResult: ShaderPrepResult | null = null
 
 interface ExtractedErrorsResult {
   scannedFiles: number
@@ -207,6 +220,7 @@ interface ModEntry {
   kind: string
   enabled: boolean
   source: string
+  readOnly?: boolean
 }
 
 let extractedErrors: ExtractedErrorsResult | null = null
@@ -1052,6 +1066,9 @@ function updateShaderDrawer(): void {
   }
   if (cancelBtn) cancelBtn.disabled = stopping
 
+  const prepSummary = el('shader-prep-summary')
+  if (prepSummary) prepSummary.hidden = true
+
   if (pctEl) pctEl.textContent = pct != null ? `${pct}%` : '…'
   if (track && fill) {
     track.classList.toggle('indeterminate', !hasDeterminate)
@@ -1300,6 +1317,31 @@ function updateFactsBar(): void {
   if (bar) bar.innerHTML = renderFactsBarInner()
 }
 
+function renderShaderPrepSummary(): string {
+  if (!lastShaderPrepResult || (process?.active && process.kind === 'shaders')) return ''
+  const r = lastShaderPrepResult
+  const modeLabel = r.mode === 'full' ? t('Full') : r.mode === 'fast' ? t('Fast') : t('Balanced')
+  return `
+    <div class="shader-drawer" id="shader-prep-summary" aria-label="${tx('Last shader preparation result')}">
+      <div class="shader-drawer-top">
+        <div class="shader-drawer-title">
+          <span class="dot ok"></span>
+          <span>${tx('Shader Preparation Results ({0})', modeLabel)}</span>
+          <span class="shader-drawer-msg">${esc(backendText(r.status))}</span>
+        </div>
+        <div class="shader-drawer-right">
+          <button type="button" class="btn sm ghost" data-action="dismiss-shader-summary">${tx('Dismiss')}</button>
+        </div>
+      </div>
+      <dl class="shader-counters">
+        <div class="shader-counter"><dt>${tx('Translated')}</dt><dd>${r.translated.toLocaleString(getLanguage())} / ${r.total.toLocaleString(getLanguage())}</dd></div>
+        <div class="shader-counter"><dt>${tx('Cached')}</dt><dd>${r.cached.toLocaleString(getLanguage())}</dd></div>
+        <div class="shader-counter"><dt>${tx('Pipelines')}</dt><dd>${r.pipelines.toLocaleString(getLanguage())}</dd></div>
+        <div class="shader-counter"><dt>${tx('Elapsed')}</dt><dd>${esc(r.elapsed)}</dd></div>
+      </dl>
+    </div>`
+}
+
 function renderPlay(): string {
   if (!ready) {
     return `
@@ -1347,13 +1389,22 @@ function renderPlay(): string {
             <div class="shader-counter"><dt>${tx('Elapsed')}</dt><dd id="shader-c-elapsed">00:00</dd></div>
           </dl>
         </div>
+        ${renderShaderPrepSummary()}
 
       <section class="quick-card" aria-label="${tx('Quick graphics settings')}">
         <div class="section-head">
           <h2 class="section-title">${tx('Quick settings')}</h2>
-          <button type="button" class="link-btn" data-jump-settings="graphics">
-            <span>${tx('All settings')}</span>${icons.arrowRight}
-          </button>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <span class="setting-desc" style="margin:0">${tx('Shader Prep Mode')}:</span>
+            <div class="segmented" role="radiogroup" aria-label="${tx('Shader Preparation Mode')}">
+              <button type="button" class="seg-btn" data-shader-prep="full" aria-pressed="${config.launch.shaderPrepMode === 'full'}" title="${tx('Translate shaders and compile compute + all graphics/mesh pipelines up front.')}">${tx('Full')}</button>
+              <button type="button" class="seg-btn" data-shader-prep="balanced" aria-pressed="${!config.launch.shaderPrepMode || config.launch.shaderPrepMode === 'balanced'}" title="${tx('Translate shaders and compile compute shaders + previously used graphics shaders.')}">${tx('Balanced')}</button>
+              <button type="button" class="seg-btn" data-shader-prep="fast" aria-pressed="${config.launch.shaderPrepMode === 'fast'}" title="${tx('Translate shaders only while reusing compatible driver pipelines.')}">${tx('Fast')}</button>
+            </div>
+            <button type="button" class="link-btn" data-jump-settings="graphics">
+              <span>${tx('All settings')}</span>${icons.arrowRight}
+            </button>
+          </div>
         </div>
         <div id="quick-graphics-body">${renderQuickGraphicsInner()}</div>
       </section>
@@ -2043,6 +2094,10 @@ function renderKeybindsTab(): string {
 
     <div class="adv-section">
       <h3 class="adv-section-title">${tx('DualSense Controller')}</h3>
+      <div class="callout-bar info-callout" style="margin-bottom:10px">
+        <span class="callout-icon">${icons.info}</span>
+        <span class="callout-text">${tx('PlayStation input supports Auto, Native, and SDL. If Auto stops responding, install SDL3 under Runtimes, select SDL in Controls → DualSense Controller and restart.')}</span>
+      </div>
       <div class="flat-rows">${dualsenseFields.map(renderFieldByKey).join('')}</div>
     </div>
 
@@ -2162,7 +2217,7 @@ function renderKeybindsTab(): string {
         <div class="setting-row">
           <div class="setting-info">
             <div class="setting-label-row"><span class="setting-label">${tx('Per-Seat Keyboard Driving & Aircraft')}</span></div>
-            <p class="setting-desc">${tx('W/S gas & brake, Space handbrake (cars) / boat jump (boats) / Auto Drive (Cinematic), Q/E aircraft yaw. F5 toggles off live.')}</p>
+            <p class="setting-desc">${tx('W/S gas/brake & aircraft throttle, Shift/Ctrl lean/pitch, Space handbrake (cars & motorcycles), N horn, G landing gear, Q/E aircraft yaw. F5 toggles off live.')}</p>
           </div>
           <div class="setting-control-cell">
             <label class="switch">
@@ -2321,6 +2376,34 @@ function drawSettingsTabContent(): void {
               <button type="button" class="btn sm" data-action="check-update">${icons.refresh}<span>${tx('Check updates')}</span></button>
             </div>
           </div>
+          ${
+            (updateInfo?.previousReleases?.length ?? 0) > 0
+              ? updateInfo!.previousReleases!
+                  .map(
+                    rel => `
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-label-row">
+                  <span class="setting-label">${esc(rel.name)} (v${esc(rel.version)})</span>
+                </div>
+                <p class="setting-desc">${tx('Previous versions · Eligible older stable GitHub release ({0}) — keeps saves, configs, and caches.', rel.assetSize ? formatBytes(rel.assetSize) : 'Hyperport-win64.zip')}</p>
+              </div>
+              <div class="setting-control-cell">
+                <button type="button" class="btn sm" data-install-prev="${esc(rel.tag)}"${isBusyProcess() || runtimeBusy || updateInstalling ? ' disabled' : ''}>${icons.download}<span>${tx('Install v{0}', rel.version)}</span></button>
+              </div>
+            </div>`,
+                  )
+                  .join('')
+              : `<div class="setting-row">
+                  <div class="setting-info">
+                    <div class="setting-label-row"><span class="setting-label">${tx('Previous versions')}</span></div>
+                    <p class="setting-desc">${tx('Check updates to list eligible older stable GitHub releases.')}</p>
+                  </div>
+                  <div class="setting-control-cell">
+                    <button type="button" class="btn sm" data-action="check-update">${icons.refresh}<span>${tx('Refresh list')}</span></button>
+                  </div>
+                </div>`
+          }
         </div>
       </div>
       <div class="adv-section">
@@ -2976,30 +3059,34 @@ function renderMods(): string {
               <p class="runtime-detail mono">${esc(m.path)}</p>
             </div>
             <div class="runtime-actions">
-              <button type="button" class="btn sm ${m.enabled ? '' : 'primary'}" data-action="mod-toggle" data-mod-path="${esc(m.path)}" data-mod-enable="${String(!m.enabled)}">
-                <span>${m.enabled ? tx('Disable') : tx('Enable')}</span>
-              </button>
+              ${
+                m.readOnly
+                  ? `<span class="runtime-tag">${tx('Detected (Read-Only)')}</span>`
+                  : `<button type="button" class="btn sm ${m.enabled ? '' : 'primary'}" data-action="mod-toggle" data-mod-path="${esc(m.path)}" data-mod-enable="${String(!m.enabled)}">
+                      <span>${m.enabled ? tx('Disable') : tx('Enable')}</span>
+                    </button>`
+              }
             </div>
           </article>`,
         )
         .join('')
-    : `<div class="empty-state">${modsLoading ? t('Scanning universal mods folder…') : t('No mods installed yet. Add .asi or .dll mods (ViceHook, ScriptHook, trainers, fixes) safely outside the GTA VI folder.')}</div>`
+    : `<div class="empty-state">${modsLoading ? t('Scanning native mods, VISE plugins & scripts…') : t('No mods installed yet. Add native DLLs, .asi plugins, VISE plugins (.vise), or scripts safely outside the GTA VI folder.')}</div>`
 
   return `
     <div class="mods-stack">
       <section class="runtimes-header-bar">
         <div class="runtimes-summary">
           <div class="runtimes-summary-top">
-            <span class="card-title">${tx('Universal GTA 6 Mods Loader')}</span>
+            <span class="card-title">${tx('Universal GTA 6 Mods & VISE Manager')}</span>
             <span class="readiness-pill">
               <span class="dot ${enabledCount > 0 ? 'ok' : 'hollow'}"></span>
               <span>${tx('{0} active / {1} total', enabledCount, list.length)}</span>
             </span>
           </div>
-          <p class="runtime-detail">${tx('Supports .asi plugins, native .dll hooks, subfolder packs, ViceHook, and ScriptHook — isolated inside %APPDATA%\\Zetra\\Launcher\\mods so original game files stay untouched.')}</p>
+          <p class="runtime-detail">${tx('Manage native DLL mods, .asi plugins, and detected VISE plugins & scripts (.vise, .lua, .cs, .py, .js) safely inside %APPDATA%\\Zetra\\Launcher\\mods without modifying GTA VI files.')}</p>
         </div>
         <div class="runtimes-top-actions">
-          <button type="button" class="btn sm primary" data-action="mod-install">${icons.upload}<span>${tx('Add Mod (.dll / .asi)')}</span></button>
+          <button type="button" class="btn sm primary" data-action="mod-install">${icons.upload}<span>${tx('Add Mod / VISE Plugin')}</span></button>
           <button type="button" class="btn sm" data-action="mods-refresh"${modsLoading ? ' disabled' : ''}>${icons.refresh}<span>${tx('Refresh')}</span></button>
         </div>
       </section>
@@ -3084,7 +3171,10 @@ async function refreshMods(): Promise<void> {
   modsLoading = true
   if (tab === 'Mods') renderPane()
   try {
-    modList = await invoke<ModEntry[]>('list_mods', { larpExe: config.paths.larpExe })
+    modList = await invoke<ModEntry[]>('list_mods', {
+      larpExe: config.paths.larpExe,
+      gameDir: config.paths.gameDir || null,
+    })
   } catch (error) {
     modList = []
     setNotice(String(error), true)
@@ -3887,6 +3977,26 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
     case 'dismiss-notice':
       setNotice()
       break
+    case 'dismiss-shader-summary':
+      lastShaderPrepResult = null
+      if (tab === 'Play') renderPane()
+      break
+    case 'prepare-shaders':
+      await launchProcess('shaders', true)
+      break
+    case 'apply-nv-profile':
+      await launchProcess('profile', true)
+      break
+    case 'open-runtimes':
+      selectTab('Runtimes')
+      break
+    case 'open-game-settings':
+      settingsTab = 'game'
+      selectTab('Settings')
+      break
+    case 'play-safe':
+      await launchProcess('play', true)
+      break
     case 'notice-open-setup':
       selectTab('Setup')
       break
@@ -4071,10 +4181,10 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       break
     case 'mod-install': {
       const chosen = await open({
-        title: t('Select a mod file (.dll or .asi)'),
+        title: t('Select a mod, VISE plugin, or script'),
         directory: false,
         multiple: false,
-        filters: [{ name: 'GTA 6 Mods', extensions: ['dll', 'asi'] }],
+        filters: [{ name: 'GTA 6 Mods & VISE Plugins', extensions: ['dll', 'asi', 'vise', 'lua', 'cs', 'py', 'js'] }],
       })
       if (typeof chosen === 'string') {
         try {
@@ -4212,23 +4322,34 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
  * ============================================================================ */
 
 const BUILTIN_WHATS_NEW = {
-  version: '0.1.2',
+  version: '0.1.3-rc1',
   launcherNotes: [
-    'Hyperport Launcher v0.1.2 + Hyperport Client v0.1.2 (Slim GitHub Release)',
-    'Clicking Stop clears the crash-recovery marker so the next launch uses full VRAM & caches',
-    'Release ZIP excludes downloadable runtimes (fetch via Runtimes tab or get-runtimes.ps1)',
+    'Hyperport Launcher v0.1.3-rc1 + Hyperport Client v0.1.3-rc1 (Test RC1 Slim GitHub Release)',
+    'Background worker save queue logs verified write commits, checks all containers before import, ranks newest readable saves, and protects older saves during migration',
+    'Unified Mods management (native DLL mods, VISE plugins, and scripts), Previous Versions stable rollback under Game & Paths, and more specific startup repair guidance',
+    'Launcher stays windowed while Hyperport.exe supports Windowed, Borderless Fullscreen, and Exclusive Fullscreen modes plus Reflection Quality changes from F10 (applied cleanly on restart)',
+    'Added Full / Balanced / Fast shader preparation modes (keeping preparation summary visible), direct 3440x1440 ultrawide presets, and expanded M&K minigame pressure (U/O + 7/8/9/0 + Alt), aircraft (W/S, Shift/Ctrl, G), motorcycle (X/Space), and horn (N) defaults',
   ],
   clientNotes: [
-    'Ignore LARP_MFG_UNLOCKER=0/off sentinel so Streamline no longer logs missing "...\\0" DLL warnings',
-    'Keep crash-recovery Safe Mode on the full precompiled pipeline cache & full DXGI VRAM budget unless --safe-strict is set',
-    'Throttle speculative in-world PSO worker threads (1 steady background worker on <=16T CPUs) while keeping requested draws responsive',
+    'Fixed local ray-traced shadow grainy columns & square blocks by adding Wave32 cross-wave groupshared reductions across 64-thread shadow dispatch groups',
+    'Fixed striped Ultra GI reflections (frame-alternating checkerboard dispatch, dynamic probe-atlas stride, and negative probe index guards) and extended indirect lighting grid coverage to native 4K / 5440x1440 (SPLIT = 5)',
+    'Reworked Blackwell-heavy RT shadow trace shaders (`site0..site35` collapsed into a shared helper with native `f32tof16`/`f16tof32`), saving redundant loads and cutting DXIL size across all 3 trace shaders',
+    'Cleared stale pre-cut Ray Reconstruction view & hit-distance state on camera resets, widened SR prewarm headroom checks for 8 GB GPUs, and fast-pathed non-buffer slot frees via descriptor mirror',
+    'Added PlayStation Auto / Native / SDL3 modes with audio fallback, controller routing, archive recovery, and Series X 5440x1440 buffer sizing fixes',
   ],
   fixes: [
-    'Eliminates forced 3.8 GB Safe Mode VRAM cap (stopping 1.2 GB PCIe shared-RAM spill on 8 GB GPUs after Stop)',
-    'Stops 83k+ pipeline recompilation stutters & PC 98% CPU spikes caused by strict Safe Mode cache isolation',
-    'Improves native 30–60 FPS pacing and 1% low stability alongside DLSS, FSR, XeSS, FG, and MFG',
+    'Eliminates local ray-traced shadow vertical columns/blocks and striped Ultra GI reflections',
+    'Fixes indirect lighting cutoff past 2560x1440 so native 4K and 5440x1440 receive complete GI passes',
+    'Reduces shader compiler memory & CPU pressure on RTX 50-series (Blackwell) and cuts per-frame descriptor mutex locks',
+    'Prevents save migration data loss and stale Ray Reconstruction artifacts across camera cuts',
   ],
   contributors: ['Zetra (mr-zetra)', 'Special Thanks: skuza-oss/vodka, larpcity/larp, Androtim/MiniXS'],
+}
+
+function formatReleaseBulletHtml(raw: string): string {
+  return esc(raw)
+    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
 }
 
 function renderWhatsNewCols(info?: UpdateInfo): string {
@@ -4250,7 +4371,7 @@ function renderWhatsNewCols(info?: UpdateInfo): string {
           ([title, items]) => `
           <div class="hp-whats-new-col">
             <h4>${esc(title)}</h4>
-            <ul>${items.map(item => `<li>${esc(item)}</li>`).join('')}</ul>
+            <ul>${items.map(item => `<li>${formatReleaseBulletHtml(item)}</li>`).join('')}</ul>
           </div>`,
         )
         .join('')}
@@ -4324,8 +4445,8 @@ function drawUpdateUi(): void {
         ? tx('Tester Build · {0}', updateInfo.releaseName)
         : tx('HYPERPORT is up to date (v{0})', updateInfo.currentVersion)
     const subline = updateInfo.updateAvailable
-      ? tx('Launcher v{0}{1}{2} · Active: {3} · Stable: {4} · Test RC: {5}', updateInfo.currentVersion, clientSummary, sizeText, chLabel, stableText, rcText)
-      : tx('Launcher v{0}{1} · Stable: {2} · Test RC: {3} · First launch auto-prepares shaders & keeps saves/caches', updateInfo.currentVersion, clientSummary, stableText, rcText)
+      ? t('Launcher v{0}{1}{2} · Active: {3} · Stable: {4} · Test RC: {5}', updateInfo.currentVersion, clientSummary, sizeText, chLabel, stableText, rcText)
+      : t('Launcher v{0}{1} · Stable: {2} · Test RC: {3} · First launch auto-prepares shaders & keeps saves/caches', updateInfo.currentVersion, clientSummary, stableText, rcText)
 
     banner.innerHTML = `
       <div class="update-banner-head">
@@ -4493,6 +4614,33 @@ function wireEvents(): void {
         bindingsState.vehicleAutoCenter = button.dataset.kbAutocenter as AutoCenterMode
         drawSettingsTabContent()
         void persistBindings(t('Vehicle auto-center saved'))
+        return
+      } else if (button.dataset.shaderPrep) {
+        const mode = button.dataset.shaderPrep
+        if (mode === 'full' || mode === 'balanced' || mode === 'fast') {
+          config.launch.shaderPrepMode = mode
+          for (const b of document.querySelectorAll<HTMLButtonElement>('[data-shader-prep]')) {
+            b.setAttribute('aria-pressed', String(b.dataset.shaderPrep === mode))
+          }
+          await saveConfig(t('Shader prep mode: {0}', mode))
+        }
+        return
+      } else if (button.dataset.installPrev) {
+        const tag = button.dataset.installPrev
+        if (!isBusyProcess() && !runtimeBusy && !updateInstalling) {
+          updateInstalling = true
+          updateDismissed = false
+          updateProgress = { stage: 'checking', message: `Installing ${tag}…`, bytes: 0, total: null }
+          updateChrome()
+          try {
+            await invoke<UpdateInfo>('install_previous_release', { larpExe: config.paths.larpExe, tag })
+          } catch (error) {
+            updateInstalling = false
+            updateProgress = undefined
+            setNotice(error, true)
+            updateChrome()
+          }
+        }
         return
       } else if (button.dataset.heapPreset) {
         const mode = button.dataset.heapPreset
@@ -4916,11 +5064,11 @@ function mountShell(): void {
           <button type="button" class="hp-header-link" data-action="open-link" data-link="github" title="github.com/mr-zetra/hyperport">
             <span>GitHub</span>
           </button>
-          <button type="button" class="hp-header-link" data-action="whats-new" title="${tx("View What's New in v0.1.2")}">
+          <button type="button" class="hp-header-link" data-action="whats-new" title="${tx("View What's New in v0.1.3-rc1")}">
             <span>${tx("What's New")}</span>
           </button>
           <button type="button" class="hp-update-chip" id="rail-update-btn" data-action="check-update" title="${tx('Check for updates on GitHub (mr-zetra/hyperport)')}">
-            <span class="rail-update-ver">v0.1.2</span>
+            <span class="rail-update-ver">v0.1.3-rc1</span>
             <span class="rail-update-label">${tx('Check updates')}</span>
           </button>
           <div class="hp-win-controls" aria-label="${tx('Window controls')}">
@@ -5022,17 +5170,35 @@ async function main(): Promise<void> {
       process = payload
       if (process.active && !wasActive) resetLiveMetrics(process.kind)
       if (!process.active) {
+        const finishedElapsed = telemetry.startedAt ? formatDuration(Date.now() - telemetry.startedAt) : '00:00'
         stopping = false
         telemetry.startedAt = null
         if (process.failed && process.message) {
           if (process.kind === 'shaders') pendingPlayAfterShaders = null
           const refined = refineFailureNotice(process.message)
-          setNotice(refined.text, true, refined.actions)
+          const backendRepairs: NoticeAction[] = (process.repairOptions ?? []).map((r: RepairOption) => ({
+            label: r.label,
+            action: r.action,
+            primary: r.primary,
+          }))
+          const seenActions = new Set(refined.actions.map(a => a.action))
+          const mergedActions = [...refined.actions, ...backendRepairs.filter(a => !seenActions.has(a.action))]
+          setNotice(refined.text, true, mergedActions)
         } else {
           setNotice(process.message, process.failed)
         }
         if (process.kind === 'play') void refreshSettings()
         if (process.kind === 'shaders' && !process.failed) {
+          lastShaderPrepResult = {
+            mode: config.launch.shaderPrepMode || 'balanced',
+            status: process.message || 'Shader preparation finished',
+            translated: process.done ?? shaderStats.translated ?? 0,
+            total: process.total ?? shaderStats.total ?? 0,
+            cached: shaderStats.cached ?? 0,
+            pipelines: shaderStats.pipelines ?? shaderPipelineSum,
+            elapsed: finishedElapsed,
+          }
+          if (tab === 'Play') renderPane()
           const chainedStamp = pendingPlayAfterShaders
           pendingPlayAfterShaders = null
           void (async () => {

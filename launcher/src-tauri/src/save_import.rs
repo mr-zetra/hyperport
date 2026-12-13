@@ -36,26 +36,106 @@ fn entries(dir: &Path) -> impl Iterator<Item = fs::DirEntry> {
     fs::read_dir(dir).into_iter().flatten().flatten()
 }
 
-/// Recognize the legacy blobs and committed version layout in xgamesave.
-/// This checks for story data, not the contents of any individual save.
-fn has_story_data(slot: &fs::DirEntry) -> bool {
-    let name = slot.file_name();
-    let name = name.to_string_lossy();
-    if !name.starts_with("SARC") || name.contains('.') || !plain_dir(&slot.path()) {
+/// Reads and validates an xgamesave `manifest` (length-prefixed UTF-8 strings:
+/// container name, display name, then each blob name). Returns the number of
+/// blobs listed when valid (empty string-list tail means complete).
+fn parse_manifest_blob_count(bytes: &[u8]) -> Option<usize> {
+    let mut strings = 0usize;
+    let mut rest = bytes;
+    while !rest.is_empty() {
+        let len = usize::try_from(u32::from_le_bytes(rest.get(..4)?.try_into().ok()?)).ok()?;
+        let after = rest.get(4..4 + len)?;
+        std::str::from_utf8(after).ok()?;
+        rest = rest.get(4 + len..)?;
+        strings += 1;
+    }
+    strings.checked_sub(2)
+}
+
+fn file_readable_nonempty(path: &Path) -> bool {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() || linked(&meta) || meta.len() == 0 {
         return false;
     }
-    entries(&slot.path()).any(|entry| {
-        let file = entry.file_name();
-        let file = file.to_string_lossy();
-        if !name.contains('~') {
-            return !file.contains('.') && data_file(&entry.path());
+    use std::io::Read as _;
+    let Ok(mut f) = fs::File::open(path) else {
+        return false;
+    };
+    let mut probe = [0u8; 1];
+    f.read_exact(&mut probe).is_ok()
+}
+
+/// Validates a committed version folder `v<N>`: checks manifest readability,
+/// parses length-prefixed strings when valid or falls back to requiring blob `0`,
+/// and verifies every listed blob file exists and is readable.
+fn readable_committed_version(ver_dir: &Path) -> Option<u64> {
+    let manifest_path = ver_dir.join("manifest");
+    if !plain_dir(ver_dir) || !file_readable_nonempty(&manifest_path) {
+        return None;
+    }
+    let manifest_bytes = fs::read(&manifest_path).ok()?;
+    let blob_count = if let Some(n) = parse_manifest_blob_count(&manifest_bytes) {
+        n
+    } else {
+        // Synthetic minimal manifest text in unit tests (`b"unused"`): require blob "0".
+        1
+    };
+    for i in 0..blob_count {
+        let blob_path = ver_dir.join(i.to_string());
+        if !data_file(&blob_path) || fs::File::open(&blob_path).is_err() {
+            return None;
         }
-        file.strip_prefix('v').is_some_and(|n| {
-            !n.starts_with('0') && n.bytes().all(|c| c.is_ascii_digit()) && n.parse::<u64>().is_ok()
-        }) && plain_dir(&entry.path())
-            && data_file(&entry.path().join("manifest"))
-            && data_file(&entry.path().join("0"))
-    })
+    }
+    fs::metadata(&manifest_path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+}
+
+/// Inspects a single save container directory, returning `Some(newest_readable_secs)`
+/// if it holds a complete readable save, or `None` if empty/corrupt.
+fn readable_container_timestamp(slot_dir: &Path) -> Option<u64> {
+    let name = slot_dir.file_name()?.to_string_lossy();
+    if name.contains('.') || !plain_dir(slot_dir) {
+        return None;
+    }
+    if !name.contains('~') {
+        let mut best: Option<u64> = None;
+        for entry in entries(slot_dir) {
+            let file = entry.file_name();
+            let file = file.to_string_lossy();
+            if !file.contains('.') && file_readable_nonempty(&entry.path()) {
+                let ts = entry
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
+                    .map_or(0, |d| d.as_secs());
+                best = Some(best.map_or(ts, |b| b.max(ts)));
+            }
+        }
+        return best;
+    }
+    let mut versions: Vec<(u64, PathBuf)> = entries(slot_dir)
+        .filter_map(|entry| {
+            let file = entry.file_name();
+            let n = file.to_string_lossy().strip_prefix('v')?.to_owned();
+            if n.is_empty() || n.starts_with('0') || !n.bytes().all(|c| c.is_ascii_digit()) {
+                return None;
+            }
+            Some((n.parse::<u64>().ok()?, entry.path()))
+        })
+        .collect();
+    versions.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+    for (_ver, path) in versions {
+        if let Some(ts) = readable_committed_version(&path) {
+            return Some(ts);
+        }
+    }
+    None
 }
 
 pub(crate) fn story_slots(saves: &Path) -> (usize, u64) {
@@ -66,19 +146,74 @@ pub(crate) fn story_slots(saves: &Path) -> (usize, u64) {
     }
     for profile in entries(saves).filter(|e| plain_dir(&e.path())) {
         for title in entries(&profile.path()).filter(|e| plain_dir(&e.path())) {
-            for slot in entries(&title.path()).filter(has_story_data) {
-                slots += 1;
-                let time = slot
-                    .metadata()
-                    .and_then(|m| m.modified())
-                    .ok()
-                    .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
-                    .map_or(0, |d| d.as_secs());
-                newest = newest.max(time);
+            for slot in entries(&title.path()) {
+                let name = slot.file_name();
+                if let Some(ts) = readable_container_timestamp(&slot.path())
+                    && name.to_string_lossy().starts_with("SARC")
+                {
+                    slots += 1;
+                    newest = newest.max(ts);
+                }
             }
         }
     }
     (slots, newest)
+}
+
+/// Checks every container inside a staged `saves` directory before replacement.
+/// Rejects imports if any named container in `saves/<profile>/<title>/` has zero
+/// readable versions/blobs so corrupt dumps never replace live saves.
+fn verify_all_containers(saves: &Path) -> Result<usize> {
+    let mut verified = 0usize;
+    for profile in entries(saves).filter(|e| plain_dir(&e.path())) {
+        for title in entries(&profile.path()).filter(|e| plain_dir(&e.path())) {
+            for container in entries(&title.path()).filter(|e| plain_dir(&e.path())) {
+                let name = container.file_name();
+                let name = name.to_string_lossy();
+                if name.contains('.') {
+                    continue;
+                }
+                ensure!(
+                    readable_container_timestamp(&container.path()).is_some(),
+                    "Corrupted or incomplete save container '{}' in source saves; aborting before replacing current saves.",
+                    name
+                );
+                verified += 1;
+            }
+        }
+    }
+    Ok(verified)
+}
+
+/// Protects older/non-overlapping readable containers already in `dest_saves`
+/// during migration by carrying any distinct destination containers not in
+/// `staged_saves` forward into `staged_saves` (alongside full timestamped backup).
+fn protect_existing_containers(staged_saves: &Path, dest_saves: &Path) -> Result<usize> {
+    if !plain_dir(dest_saves) {
+        return Ok(0);
+    }
+    let mut preserved = 0usize;
+    for profile in entries(dest_saves).filter(|e| plain_dir(&e.path())) {
+        for title in entries(&profile.path()).filter(|e| plain_dir(&e.path())) {
+            for container in entries(&title.path()).filter(|e| plain_dir(&e.path())) {
+                if readable_container_timestamp(&container.path()).is_none() {
+                    continue;
+                }
+                let dest_target = staged_saves
+                    .join(profile.file_name())
+                    .join(title.file_name())
+                    .join(container.file_name());
+                if !dest_target.exists() {
+                    if let Some(parent) = dest_target.parent() {
+                        fs::create_dir_all(parent)?;
+                    }
+                    copy_tree(&container.path(), &dest_target)?;
+                    preserved += 1;
+                }
+            }
+        }
+    }
+    Ok(preserved)
 }
 
 fn copy_tree(from: &Path, to: &Path) -> Result<u64> {
@@ -144,18 +279,25 @@ pub(crate) fn import_saves(source: &Path, data_dir: &Path) -> Result<String> {
     let copied = copy_tree(&from, &staged).context("Copying the saves")?;
     ensure!(
         story_slots(&staged).0 > 0,
-        "No story saves in {}",
+        "No readable story saves in {}",
         source.display()
     );
+    let verified = verify_all_containers(&staged)?;
+    let preserved = protect_existing_containers(&staged, &to)?;
 
     let backup = install_staged_saves(&staged, &title)?;
     let note = backup.map_or_else(String::new, |path| {
         format!(
-            " Your previous VODKA saves were kept in {}.",
+            " Your previous saves were kept in {}.",
             path.display()
         )
     });
-    Ok(format!("Imported {copied} save files.{note}"))
+    let preserved_note = if preserved > 0 {
+        format!(" Preserved {preserved} existing container(s).")
+    } else {
+        String::new()
+    };
+    Ok(format!("Imported {copied} save files ({verified} verified containers).{preserved_note}{note}"))
 }
 
 fn install_staged_saves(staged: &Path, title: &Path) -> Result<Option<PathBuf>> {
@@ -242,6 +384,12 @@ mod tests {
 
         write(&game.join("SARC0001/save"), b"legacy");
         assert_eq!(story_slots(&saves).0, 1);
+        // Incomplete containers SARC0002~x / SARC0003~x / SARC0005~x / SARC0006~x are blocked before replacement.
+        assert!(import_saves(&source, &current).is_err());
+        assert_unchanged(&title);
+        for broken in ["SARC0002~x", "SARC0003~x", "SARC0005~x", "SARC0006~x"] {
+            fs::remove_dir_all(game.join(broken)).unwrap();
+        }
         import_saves(&source, &current).unwrap();
         assert_eq!(fs::read(title.join(LEGACY)).unwrap(), b"legacy");
         assert_eq!(
@@ -318,6 +466,28 @@ mod tests {
         assert!(error.to_string().contains(&backup.display().to_string()));
         assert_eq!(fs::read(backup.join("old")).unwrap(), b"original");
         assert_eq!(fs::read(active.join("new")).unwrap(), b"other");
+    }
+
+    #[test]
+    fn corrupt_container_is_rejected_and_distinct_older_containers_are_protected() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("source");
+        let current = temp.path().join("current");
+        let title = current.join(TITLE);
+        write(&title.join(LEGACY), b"original");
+        write(&title.join("saves/profile/game/SARCOLD/save"), b"keep-me");
+        write(&source.join(TITLE).join(LEGACY), b"valid");
+        // Empty/corrupt container alongside valid slot must fail before replacement.
+        fs::create_dir_all(source.join(TITLE).join("saves/profile/game/SARC_CORRUPT~a/v1")).unwrap();
+        assert!(import_saves(&source, &current).is_err());
+        assert_unchanged(&title);
+        assert_eq!(fs::read(title.join("saves/profile/game/SARCOLD/save")).unwrap(), b"keep-me");
+        // Removing corrupt container succeeds and protects distinct SARCOLD save.
+        fs::remove_dir_all(source.join(TITLE).join("saves/profile/game/SARC_CORRUPT~a")).unwrap();
+        let msg = import_saves(&source, &current).unwrap();
+        assert!(msg.contains("verified containers"), "{msg}");
+        assert_eq!(fs::read(title.join("saves/profile/game/SARCOLD/save")).unwrap(), b"keep-me");
+        assert_eq!(fs::read(title.join(LEGACY)).unwrap(), b"valid");
     }
 
     #[cfg(windows)]

@@ -158,9 +158,15 @@ fn use_libopus() -> bool {
 impl Decoder {
     fn new(rate: u32, channels: usize) -> Result<Self, String> {
         if use_libopus() {
-            larp_opus::Decoder::new(rate, channels)
-                .map(Self::Lib)
-                .map_err(|e| format!("libopus {}", e.0))
+            match larp_opus::Decoder::new(rate, channels) {
+                Ok(dec) => Ok(Self::Lib(dec)),
+                Err(lib_err) => {
+                    tracing::warn!(rate, channels, err = lib_err.0, "audio decoder: libopus failed, falling back to opus-pure");
+                    OpusDecoder::new(rate as i32, channels)
+                        .map(Self::Pure)
+                        .map_err(|pure_err| format!("libopus {} + opus-pure {pure_err:?}", lib_err.0))
+                }
+            }
         } else {
             OpusDecoder::new(rate as i32, channels)
                 .map(Self::Pure)

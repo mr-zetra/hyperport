@@ -225,9 +225,11 @@ fn resolution((rx, ry): (u32, u32), (uw, uh): (u32, u32), pool_px: Option<u64>, 
     if let Some(patch) = resolve_output(rx, ry, cur) {
         p.push(patch);
     }
-    // The back buffers' pool (+0x247ad45: 82 MB Series S, else 64 MB) fits two 4K buffers; bigger outputs got
-    // E_INVALIDARG and an int3 in its allocator (+0x56a2afd, seen at 7680x4320). Two buffers of 4 bytes a pixel + 2 MB.
-    let pool = ((rx as u64 * ry as u64 * 8 + 0x200000 + 0xffff) & !0xffff) as u32;
+    // The back buffers' pool (+0x247ad45: 82 MB Series S, else 64 MB) fits two 4K buffers; bigger or ultra-wide
+    // 128x128-tiled outputs (e.g. 5440x1440 -> 5504x1536, 7680x4320) overflow 64 MB and assert at +0x56a2afd.
+    let tiled_pool = ((u64::from(rx.div_ceil(128)) * u64::from(ry.div_ceil(128)) * 0x20000 + 0x200000 + 0xffff) & !0xffff) as u32;
+    let linear_pool = ((rx as u64 * ry as u64 * 8 + 0x200000 + 0xffff) & !0xffff) as u32;
+    let pool = if (rx, ry) == (3840, 2160) { 0x4000000 } else { linear_pool.max(tiled_pool) };
     // Render-target heap (index 2 of the per-console heap sizes at +0x6186250, Series X row +0x50: 2199 MB) is sized for
     // 4K output at 2/3; past that grow it with the pixel count (7680x4320: a 59 MB target failed in it, int3 at
     // +0x2219650; 3440x1440 rendered natively failed there too).
@@ -1334,7 +1336,9 @@ mod output_tests {
     fn output_dump() {
         let (at, old, new) = super::output(7680, 4320);
         assert_eq!((at, old.len(), new.len()), (0x224352b, 61, 61));
-        std::fs::write("/tmp/out_patch.bin", &new).unwrap();
+        let out = std::env::temp_dir().join("hyberport_out_patch.bin");
+        std::fs::write(&out, &new).unwrap();
+        let _ = std::fs::remove_file(&out);
     }
 
     #[test]
@@ -1366,8 +1370,19 @@ mod pool_tests {
         let new = pool_after("b800002005b90000e005").unwrap();
         let (s, x) = (u32::from_le_bytes(new[1..5].try_into().unwrap()), u32::from_le_bytes(new[6..10].try_into().unwrap()));
         assert!(s > 0x5e00000 && x == s, "{s:#x} {x:#x}");
-        // Stock Series X (64 MB, UI plane elsewhere) stays as it was.
+        // Stock Series X (64 MB, UI plane elsewhere) stays as it was at <= 4K.
         assert_eq!(pool_after("b800002005b900000004").unwrap()[6..], 0x4000000u32.to_le_bytes());
+
+        // Very wide 5440x1440 on Series X exceeds 64 MB once 128x128 tile padding (5504x1536) is accounted for.
+        let read_5440 = |at: usize, n: usize| Some(if at == 0x247ad45 { super::hex("b800002005b900000004") } else { vec![0; n] });
+        let wide = super::resolution((5440, 1440), (8160, 2160), None, false, &read_5440)
+            .unwrap()
+            .into_iter()
+            .find(|x| x.0 == 0x247ad45)
+            .unwrap()
+            .2;
+        let wide_x = u32::from_le_bytes(wide[6..10].try_into().unwrap());
+        assert!(wide_x > 0x4000000, "5440x1440 Series X pool must expand past 64 MB: {wide_x:#x}");
     }
 
     #[test]

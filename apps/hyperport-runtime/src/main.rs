@@ -128,6 +128,8 @@ enum Command {
         paths: Vec<PathBuf>,
         #[arg(long)]
         pipelines: bool,
+        #[arg(long, value_enum, default_value_t = PrepareMode::Balanced)]
+        mode: PrepareMode,
         #[arg(long)]
         jobs: Option<usize>,
     },
@@ -192,6 +194,16 @@ enum Command {
     },
 }
 
+#[derive(Copy, Clone, Debug, Eq, PartialEq, ValueEnum)]
+pub enum PrepareMode {
+    /// Translate all shaders and compile all compute, graphics, and mesh pipelines up front.
+    Full,
+    /// Translate all shaders and compile compute shaders plus previously used graphics shaders.
+    Balanced,
+    /// Translate shaders only; reuse compatible driver pipelines.
+    Fast,
+}
+
 #[derive(Clone, Copy, ValueEnum)]
 pub enum Unimplemented {
     Trap,
@@ -244,8 +256,9 @@ fn main() -> Result<()> {
         Command::PrepareShaders {
             paths,
             pipelines,
+            mode,
             jobs,
-        } => translate::prepare_shaders(paths, pipelines, jobs),
+        } => translate::prepare_shaders(paths, pipelines, mode, jobs),
         Command::Run {
             exe,
             unimplemented,

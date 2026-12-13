@@ -57,6 +57,7 @@ export interface LaunchOptions {
   vsync: boolean
   asyncCompute: boolean
   weatherFix: boolean
+  psInput: 'auto' | 'native' | 'sdl'
   dsTriggers: boolean
   dsTriggerStrength: string
   dsLightbar: string
@@ -65,6 +66,7 @@ export interface LaunchOptions {
   useMfgUnlocker: boolean
   mfgUnlocker: string
   virtualMemory: 'auto' | 'balanced' | 'high'
+  shaderPrepMode: 'full' | 'balanced' | 'fast'
 }
 
 export interface Theme {
@@ -105,6 +107,16 @@ export interface Bootstrap {
   notice: string | null
 }
 
+export interface PreviousRelease {
+  version: string
+  tag: string
+  name: string
+  releaseUrl: string
+  assetUrl: string
+  assetSize: number
+  checksumsUrl: string
+}
+
 export interface UpdateInfo {
   currentVersion: string
   clientVersion: string | null
@@ -126,6 +138,7 @@ export interface UpdateInfo {
   assetUrl: string | null
   assetSize: number | null
   checksumsUrl: string | null
+  previousReleases?: PreviousRelease[]
   source?: string
 }
 
@@ -143,6 +156,13 @@ export interface Hardware {
   os: string
 }
 
+export interface RepairOption {
+  id: string
+  label: string
+  action: string
+  primary: boolean
+}
+
 export interface ProcessStatus {
   kind: ProcessKind
   active: boolean
@@ -150,6 +170,7 @@ export interface ProcessStatus {
   done: number | null
   total: number | null
   failed: boolean
+  repairOptions?: RepairOption[]
 }
 
 export interface LogLine {

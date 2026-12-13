@@ -369,8 +369,10 @@ pub const SETTINGS: &[Setting] = &[
         // camera, the UI and the render pools its aspect.
         target: Target::OutputSize { width_at: 0x654, height_at: 0x658 },
         choices: &[
+            c("5440x1440", size(5440, 1440)),
             c("3840x2400", size(3840, 2400)),
             c("3840x2160", size(3840, 2160)),
+            c("3440x1440", size(3440, 1440)),
             c("2560x1600", size(2560, 1600)),
             c("2560x1440", size(2560, 1440)),
             c("1920x1200", size(1920, 1200)),
@@ -387,9 +389,9 @@ pub const SETTINGS: &[Setting] = &[
         key: "display_mode",
         page: Page::Picture,
         label: "Window mode",
-        about: "Borderless: fills the whole monitor with Direct Flip and instant Alt+Tab (default). Windowed: standard movable window with a frame. Alt+Enter toggles while playing.",
+        about: "Borderless: fills monitor with instant Alt+Tab (default). Fullscreen: exclusive display mode. Windowed: movable frame. Alt+Enter switches while playing.",
         target: Target::DisplayMode,
-        choices: &[c("borderless", 1.0), c("windowed", 0.0)],
+        choices: &[c("borderless", 1.0), c("fullscreen", 2.0), c("windowed", 0.0)],
         when: When::Now,
         env: Some("LARP_DISPLAY_MODE"),
     },
@@ -730,7 +732,7 @@ pub const SETTINGS: &[Setting] = &[
     untested("local_shadow_quality", "Local shadow quality", "Quality of the shadows of local lights.", 0x4b8, Kind::I32, QUALITY, When::Reset),
     untested("mirror_quality", "Mirror quality", "Quality of mirror reflections.", 0x4bc, Kind::I32, QUALITY, When::Reset),
     untested("particle_quality", "Particle quality", "Quality of particles.", 0x4c0, Kind::I32, QUALITY, When::Now),
-    untested("reflection_quality", "Reflection quality", "Quality of reflections.", 0x4c4, Kind::I32, QUALITY, When::Reset),
+    untested("reflection_quality", "Reflection quality", "Quality of reflections (Ultra remains available; restart to apply cleanly).", 0x4c4, Kind::I32, QUALITY, When::Start("restart the game to apply reflection quality without a live renderer reset")),
     untested("subsurface_scatter_quality", "Subsurface scattering", "Quality of subsurface scattering (skin and the like).", 0x4c8, Kind::I32, QUALITY, When::Reset),
     untested("tessellation", "Tessellation", "Tessellation level.", 0x4d0, Kind::I32, QUALITY, When::Now),
     untested("texture_quality", "Texture quality", "Texture quality; no reader of it was found.", 0x4d4, Kind::I32, QUALITY, When::Now),
@@ -838,10 +840,11 @@ mod tests {
             let (w, h) = size_of(c.value);
             assert_eq!(c.text, format!("{w}x{h}"));
             assert_eq!(output_choice(&c.text.to_uppercase()), Some((w, h)));
-            // Every size the title does not list is 16:10, inside
+            // Every size the title does not list is 16:10 or supported ultrawide, inside
             // larp-ultrawide's range (640-7680 x 360-4320).
             if !title_lists(w, h) {
-                assert_eq!(w * 10, h * 16, "{w}x{h}");
+                let ultrawide = matches!((w, h), (3440, 1440) | (5440, 1440));
+                assert!(ultrawide || w * 10 == h * 16, "{w}x{h}");
                 assert!((640..=7680).contains(&w) && (360..=4320).contains(&h));
             }
         }
@@ -851,7 +854,10 @@ mod tests {
         assert_eq!(ui_plane(1920, 1080), (3840, 2160));
         assert_eq!(output_choice(" 2560x1600 "), Some((2560, 1600)));
         assert!(!title_lists(2560, 1600));
-        assert_eq!(output_choice("3440x1440"), None);
+        assert_eq!(output_choice("3440x1440"), Some((3440, 1440)));
+        assert_eq!(output_choice("5440x1440"), Some((5440, 1440)));
+        assert!(!title_lists(3440, 1440));
+        assert!(!title_lists(5440, 1440));
     }
 
     #[test]

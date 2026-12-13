@@ -1504,7 +1504,8 @@ fn keep_sr_with_rr() -> bool {
 // cutscene. Create that fallback once alongside the first RR feature when
 // the adapter has room. Never extend G-buffer lifetimes across scene cuts.
 fn prewarm_room(budget: u64, used: u64) -> bool {
-    budget >= 10 << 30 && budget.saturating_sub(used) >= 2 << 30
+    let min_headroom = (budget / 6).max(1536 << 20);
+    budget >= 6 << 30 && budget.saturating_sub(used) >= min_headroom
 }
 
 fn prewarm_sr() -> bool {
@@ -1805,6 +1806,9 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             r.as_raw()
         });
 
+        if reset {
+            crate::rr::reset_stale_inputs();
+        }
         if let Some(guides) = crate::rr::gather(list, render, ctx.flags, color_res.as_ref()) {
             let request = FeatureRequest { packed: Some(guides.packed), ..request };
             let (feature, made) = ensure_feature(ngx, ctx, &ctx.rr_feature, raw, render, request);
@@ -2087,7 +2091,9 @@ mod tests {
 
     #[test]
     fn sr_prewarm_respects_budget_and_available_room() {
-        assert!(!super::prewarm_room(8 << 30, 1 << 30));
+        assert!(!super::prewarm_room(4 << 30, 1 << 30));
+        assert!(super::prewarm_room(8 << 30, 1 << 30));
+        assert!(!super::prewarm_room(8 << 30, 7 << 30));
         assert!(!super::prewarm_room(11 << 30, 10 << 30));
         assert!(!super::prewarm_room(11 << 30, 12 << 30));
         assert!(super::prewarm_room(11 << 30, 9 << 30));

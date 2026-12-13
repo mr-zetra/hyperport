@@ -31,7 +31,7 @@ static FELL_BACK: AtomicU64 = AtomicU64::new(0);
 static LAST_TAKEN: AtomicU8 = AtomicU8::new(0);
 static SWITCHES: AtomicU64 = AtomicU64::new(0);
 static HIT: Mutex<Option<(usize, u64)>> = Mutex::new(None);
-static VIEW: Mutex<Option<View>> = Mutex::new(None);
+static VIEW: Mutex<Option<(View, u64)>> = Mutex::new(None);
 
 fn env_flag(name: &str) -> Option<bool> {
     let v = std::env::var(name).ok()?;
@@ -333,12 +333,27 @@ pub(crate) fn note_view(words: &[u32]) {
         if !SAID.swap(true, Relaxed) {
             tracing::info!(forward = ?view.view_to_world[2], position = ?view.position, "Ray Reconstruction: captured camera view");
         }
-        *VIEW.lock().unwrap_or_else(|e| e.into_inner()) = Some(view);
+        *VIEW.lock().unwrap_or_else(|e| e.into_inner()) = Some((view, crate::queue::presented() + 1));
     }
 }
 
 pub(crate) fn note_hit_distance(resource: usize) {
     *HIT.lock().unwrap_or_else(|e| e.into_inner()) = Some((resource, crate::queue::presented() + 1));
+}
+
+/// Drops cached view matrices and hit-distance textures from earlier frames
+/// when a camera cut or reset occurs, preventing Ray Reconstruction from
+/// feeding stale pre-reset inputs into NGX.
+pub(crate) fn reset_stale_inputs() {
+    let now = crate::queue::presented() + 1;
+    let mut view = VIEW.lock().unwrap_or_else(|e| e.into_inner());
+    if view.is_some_and(|(_, frame)| frame < now) {
+        *view = None;
+    }
+    let mut hit = HIT.lock().unwrap_or_else(|e| e.into_inner());
+    if hit.is_some_and(|(_, frame)| frame < now) {
+        *hit = None;
+    }
 }
 
 /// Whether `LARP_RR_<name>` (or `DARNER_RR_<name>`) turns a part of the
@@ -366,7 +381,11 @@ pub(crate) fn view() -> Option<View> {
     if camera_off() {
         return None;
     }
-    let mut v = (*VIEW.lock().unwrap_or_else(|e| e.into_inner()))?;
+    let now = crate::queue::presented() + 1;
+    let (mut v, frame) = (*VIEW.lock().unwrap_or_else(|e| e.into_inner()))?;
+    if now.saturating_sub(frame) > FRESH_FRAMES {
+        return None;
+    }
     if translation_off() {
         v.world_to_view[3] = [0.0, 0.0, 0.0, 1.0];
     }
@@ -680,5 +699,37 @@ mod tests {
         for (actual, expected) in transformed.iter().zip([0.0f32, 0.0, 0.0, 1.0]) {
             assert!((actual - expected).abs() < 1e-5, "got {transformed:?}");
         }
+    }
+
+    #[test]
+    fn reset_stale_inputs_drops_earlier_frames_and_keeps_current() {
+        let mut r = [[0.0f32; 4]; 4];
+        r[0][0] = 1.0;
+        r[1][1] = 1.0;
+        r[2][2] = 1.0;
+        r[3][3] = 1.0;
+        let sample = View {
+            world_to_view: r,
+            view_to_world: r,
+            position: [1.0, 2.0, 3.0],
+            scale: [1.0, 1.0],
+        };
+        let now = crate::queue::presented() + 1;
+
+        *VIEW.lock().unwrap_or_else(|e| e.into_inner()) = Some((sample, now.saturating_sub(1)));
+        *HIT.lock().unwrap_or_else(|e| e.into_inner()) = Some((0x1234, now.saturating_sub(1)));
+        reset_stale_inputs();
+        assert!(VIEW.lock().unwrap_or_else(|e| e.into_inner()).is_none());
+        assert!(HIT.lock().unwrap_or_else(|e| e.into_inner()).is_none());
+        assert!(view().is_none());
+
+        *VIEW.lock().unwrap_or_else(|e| e.into_inner()) = Some((sample, now));
+        *HIT.lock().unwrap_or_else(|e| e.into_inner()) = Some((0x5678, now));
+        reset_stale_inputs();
+        assert!(view().is_some());
+        assert_eq!(*HIT.lock().unwrap_or_else(|e| e.into_inner()), Some((0x5678, now)));
+
+        *VIEW.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *HIT.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 }

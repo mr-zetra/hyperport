@@ -100,6 +100,17 @@ export const launchFields: LaunchFieldMeta[] = [
     control: 'toggle',
   },
   {
+    key: 'psInput',
+    label: 'PlayStation Input',
+    description: 'Auto, Native (HID), or SDL (SDL3). If Auto stops responding, install SDL3 under Runtimes, select SDL here, and restart.',
+    control: 'segmented',
+    choices: [
+      ['auto', 'Auto'],
+      ['native', 'Native'],
+      ['sdl', 'SDL'],
+    ],
+  },
+  {
     key: 'dsTriggers',
     label: 'DualSense Adaptive Triggers',
     description: 'Feel resistance in the L2 and R2 triggers.',
@@ -367,7 +378,9 @@ export const keybindGroups: KeybindGroupMeta[] = [
   {
     title: 'Vehicles & Aircraft',
     actions: [
-      { key: 'Handbrake', label: 'Handbrake', pad: 'Car A', description: 'Car handbrake while driving; Space stays Jump on foot and boats.' },
+      { key: 'Handbrake', label: 'Handbrake', pad: 'Car A', description: 'Land-vehicle handbrake; motorcycles keep X = controller X and Space = handbrake. Boats keep Space = X.' },
+      { key: 'Horn', label: 'Vehicle Horn', pad: 'LS', description: 'Vehicle & motorcycle horn without interfering with Ctrl lean (N by default).' },
+      { key: 'AircraftGear', label: 'Aircraft Landing Gear', pad: 'Air LS', description: 'Landing gear in aircraft; throttle uses W/S and pitch uses Shift/Ctrl (G by default).' },
       { key: 'AircraftYawLeft', label: 'Aircraft Yaw Left', pad: 'Air X', description: 'Rudder yaw left while flying planes, helicopters, or blimps (Q by default).' },
       { key: 'AircraftYawRight', label: 'Aircraft Yaw Right', pad: 'Air B', description: 'Rudder yaw right while flying planes, helicopters, or blimps (E by default).' },
     ],
@@ -393,7 +406,7 @@ export const keybindGroups: KeybindGroupMeta[] = [
       { key: 'Y', label: 'Enter / Exit Vehicle', pad: 'Y', description: 'Enter, hijack, or exit vehicles.' },
       { key: 'LB', label: 'Weapon Wheel', pad: 'LB', description: 'Hold Tab for Weapon Wheel (mouse selects; scroll cycles items).' },
       { key: 'RB', label: 'Cover / Car Fire', pad: 'RB', description: 'Take cover on foot or fire from vehicles.' },
-      { key: 'LS', label: 'Crouch / Horn / Gear', pad: 'LS', description: 'Crouch on foot, horn in cars, landing gear in aircraft.' },
+      { key: 'LS', label: 'Crouch (On Foot)', pad: 'LS', description: 'Crouch on foot (vehicles default Horn = N; aircraft default AircraftGear = G).' },
       { key: 'RS', label: 'Look Behind', pad: 'RS', description: 'Look behind on foot and in vehicles (C or Middle Click).' },
     ],
   },
@@ -409,10 +422,10 @@ export const keybindGroups: KeybindGroupMeta[] = [
     ],
   },
   {
-    title: 'Minigame Right-Stick Controls',
+    title: 'Minigame Right-Stick & Trigger Controls',
     collapsible: true,
     actions: [
-      { key: 'RightStickMouse', label: 'Hold for Mouse Right-Stick', pad: '360° RS', description: 'Hold Alt to steer the 360° Right Stick with mouse during hotwiring, lockpicking, or fishing (auto-activates in detected minigames).' },
+      { key: 'RightStickMouse', label: 'Hold for Mouse Right-Stick', pad: '360° RS', description: 'Hold Alt to steer the 360° Right Stick with mouse (auto-activates in detected minigames). Minigame analog triggers: hold U (LT) or O (RT) starting at 50%, adjust LT with 7/8 and RT with 9/0, add Alt outside detected trigger pairs (including vehicle RPM); existing bindings take priority.' },
       { key: 'LookUp', label: 'Right Stick Up', pad: 'RS Up', description: 'Keyboard Right Stick up fallback (I by default).' },
       { key: 'LookDown', label: 'Right Stick Down', pad: 'RS Down', description: 'Keyboard Right Stick down fallback (K by default).' },
       { key: 'LookLeft', label: 'Right Stick Left', pad: 'RS Left', description: 'Keyboard Right Stick left fallback (J by default).' },
@@ -438,7 +451,7 @@ export const graphicsTabFields: string[] = [
 ]
 
 /** DualSense options shown on the Controls page. */
-export const dualsenseFields: string[] = ['dsTriggers', 'dsTriggerStrength', 'dsLightbar', 'dsHaptics']
+export const dualsenseFields: string[] = ['psInput', 'dsTriggers', 'dsTriggerStrength', 'dsLightbar', 'dsHaptics']
 
 /** Post-processing & screen effect toggles shown under Graphics. */
 export const postfxFields: string[] = [
@@ -494,7 +507,7 @@ export const advancedOverrideFields: string[] = ['mfgUnlocker', 'ultimateEdition
 
 /** Friendly player-facing description overrides for common settings.ini fields. */
 export const friendlyDescriptions: Record<string, string> = {
-  display_mode: 'Press Alt+Enter to switch between windowed and borderless.',
+  display_mode: 'Switch between Borderless, Exclusive Fullscreen, and Windowed (Alt+Enter while playing).',
   hdr: 'Turn on HDR in Windows first. Restart the game to apply.',
   resolution: 'Higher resolutions look sharper and use more video memory.',
   frame_rate: 'Limits FPS for steadier motion.',
@@ -535,6 +548,7 @@ export interface SegmentedOption {
 export const segmentedTitleControls: Record<string, SegmentedOption[]> = {
   display_mode: [
     { value: 'default', label: 'Borderless', matches: ['default', 'borderless'] },
+    { value: 'fullscreen', label: 'Fullscreen', matches: ['fullscreen', 'exclusive'] },
     { value: 'windowed', label: 'Windowed' },
   ],
   hdr: [

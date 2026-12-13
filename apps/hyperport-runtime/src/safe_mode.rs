@@ -248,14 +248,14 @@ pub fn plan(safe: bool, strict: bool, cache_dir: &Path, given: Given) -> Plan {
             value: "off".to_owned(),
             why: "frame generation off in Safe Mode",
         },
-        Override {
-            var: "LARP_DISPLAY_MODE",
-            value: "windowed".to_owned(),
-            why: "windowed presentation in Safe Mode",
-        },
     ];
     if strict {
         overrides.extend([
+            Override {
+                var: "LARP_DISPLAY_MODE",
+                value: "windowed".to_owned(),
+                why: "windowed presentation in Strict Safe Mode",
+            },
             Override {
                 var: "LARP_PIPELINE_CACHE_DIR",
                 value: pipelines_dir(cache_dir).to_string_lossy().into_owned(),

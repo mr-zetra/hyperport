@@ -14057,16 +14057,27 @@ fn buffers() -> u32 {
 /// (G-SYNC, FreeSync); one that does not is held to the fixed refresh, in a
 /// window as on the whole screen. Set where the swap chain is made.
 static TEARING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// True while DXGI exclusive fullscreen (`SetFullscreenState(TRUE)`) is active.
+static EXCLUSIVE_FULLSCREEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// The swap chain's flags, at its making and at every resize (which must
 /// name them again).
 fn swap_chain_flags() -> DXGI_SWAP_CHAIN_FLAG {
-    if TEARING.load(Ordering::Relaxed) { DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING } else { DXGI_SWAP_CHAIN_FLAG(0) }
+    let mut flags = DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH;
+    if TEARING.load(Ordering::Relaxed) {
+        flags |= DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
+    }
+    flags
 }
 
-/// The flags of a present at interval 0 ([`TEARING`]).
+/// The flags of a present at interval 0 ([`TEARING`]). Exclusive fullscreen
+/// cannot pass `DXGI_PRESENT_ALLOW_TEARING`.
 pub(crate) fn present_flags() -> DXGI_PRESENT {
-    if TEARING.load(Ordering::Relaxed) { DXGI_PRESENT_ALLOW_TEARING } else { DXGI_PRESENT(0) }
+    if TEARING.load(Ordering::Relaxed) && !EXCLUSIVE_FULLSCREEN.load(Ordering::Relaxed) {
+        DXGI_PRESENT_ALLOW_TEARING
+    } else {
+        DXGI_PRESENT(0)
+    }
 }
 
 /// Whether explicit VSync (`LARP_VSYNC=1`) was requested.
@@ -14734,7 +14745,10 @@ impl Host {
                 std::process::exit(1);
             }
         }
-        if (p.width, p.height, p.format) != (width, height, format) {
+        let want_exclusive = DISPLAY_ASKED.load(Ordering::Acquire) == ASKED_FULLSCREEN;
+        let is_exclusive = EXCLUSIVE_FULLSCREEN.load(Ordering::Acquire);
+        let size_or_fmt_changed = (p.width, p.height, p.format) != (width, height, format);
+        if want_exclusive != is_exclusive || size_or_fmt_changed {
             // Presents sent ahead hold back buffers until they have run.
             settle_now(WHY_SYNC);
             // Advance the target-view epoch strictly before `ResizeBuffers`
@@ -14742,6 +14756,51 @@ impl Host {
             invalidate_target_views();
             crate::dlssfg::before_resize();
             crate::framewarp::before_resize();
+            if want_exclusive != is_exclusive {
+                if want_exclusive {
+                    // Restore windowed frame/backdrop before DXGI exclusive transition.
+                    let shown = SHOWN_IN.load(Ordering::Acquire);
+                    if shown != 0 {
+                        // SAFETY: notifies window thread to leave borderless overlay before exclusive takeover.
+                        let _ = unsafe {
+                            PostMessageW(
+                                Some(HWND(shown as *mut std::ffi::c_void)),
+                                WM_APP_BORDERLESS,
+                                WPARAM(usize::from(ASKED_WINDOWED)),
+                                LPARAM(0),
+                            )
+                        };
+                    }
+                    // SAFETY: settled swap chain, synchronized exclusive fullscreen entry.
+                    match unsafe { p.swap_chain.SetFullscreenState(true, None) } {
+                        Ok(()) => {
+                            EXCLUSIVE_FULLSCREEN.store(true, Ordering::Release);
+                            tracing::info!("display mode: exclusive fullscreen active");
+                        }
+                        Err(e) => {
+                            tracing::warn!(error = %e, "display mode: exclusive fullscreen unavailable; falling back to borderless fullscreen");
+                            ask_display_mode_kind(DisplayMode::Borderless);
+                        }
+                    }
+                } else {
+                    // SAFETY: settled swap chain exiting exclusive fullscreen.
+                    let _ = unsafe { p.swap_chain.SetFullscreenState(false, None) };
+                    EXCLUSIVE_FULLSCREEN.store(false, Ordering::Release);
+                    let target = DISPLAY_ASKED.load(Ordering::Acquire);
+                    let shown = SHOWN_IN.load(Ordering::Acquire);
+                    if shown != 0 && matches!(target, ASKED_WINDOWED | ASKED_BORDERLESS) {
+                        // SAFETY: window thread applies target windowed/borderless style.
+                        let _ = unsafe {
+                            PostMessageW(
+                                Some(HWND(shown as *mut std::ffi::c_void)),
+                                WM_APP_BORDERLESS,
+                                WPARAM(usize::from(target)),
+                                LPARAM(0),
+                            )
+                        };
+                    }
+                }
+            }
             // SAFETY: no back buffer is held; every submission was waited for.
             let resized = unsafe {
                 p.swap_chain
@@ -15066,16 +15125,24 @@ impl Host {
             // windowed was requested via settings or LARP_DISPLAY_MODE.
             let asked = DISPLAY_ASKED.load(Ordering::Acquire);
             let env_mode = std::env::var("LARP_DISPLAY_MODE").ok();
-            if startup_borderless(asked, env_mode.as_deref()) {
-                let _ = PostMessageW(
-                    Some(hwnd),
-                    WM_APP_BORDERLESS,
-                    WPARAM(usize::from(ASKED_BORDERLESS)),
-                    LPARAM(0),
-                );
-                tracing::info!("display mode: borderless fullscreen queued");
-            } else {
-                tracing::info!("display mode: windowed");
+            let resolved = resolve_display_mode(asked, env_mode.as_deref());
+            DISPLAY_ASKED.store(resolved, Ordering::Release);
+            match resolved {
+                ASKED_FULLSCREEN => {
+                    tracing::info!("display mode: exclusive fullscreen queued");
+                }
+                ASKED_BORDERLESS => {
+                    let _ = PostMessageW(
+                        Some(hwnd),
+                        WM_APP_BORDERLESS,
+                        WPARAM(usize::from(ASKED_BORDERLESS)),
+                        LPARAM(0),
+                    );
+                    tracing::info!("display mode: borderless fullscreen queued");
+                }
+                _ => {
+                    tracing::info!("display mode: windowed");
+                }
             }
             let copy = self.new_list()?;
             copy.close();
@@ -15876,35 +15943,48 @@ extern "system" fn window_proc(
 /// safely on its own Win32 message-loop thread.
 const WM_APP_BORDERLESS: u32 = WM_APP + 0x4C;
 
-/// Display mode requested by settings (`ask_display_mode`): 0 none yet,
-/// 1 windowed, 2 borderless fullscreen.
+/// Presentation display mode for the game window (`Hyperport.exe`).
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DisplayMode {
+    Windowed = 1,
+    Borderless = 2,
+    Fullscreen = 3,
+}
+
+/// Display mode requested by settings (`ask_display_mode_kind`): 0 none yet,
+/// 1 windowed, 2 borderless fullscreen, 3 exclusive fullscreen.
 static DISPLAY_ASKED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 const ASKED_WINDOWED: u8 = 1;
 const ASKED_BORDERLESS: u8 = 2;
+const ASKED_FULLSCREEN: u8 = 3;
 
-/// Whether the window should start in borderless fullscreen given any setting
-/// (`DISPLAY_ASKED`) and `LARP_DISPLAY_MODE` environment variable. Defaults to
-/// borderless fullscreen unless windowed is explicitly requested.
-fn startup_borderless(asked: u8, env_mode: Option<&str>) -> bool {
+/// Resolves the startup display mode from `DISPLAY_ASKED` and `LARP_DISPLAY_MODE`.
+/// Defaults to borderless fullscreen unless windowed or exclusive fullscreen is chosen.
+fn resolve_display_mode(asked: u8, env_mode: Option<&str>) -> u8 {
     match asked {
-        ASKED_WINDOWED => false,
-        ASKED_BORDERLESS => true,
+        ASKED_WINDOWED | ASKED_BORDERLESS | ASKED_FULLSCREEN => asked,
         _ => match env_mode.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
-            Some("windowed" | "window" | "0") => false,
-            _ => true,
+            Some("windowed" | "window" | "0") => ASKED_WINDOWED,
+            Some("fullscreen" | "exclusive" | "2") => ASKED_FULLSCREEN,
+            _ => ASKED_BORDERLESS,
         },
     }
 }
 
-/// Applies the requested display mode (`true` for borderless fullscreen over
-/// the monitor, `false` for a framed window). Before the presentation window
-/// exists it is remembered for startup; after, it switches live on the
-/// window's own thread.
-pub fn ask_display_mode(borderless: bool) {
-    let asked = if borderless { ASKED_BORDERLESS } else { ASKED_WINDOWED };
+/// Whether the window should start in borderless fullscreen given `DISPLAY_ASKED`
+/// and `LARP_DISPLAY_MODE` environment variable.
+#[cfg(test)]
+fn startup_borderless(asked: u8, env_mode: Option<&str>) -> bool {
+    resolve_display_mode(asked, env_mode) == ASKED_BORDERLESS
+}
+
+/// Applies the requested display mode (`Windowed`, `Borderless`, or `Fullscreen`).
+pub fn ask_display_mode_kind(mode: DisplayMode) {
+    let asked = mode as u8;
     DISPLAY_ASKED.store(asked, Ordering::Release);
     let hwnd = SHOWN_IN.load(Ordering::Acquire);
-    if hwnd != 0 {
+    if hwnd != 0 && asked != ASKED_FULLSCREEN && !EXCLUSIVE_FULLSCREEN.load(Ordering::Acquire) {
         // SAFETY: posts to our presentation window; handled on its own thread (`alt_enter`).
         let _ = unsafe {
             PostMessageW(
@@ -15917,12 +15997,26 @@ pub fn ask_display_mode(borderless: bool) {
     }
 }
 
+/// Applies the requested display mode (`true` for borderless fullscreen over
+/// the monitor, `false` for a framed window). Before the presentation window
+/// exists it is remembered for startup; after, it switches live on the
+/// window's own thread.
+pub fn ask_display_mode(borderless: bool) {
+    ask_display_mode_kind(if borderless {
+        DisplayMode::Borderless
+    } else {
+        DisplayMode::Windowed
+    });
+}
+
 /// Current live window mode string for the in-game settings menu.
 pub fn display_mode_status() -> String {
     if SHOWN_IN.load(Ordering::Acquire) == 0 {
         return String::new();
     }
-    if WINDOWED.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
+    if EXCLUSIVE_FULLSCREEN.load(Ordering::Acquire) || DISPLAY_ASKED.load(Ordering::Acquire) == ASKED_FULLSCREEN {
+        "now: fullscreen".to_owned()
+    } else if WINDOWED.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
         "now: borderless fullscreen".to_owned()
     } else {
         "now: windowed".to_owned()
@@ -16066,7 +16160,16 @@ pub fn alt_enter(hwnd: *mut std::ffi::c_void, message: u32, wparam: usize, lpara
         return false;
     }
     if message == WM_SYSKEYDOWN && lparam & REPEAT == 0 {
-        switch_borderless(HWND(hwnd));
+        if EXCLUSIVE_FULLSCREEN.load(Ordering::Acquire) {
+            DISPLAY_ASKED.store(ASKED_WINDOWED, Ordering::Release);
+        } else {
+            let is_borderless = WINDOWED.lock().unwrap_or_else(|e| e.into_inner()).is_some();
+            DISPLAY_ASKED.store(
+                if is_borderless { ASKED_WINDOWED } else { ASKED_BORDERLESS },
+                Ordering::Release,
+            );
+            switch_borderless(HWND(hwnd));
+        }
     }
     true
 }
@@ -17170,8 +17273,8 @@ mod prelude_sends_tests {
 #[cfg(test)]
 mod borderless_tests {
     use super::{
-        ASKED_BORDERLESS, ASKED_WINDOWED, Borderless, PerMonitorDpiAwareness, fit_aspect,
-        startup_borderless,
+        ASKED_BORDERLESS, ASKED_FULLSCREEN, ASKED_WINDOWED, Borderless, PerMonitorDpiAwareness,
+        fit_aspect, resolve_display_mode, startup_borderless,
     };
 
     #[test]
@@ -17214,11 +17317,14 @@ mod borderless_tests {
         assert!(startup_borderless(0, None));
         assert!(startup_borderless(0, Some("")));
         assert!(startup_borderless(0, Some("borderless")));
-        assert!(startup_borderless(0, Some("fullscreen")));
+        assert!(!startup_borderless(0, Some("fullscreen")));
+        assert_eq!(resolve_display_mode(0, Some("fullscreen")), ASKED_FULLSCREEN);
+        assert_eq!(resolve_display_mode(0, Some("exclusive")), ASKED_FULLSCREEN);
         assert!(!startup_borderless(0, Some("windowed")));
         assert!(!startup_borderless(0, Some("0")));
         assert!(!startup_borderless(ASKED_WINDOWED, Some("borderless")));
         assert!(startup_borderless(ASKED_BORDERLESS, Some("windowed")));
+        assert_eq!(resolve_display_mode(ASKED_FULLSCREEN, Some("windowed")), ASKED_FULLSCREEN);
     }
 
     #[test]

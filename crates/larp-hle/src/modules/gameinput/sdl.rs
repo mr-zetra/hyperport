@@ -109,10 +109,12 @@ const PS_TO_HID_HINTS: [(&CStr, &CStr); 3] = [
     ),
 ];
 
-/// Whether Sony's pads go to the HID reader rather than SDL: unless the
-/// PlayStation reader is off (`LARP_DUALSENSE=0`) or `LARP_DS_SDL=1`.
+/// Whether Sony's pads go to the HID reader rather than SDL: true in `Auto` and
+/// `Native`, unless disabled via `LARP_PS_INPUT=sdl`, `LARP_DS_SDL=1`, or
+/// `LARP_DUALSENSE=0`.
 fn ps_pads_to_hid() -> bool {
-    super::playstation::mode() != super::playstation::Mode::Off
+    super::playstation::input_mode() != super::playstation::PsInput::Sdl
+        && super::playstation::mode() != super::playstation::Mode::Off
         && !std::env::var("LARP_DS_SDL").is_ok_and(|v| v.trim() == "1")
 }
 

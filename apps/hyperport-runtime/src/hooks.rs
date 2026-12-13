@@ -2970,6 +2970,9 @@ mod backbuffer_budget_tests {
         assert_eq!(backbuffer_budget_for(2560, 1600), Some(0x0680_0000));
         assert_eq!(backbuffer_budget_for(1920, 1200), Some(0x05A0_0000));
         assert_eq!(backbuffer_budget_for(3840, 2400), Some(0x0900_0000));
+        // Ultrawide 3440x1440 and 5440x1440 also size cleanly above stock 4K budgets.
+        assert!(backbuffer_budget_for(3440, 1440).unwrap() > 0x0600_0000);
+        assert_eq!(backbuffer_budget_for(5440, 1440), Some(0x0CA0_0000));
     }
 
     #[test]

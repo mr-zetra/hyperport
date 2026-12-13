@@ -491,6 +491,23 @@ pub(crate) fn drawn() -> HashSet<String> {
     read_keys(&dir.join(DRAWN_FILE))
 }
 
+/// 16-hex shader container hashes referenced by previously drawn pipelines (`drawn-pipelines.txt`).
+pub fn drawn_shader_hashes() -> HashSet<String> {
+    let drawn_keys = drawn();
+    if drawn_keys.is_empty() {
+        return HashSet::new();
+    }
+    let mut out = HashSet::new();
+    for item in list() {
+        if drawn_keys.contains(&item.key()) {
+            for (_, hash) in item.shaders {
+                out.insert(hash);
+            }
+        }
+    }
+    out
+}
+
 /// One creation read back from the file.
 pub(crate) struct Listed {
     /// Stage and container hash, as `Shader` has them.

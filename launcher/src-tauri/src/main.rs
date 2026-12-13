@@ -309,6 +309,32 @@ async fn install_update(
 }
 
 #[tauri::command]
+async fn install_previous_release(
+    app: AppHandle,
+    state: State<'_, Launcher>,
+    larp_exe: PathBuf,
+    tag: String,
+) -> Reply<updater::UpdateInfo> {
+    let state = state.inner().clone();
+    async_runtime::spawn_blocking(move || {
+        reply((|| {
+            let _operation = state
+                .operations
+                .try_lock()
+                .map_err(|_| anyhow::anyhow!("Another installation or update is already in progress"))?;
+            ensure!(
+                !state.runner.busy(),
+                "Stop HYPERPORT before installing a previous release"
+            );
+            let client_ver = query_client_version(&larp_exe);
+            updater::install_tag_and_restart(&app, &state.base, &larp_exe, &tag, client_ver.as_deref())
+        })())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
 async fn export_diagnostics(state: State<'_, Launcher>, larp_exe: PathBuf) -> Reply<String> {
     let base = state.base.clone();
     async_runtime::spawn_blocking(move || {
@@ -418,6 +444,7 @@ struct ModEntry {
     kind: String,
     enabled: bool,
     source: String,
+    read_only: bool,
 }
 
 fn unix_secs() -> u64 {
@@ -561,37 +588,48 @@ fn download_logs_bundle(state: State<'_, Launcher>, console_text: String) -> Rep
     })())
 }
 
-fn scan_mods_dir(dir: &Path, source: &str, out: &mut Vec<ModEntry>) {
+fn scan_mods_dir(dir: &Path, source: &str, read_only: bool, out: &mut Vec<ModEntry>) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
-    let mut paths: Vec<PathBuf> = Vec::new();
+    let mut paths: Vec<(PathBuf, Option<String>)> = Vec::new();
     for entry in entries.flatten() {
         let p = entry.path();
         if p.is_file() {
-            paths.push(p);
+            paths.push((p, None));
         } else if p.is_dir()
             && let Ok(sub) = fs::read_dir(&p)
         {
+            let folder = p.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase());
             for child in sub.flatten() {
                 if child.path().is_file() {
-                    paths.push(child.path());
+                    paths.push((child.path(), folder.clone()));
                 }
             }
         }
     }
-    paths.sort();
-    for p in paths {
+    paths.sort_by(|a, b| a.0.cmp(&b.0));
+    for (p, parent) in paths {
         let fname = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let lower = fname.to_ascii_lowercase();
-        let (kind, enabled) = if lower.ends_with(".asi") {
-            ("ASI Script", true)
-        } else if lower.ends_with(".dll") {
-            ("Native DLL", true)
-        } else if lower.ends_with(".asi.disabled") {
-            ("ASI Script", false)
-        } else if lower.ends_with(".dll.disabled") {
-            ("Native DLL", false)
+        let disabled = lower.ends_with(".disabled");
+        let base_lower = lower.strip_suffix(".disabled").unwrap_or(&lower);
+        let in_scripts = parent.as_deref() == Some("scripts");
+        let in_plugins = parent.as_deref() == Some("plugins");
+        let kind = if base_lower.ends_with(".vise") || (in_plugins && (base_lower.ends_with(".dll") || base_lower.ends_with(".asi"))) {
+            "VISE Plugin"
+        } else if in_scripts
+            && [".lua", ".cs", ".py", ".js", ".asi", ".dll", ".vise"]
+                .iter()
+                .any(|ext| base_lower.ends_with(ext))
+        {
+            "VISE Script"
+        } else if base_lower.ends_with(".lua") || base_lower.ends_with(".cs") || base_lower.ends_with(".py") || base_lower.ends_with(".js") {
+            "VISE Script"
+        } else if base_lower.ends_with(".asi") {
+            "ASI Plugin"
+        } else if base_lower.ends_with(".dll") {
+            "Native DLL"
         } else {
             continue;
         };
@@ -600,23 +638,40 @@ fn scan_mods_dir(dir: &Path, source: &str, out: &mut Vec<ModEntry>) {
             name: clean_name,
             path: p.to_string_lossy().into_owned(),
             kind: kind.to_owned(),
-            enabled,
+            enabled: !disabled,
             source: source.to_owned(),
+            read_only,
         });
     }
 }
 
 #[tauri::command]
-fn list_mods(state: State<'_, Launcher>, larp_exe: PathBuf) -> Reply<Vec<ModEntry>> {
+fn list_mods(
+    state: State<'_, Launcher>,
+    larp_exe: PathBuf,
+    game_dir: Option<PathBuf>,
+) -> Reply<Vec<ModEntry>> {
     reply((|| {
         let zetra_mods = state.base.join("mods");
         fs::create_dir_all(&zetra_mods)?;
         let mut entries = Vec::new();
-        scan_mods_dir(&zetra_mods, "Zetra Mods", &mut entries);
+        scan_mods_dir(&zetra_mods, "Zetra Mods", false, &mut entries);
         if let Ok(runtime_dir) = process::runtime_dir(&larp_exe) {
             let rt_mods = runtime_dir.join("mods");
             if rt_mods != zetra_mods && rt_mods.is_dir() {
-                scan_mods_dir(&rt_mods, "Runtime Mods", &mut entries);
+                scan_mods_dir(&rt_mods, "Runtime Mods", false, &mut entries);
+            }
+        }
+        if let Some(gdir) = game_dir.filter(|p| !p.as_os_str().is_empty() && p.is_dir()) {
+            for (sub, label) in [
+                ("mods", "Game Mods (Read-Only)"),
+                ("plugins", "Game VISE Plugins (Read-Only)"),
+                ("scripts", "Game VISE Scripts (Read-Only)"),
+            ] {
+                let target = gdir.join(sub);
+                if target.is_dir() {
+                    scan_mods_dir(&target, label, true, &mut entries);
+                }
             }
         }
         Ok(entries)
@@ -660,20 +715,25 @@ fn toggle_mod(state: State<'_, Launcher>, larp_exe: PathBuf, path: PathBuf, enab
 #[tauri::command]
 fn install_mod_file(state: State<'_, Launcher>, source_file: PathBuf) -> Reply<String> {
     reply((|| {
-        ensure!(source_file.is_file(), "Select a valid .dll or .asi mod file");
+        ensure!(source_file.is_file(), "Select a valid mod, VISE plugin, or script file");
         let ext = source_file
             .extension()
             .and_then(|e| e.to_str())
             .unwrap_or("")
             .to_ascii_lowercase();
         ensure!(
-            ext == "dll" || ext == "asi",
-            "Universal mod loader accepts .dll or .asi files"
+            matches!(ext.as_str(), "dll" | "asi" | "vise" | "lua" | "cs" | "py" | "js"),
+            "Mods manager accepts .dll, .asi, .vise, .lua, .cs, .py, or .js files"
         );
         let mods_dir = state.base.join("mods");
-        fs::create_dir_all(&mods_dir)?;
+        let dest_dir = match ext.as_str() {
+            "vise" => mods_dir.join("plugins"),
+            "lua" | "cs" | "py" | "js" => mods_dir.join("scripts"),
+            _ => mods_dir,
+        };
+        fs::create_dir_all(&dest_dir)?;
         let fname = source_file.file_name().context("Mod file needs a name")?;
-        let dest = mods_dir.join(fname);
+        let dest = dest_dir.join(fname);
         fs::copy(&source_file, &dest).context("Copying mod file into Hyperport mods folder")?;
         Ok(dest.to_string_lossy().into_owned())
     })())
@@ -863,6 +923,7 @@ fn main() {
             import_runtime,
             check_update,
             install_update,
+            install_previous_release,
             export_diagnostics,
             extract_error_logs,
             download_logs_bundle,

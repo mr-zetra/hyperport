@@ -965,9 +965,11 @@ fn remaining_containers(
 /// Pre-warms the gameplay disk shader cache (`LARP_CACHE_DIR/shaders`) using
 /// the exact same host device limits, wave width, and BLAKE3 cache key as
 /// `larp run`, emitting `PROGRESS <done>/<total>` lines for the launcher.
+/// Keeps existing caches intact across updates; only changed translations rebuild once.
 pub fn prepare_shaders(
     paths: Vec<PathBuf>,
     pipelines: bool,
+    mode: crate::PrepareMode,
     jobs: Option<usize>,
 ) -> Result<()> {
     use std::io::Write as _;
@@ -975,11 +977,18 @@ pub fn prepare_shaders(
     let paths = crate::default_paths(paths)?;
     let cfg = larp_core::Config::load()?;
     let cache_dir = cfg.cache_subdir("shaders")?;
+    let want_pipelines = mode != crate::PrepareMode::Fast && (pipelines || mode == crate::PrepareMode::Full);
     larp_hle::modules::d3d12x::use_shader_cache(cache_dir.clone());
     shader_replace::open().map_err(anyhow::Error::msg)?;
     larp_hle::modules::d3d12x::prepare_host_for_cache();
-    let device = open_host(pipelines, Host::new)?.map(|h| (h, host::stub_ps()));
+    let device = open_host(want_pipelines, Host::new)?.map(|h| (h, host::stub_ps()));
 
+    let mode_name = match mode {
+        crate::PrepareMode::Full => "full",
+        crate::PrepareMode::Balanced => "balanced",
+        crate::PrepareMode::Fast => "fast",
+    };
+    println!("prep_mode    {mode_name}");
     println!("cache_dir    {}", cache_dir.display());
     println!(
         "host         wave32={} view_heap_limit={} view_title_limit={}",
@@ -998,8 +1007,13 @@ pub fn prepare_shaders(
         return Ok(());
     }
 
+    let drawn_hashes = if mode == crate::PrepareMode::Balanced {
+        larp_hle::modules::d3d12x::drawn_shader_hashes()
+    } else {
+        HashSet::new()
+    };
     let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
-    let threads = worker_threads(jobs, logical, pipelines, larp_gpu::pipeline::compile_slots);
+    let threads = worker_threads(jobs, logical, want_pipelines, larp_gpu::pipeline::compile_slots);
     let done = AtomicUsize::new(0);
     let ok_count = AtomicUsize::new(0);
     let pipe_count = AtomicUsize::new(0);
@@ -1010,19 +1024,34 @@ pub fn prepare_shaders(
         let next = AtomicUsize::new(0);
         pool(threads.min(batch.len()), device.as_ref(), |device| {
             while let Some(bytes) = batch.get(next.fetch_add(1, Ordering::Relaxed)) {
+                let container_hash = (mode == crate::PrepareMode::Balanced)
+                    .then(|| blake3::hash(bytes).to_hex()[..16].to_owned());
                 match larp_hle::modules::d3d12x::warm_container(bytes) {
                     Ok(shader) => {
                         ok_count.fetch_add(1, Ordering::Relaxed);
                         if let Some((h, stub_ps)) = device {
-                            let made = match shader.stage {
-                                HwStage::Vs => h.pipeline(&shader, stub_ps).map(drop),
-                                HwStage::Cs => h.compute_pipeline(&shader).map(drop),
-                                HwStage::Ms => h.mesh_pipeline(&shader, stub_ps).map(drop),
-                                _ => host::stub_vs(&shader)
-                                    .and_then(|vs| h.pipeline(&vs, &shader).map(drop)),
+                            let compile_stage = match mode {
+                                crate::PrepareMode::Full => true,
+                                // Balanced: compile compute shaders and previously drawn graphics shaders.
+                                crate::PrepareMode::Balanced => {
+                                    shader.stage == HwStage::Cs
+                                        || container_hash
+                                            .as_deref()
+                                            .is_some_and(|hex| drawn_hashes.contains(hex))
+                                }
+                                crate::PrepareMode::Fast => false,
                             };
-                            if made.is_ok() {
-                                pipe_count.fetch_add(1, Ordering::Relaxed);
+                            if compile_stage {
+                                let made = match shader.stage {
+                                    HwStage::Vs => h.pipeline(&shader, stub_ps).map(drop),
+                                    HwStage::Cs => h.compute_pipeline(&shader).map(drop),
+                                    HwStage::Ms => h.mesh_pipeline(&shader, stub_ps).map(drop),
+                                    _ => host::stub_vs(&shader)
+                                        .and_then(|vs| h.pipeline(&vs, &shader).map(drop)),
+                                };
+                                if made.is_ok() {
+                                    pipe_count.fetch_add(1, Ordering::Relaxed);
+                                }
                             }
                         }
                     }

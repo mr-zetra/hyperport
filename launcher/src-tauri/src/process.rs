@@ -44,6 +44,7 @@ struct Status {
     done: Option<u64>,
     total: Option<u64>,
     failed: bool,
+    repair_options: Vec<RepairOption>,
 }
 
 #[derive(Serialize, Clone)]
@@ -272,6 +273,9 @@ const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_MIP_BIAS",
     "LARP_KEPT_MIPS_MB",
     "LARP_DSTORAGE_CACHE_GB",
+    "LARP_PS_INPUT",
+    "LARP_DS_SDL",
+    "LARP_DUALSENSE",
 ];
 
 /// A `LARP_*` variable (its name in upper case) the launcher owns: cleared before each launch
@@ -494,6 +498,23 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     if launch.weather_fix {
         child.env("LARP_WEATHER_FIX", "1");
     }
+    // PlayStation controller routing: auto | native | sdl.
+    let ps_input = match launch.ps_input.trim().to_ascii_lowercase().as_str() {
+        "native" | "hid" => "native",
+        "sdl" | "sdl3" => "sdl",
+        _ => "auto",
+    };
+    child.env("LARP_PS_INPUT", ps_input);
+    match ps_input {
+        "sdl" => {
+            child.env("LARP_DS_SDL", "1");
+        }
+        "native" => {
+            child.env("LARP_DUALSENSE", "1");
+        }
+        _ => {}
+    }
+
     // DualSense: left unset when on, so they turn on only while a PlayStation
     // pad is connected (`1` would force the PS5 rumble curve on Xbox pads too).
     if !launch.ds_triggers {
@@ -676,6 +697,7 @@ impl Runner {
                 done: None,
                 total: None,
                 failed: false,
+                repair_options: Vec::new(),
             },
         };
         *active = Active {
@@ -702,6 +724,7 @@ impl Runner {
             let mut active = runner.active.lock().unwrap();
             output.status.active = false;
             let message = if active.cancelled {
+                output.status.repair_options.clear();
                 if kind == Kind::Play {
                     // User-initiated Stop intentionally terminates the process, so clear the
                     // crash marker so the next launch isn't forced into Safe Mode.
@@ -713,23 +736,32 @@ impl Runner {
             } else {
                 match result {
                     Ok(report) if report.exit.success() && report.compatibility_mode => {
+                        output.status.repair_options.clear();
                         "Shader translation finished in compatibility mode".into()
                     }
-                    Ok(report) if report.exit.success() => format!("{} finished", kind.label()),
+                    Ok(report) if report.exit.success() => {
+                        output.status.repair_options.clear();
+                        format!("{} finished", kind.label())
+                    }
                     Ok(report) if kind == Kind::Profile && report.exit.code() == Some(3) => {
+                        output.status.repair_options.clear();
                         "NVIDIA shader profile needs no changes".into()
                     }
                     Ok(report) => {
                         output.status.failed = true;
-                        if kind == Kind::Profile && report.exit.code() == Some(2) {
+                        let diagnosed = if kind == Kind::Profile && report.exit.code() == Some(2) {
                             "NVIDIA shader profile requires administrator rights".into()
                         } else {
                             diagnose_exit(kind, &report, &root, &config.paths.data_dir)
-                        }
+                        };
+                        output.status.repair_options = repair_options_for_error(&diagnosed);
+                        diagnosed
                     }
                     Err(error) => {
                         output.status.failed = true;
-                        format!("{error:#}")
+                        let msg = format!("{error:#}");
+                        output.status.repair_options = repair_options_for_error(&msg);
+                        msg
                     }
                 }
             };
@@ -762,10 +794,19 @@ impl Runner {
             }
             Kind::Shaders => {
                 warn_foreign_shaders(config, root, output);
+                let mode = match config.launch.shader_prep_mode.trim().to_ascii_lowercase().as_str() {
+                    "full" => "full",
+                    "fast" => "fast",
+                    _ => "balanced",
+                };
                 first
                     .arg("prepare-shaders")
                     .arg(&config.paths.game_dir)
-                    .arg("--pipelines");
+                    .arg("--mode")
+                    .arg(mode);
+                if mode != "fast" {
+                    first.arg("--pipelines");
+                }
             }
             Kind::Profile => {
                 first.arg("nvprofile");
@@ -1115,7 +1156,7 @@ fn diagnose_cpp_exception(kind: Kind, crash_tail: &str) -> String {
     let hint = if lower.contains("887a0005") || lower.contains("887a0006") || lower.contains("887a0007") {
         "The GPU driver reset: run Apply NVIDIA Profile in Settings -> Advanced, use Series S on 8 GB cards, and close browsers and overlays."
     } else if lower.contains("d3d12 xdxr error") || lower.contains("887e0003") {
-        "D3D12 / Agility SDK initialization failed: open Runtimes -> verify Direct3D 12 Agility SDK, set vodka.exe to High Performance NVIDIA GPU in Windows Graphics Settings, and close overlays (RivaTuner/MSI Afterburner)."
+        "D3D12 / Agility SDK initialization failed: open Runtimes -> verify Direct3D 12 Agility SDK, set Hyperport.exe to High Performance NVIDIA GPU in Windows Graphics Settings, and close overlays (RivaTuner/MSI Afterburner)."
     } else if lower.contains("8007000e") || lower.contains("bad_alloc") || lower.contains("out of memory") {
         "Windows ran out of memory: set your pagefile to System Managed and close other heavy apps."
     } else if lower.contains("sl.") || lower.contains("mfgunlocker") || lower.contains("nvngx") {
@@ -1125,6 +1166,55 @@ fn diagnose_cpp_exception(kind: Kind, crash_tail: &str) -> String {
     };
     message.push_str(hint);
     message
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepairOption {
+    pub id: String,
+    pub label: String,
+    pub action: String,
+    pub primary: bool,
+}
+
+/// Specific repair buttons matched to startup / crash messages so the Play
+/// banner offers direct 1-click fixes instead of generic help.
+pub fn repair_options_for_error(message: &str) -> Vec<RepairOption> {
+    let lower = message.to_ascii_lowercase();
+    let mut out: Vec<RepairOption> = Vec::new();
+    fn push(out: &mut Vec<RepairOption>, id: &str, label: &str, action: &str, primary: bool) {
+        if !out.iter().any(|item| item.action == action) {
+            out.push(RepairOption {
+                id: id.to_owned(),
+                label: label.to_owned(),
+                action: action.to_owned(),
+                primary,
+            });
+        }
+    }
+
+    if lower.contains("shader") || lower.contains("watchdog") || lower.contains("pipeline") {
+        push(&mut out, "prepare-shaders", "Prepare Shaders", "prepare-shaders", true);
+    }
+    if lower.contains("pagefile") || lower.contains("virtual memory") || lower.contains("1455") || lower.contains("out of memory") {
+        push(&mut out, "fix-pagefile", "Open PC Setup (Pagefile)", "open-setup", true);
+    }
+    if lower.contains("nvidia") || lower.contains("887a") || lower.contains("gpu failure") || lower.contains("driver") {
+        push(&mut out, "nv-profile", "Apply NVIDIA Profile", "apply-nv-profile", true);
+    }
+    if lower.contains("agility") || lower.contains("dlss") || lower.contains("sdl3") || lower.contains("streamline") || lower.contains("887e0003") {
+        let primary = out.is_empty();
+        push(&mut out, "open-runtimes", "Verify Runtimes", "open-runtimes", primary);
+    }
+    if lower.contains(".rpf") || lower.contains("ttdb_graphics") || lower.contains("game_scarlett_master") {
+        push(&mut out, "open-game", "Check Game & Paths", "open-game-settings", true);
+    }
+    if lower.contains("mod") || lower.contains(".asi") || lower.contains(".dll") || lower.contains("0xc0000005") {
+        let primary = out.is_empty();
+        push(&mut out, "safe-mode", "Launch Safe Mode", "play-safe", primary);
+    }
+    push(&mut out, "open-logs", "Open Logs Folder", "open-logs", false);
+    out
 }
 
 #[cfg(test)]

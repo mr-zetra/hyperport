@@ -230,6 +230,11 @@ pub(crate) fn menu_open() -> bool {
     MENU_OPEN.load(Relaxed)
 }
 
+/// Current `AircraftGear` virtual key (default `G`) so `native_actions` yields `QuickThrow` in aircraft.
+pub(crate) fn aircraft_gear_key() -> u8 {
+    load_bindings().map_or(b'G', |b| b.aircraft_gear)
+}
+
 /// The native look's settings (`crate::mouselook`): `NativeAim` (1, or 0
 /// for the right stick only), `AimSensitivity` (radians per mouse count,
 /// unset: 0.0015), `InvertY` (0 or 1) and `MenuMouse` (1, or 0 for the
@@ -341,15 +346,15 @@ pub(crate) const CONTROLS: &[ControlMeta] = &[
     ControlMeta { key: "MoveLeft", aliases: &[], label: "Strafe / Steer Left", about: "Left stick left.", default_text: "A" },
     ControlMeta { key: "MoveRight", aliases: &[], label: "Strafe / Steer Right", about: "Left stick right.", default_text: "D" },
     ControlMeta { key: "Sprint", aliases: &[], label: "Auto-Sprint (Optional)", about: "Optional dedicated sprint key while moving (uses SprintMode: tap/holda/click/hold). Default none since A = Shift, Enter.", default_text: "none" },
-    ControlMeta { key: "RT", aliases: &[], label: "Shoot / Right Trigger", about: "Right trigger (shoot on foot, throttle up in aircraft).", default_text: "Mouse1" },
-    ControlMeta { key: "LT", aliases: &[], label: "Aim / Left Trigger", about: "Left trigger (aim on foot, throttle down in aircraft).", default_text: "Mouse2" },
+    ControlMeta { key: "RT", aliases: &[], label: "Shoot / Right Trigger", about: "Right trigger (shoot on foot, W/RT throttle up in aircraft).", default_text: "Mouse1" },
+    ControlMeta { key: "LT", aliases: &[], label: "Aim / Left Trigger", about: "Left trigger (aim on foot, S/LT throttle down in aircraft).", default_text: "Mouse2" },
     ControlMeta { key: "A", aliases: &[], label: "Sprint / Confirm (A)", about: "Xbox A button: sprint/run, swim faster, confirm in menus (Shift + Enter by default).", default_text: "Shift, Enter" },
     ControlMeta { key: "B", aliases: &[], label: "Reload / Cancel (B)", about: "Xbox B button (reload, cancel/back).", default_text: "R, Backspace" },
     ControlMeta { key: "X", aliases: &[], label: "Jump / Melee (X)", about: "Xbox X button (jump, climb, boat jump, Auto Drive, Camera 1/2/3 on Hold Down, drive-by weapon switch).", default_text: "Space, X" },
     ControlMeta { key: "Y", aliases: &[], label: "Enter / Exit Vehicle (Y)", about: "Xbox Y button.", default_text: "F" },
     ControlMeta { key: "LB", aliases: &[], label: "Weapon Wheel / Loadout (LB)", about: "Xbox Left Bumper.", default_text: "Tab" },
     ControlMeta { key: "RB", aliases: &[], label: "Cover / Car Fire (RB)", about: "Xbox Right Bumper.", default_text: "Q, Mouse5" },
-    ControlMeta { key: "LS", aliases: &[], label: "Crouch / Horn (LS)", about: "Xbox Left Stick click (crouch on foot, horn in vehicles, gear in aircraft).", default_text: "Ctrl" },
+    ControlMeta { key: "LS", aliases: &[], label: "Crouch (LS)", about: "Xbox Left Stick click on foot (crouch). Vehicles default Horn=N; aircraft default AircraftGear=G.", default_text: "Ctrl" },
     ControlMeta { key: "RS", aliases: &[], label: "Look Behind (RS)", about: "Xbox Right Stick click.", default_text: "C, Mouse3" },
     ControlMeta { key: "Focus", aliases: &[], label: "Focus / Special (LS+RS)", about: "1-button LS + RS press simultaneously.", default_text: "CapsLock, Mouse4" },
     ControlMeta { key: "Menu", aliases: &[], label: "Pause / Menu (Start)", about: "Open pause menu.", default_text: "Esc" },
@@ -358,7 +363,9 @@ pub(crate) const CONTROLS: &[ControlMeta] = &[
     ControlMeta { key: "DpadDown", aliases: &[], label: "D-Pad Down", about: "D-Pad Down / Quick Navigation.", default_text: "Down" },
     ControlMeta { key: "DpadLeft", aliases: &[], label: "D-Pad Left", about: "D-Pad Left / Vehicle Menu.", default_text: "Left" },
     ControlMeta { key: "DpadRight", aliases: &[], label: "D-Pad Right / Interact", about: "D-Pad Right / Context Interact / Partner Menu.", default_text: "E, Right" },
-    ControlMeta { key: "Handbrake", aliases: &[], label: "Driving Handbrake (A)", about: "Land-vehicle handbrake when KeyboardDriving=1 (boats keep Space=X to jump).", default_text: "Space" },
+    ControlMeta { key: "Handbrake", aliases: &[], label: "Driving Handbrake (A)", about: "Land-vehicle handbrake when KeyboardDriving=1 (standard motorcycles keep X=X and Space=handbrake; boats keep Space=X).", default_text: "Space" },
+    ControlMeta { key: "Horn", aliases: &["horn"], label: "Vehicle Horn (LS)", about: "Honks the horn in cars, motorcycles, and boats when KeyboardDriving=1.", default_text: "N" },
+    ControlMeta { key: "AircraftGear", aliases: &["aircraft_gear"], label: "Aircraft Landing Gear (LS)", about: "Toggles landing gear in aircraft when KeyboardDriving=1 (Shift/Ctrl pitch, W/S throttle).", default_text: "G" },
     ControlMeta { key: "AircraftYawLeft", aliases: &["aircraft_yaw_left", "YawLeft"], label: "Aircraft Yaw Left (X)", about: "Yaw left in aircraft when KeyboardDriving=1 (Space fires RB when Q is yaw).", default_text: "Q" },
     ControlMeta { key: "AircraftYawRight", aliases: &["aircraft_yaw_right", "YawRight"], label: "Aircraft Yaw Right (B)", about: "Yaw right in aircraft when KeyboardDriving=1 (default E; Delete disables).", default_text: "E" },
     ControlMeta { key: "Headlights", aliases: &["headlights"], label: "Vehicle Headlights (Native)", about: "Native PC headlights toggle in cars without ducking (requires NativeActions=1).", default_text: "H" },
@@ -396,6 +403,8 @@ SwitchShoulder = X
 Dive = Ctrl
 VehicleAim = Mouse2
 Handbrake = Space
+Horn = N
+AircraftGear = G
 AircraftYawLeft = Q
 AircraftYawRight = E
 Focus = CapsLock, Mouse4
@@ -472,12 +481,39 @@ struct Bindings {
     /// Land-vehicle handbrake key (`Seat::Driver` -> `A`; default Space; yields to `X`
     /// on boats for boat-to-boat jump and in Cinematic Camera for Auto Drive).
     handbrake: u8,
+    /// Vehicle horn key (`Seat::Driver | Seat::BoatDriver` -> `LS`; default N).
+    horn: u8,
+    /// Aircraft landing gear key (`Seat::AircraftPilot` -> `LS`; default G).
+    aircraft_gear: u8,
     /// Aircraft yaw left / right keys (`Seat::AircraftPilot` -> `X` / `B`; default Q / E).
     aircraft_yaw_left: u8,
     aircraft_yaw_right: u8,
     /// Modifier held under `NativeAim = 1` to steer the analog Right Stick with the mouse
     /// (carjacking / lockpicking / fishing; default Alt).
     right_stick_mouse: u8,
+}
+
+impl Bindings {
+    fn key_is_bound(&self, vk: u8) -> bool {
+        if vk == 0 {
+            return false;
+        }
+        self.buttons.iter().any(|&(k, _)| k == vk)
+            || self.axes.iter().any(|v| v.contains(&vk))
+            || self.sprint.contains(&vk)
+            || self.focus.contains(&vk)
+            || self.handbrake == vk
+            || self.horn == vk
+            || self.aircraft_gear == vk
+            || self.aircraft_yaw_left == vk
+            || self.aircraft_yaw_right == vk
+            || self.right_stick_mouse == vk
+            || self.native_actions.headlights == vk
+            || self.native_actions.quick_throw == vk
+            || self.native_actions.switch_shoulder == vk
+            || self.native_actions.dive == vk
+            || self.native_actions.vehicle_aim == vk
+    }
 }
 
 fn key(name: &str) -> Option<u8> {
@@ -671,6 +707,8 @@ fn parse_bindings(file: &str, live: bool) -> Result<Bindings, String> {
         prompts: PromptMode::default(),
         focus: vec![0x14],
         handbrake: 0x20,
+        horn: b'N',
+        aircraft_gear: b'G',
         aircraft_yaw_left: b'Q',
         aircraft_yaw_right: b'E',
         right_stick_mouse: 0x12,
@@ -769,6 +807,14 @@ fn parse_bindings(file: &str, live: bool) -> Result<Bindings, String> {
         }
         if out.eq_ignore_ascii_case("Handbrake") {
             b.handbrake = if is_unbound(input) { 0 } else { key(input).ok_or_else(err)? };
+            continue;
+        }
+        if out.eq_ignore_ascii_case("Horn") || out.eq_ignore_ascii_case("horn") {
+            b.horn = if is_unbound(input) { 0 } else { key(input).ok_or_else(err)? };
+            continue;
+        }
+        if out.eq_ignore_ascii_case("AircraftGear") || out.eq_ignore_ascii_case("aircraft_gear") {
+            b.aircraft_gear = if is_unbound(input) { 0 } else { key(input).ok_or_else(err)? };
             continue;
         }
         if out.eq_ignore_ascii_case("AircraftYawLeft")
@@ -1279,6 +1325,12 @@ pub(crate) fn format_binding(control_key: &str) -> String {
     if control_key.eq_ignore_ascii_case("Handbrake") {
         return fmt_one(b.handbrake);
     }
+    if control_key.eq_ignore_ascii_case("Horn") {
+        return fmt_one(b.horn);
+    }
+    if control_key.eq_ignore_ascii_case("AircraftGear") {
+        return fmt_one(b.aircraft_gear);
+    }
     if control_key.eq_ignore_ascii_case("AircraftYawLeft") {
         return fmt_one(b.aircraft_yaw_left);
     }
@@ -1447,8 +1499,121 @@ fn normalize_unit_circle(x: f32, y: f32) -> (f32, f32) {
     if len > 1.0 { (x / len, y / len) } else { (x, y) }
 }
 
+/// Sustains adjustable minigame/RPM analog trigger pressure (`U` -> LT, `O` -> RT).
+/// Starts at 50% (`0.50`), adjusted by `7`/`8` (LT) and `9`/`0` (RT), and requires
+/// `Alt` outside detected trigger pairs. Existing `bindings.ini` keys always take priority.
+#[derive(Clone, Copy, Debug)]
+struct TriggerHoldState {
+    lt_pressure: f32,
+    rt_pressure: f32,
+    lt_held: bool,
+    rt_held: bool,
+    prev_7: bool,
+    prev_8: bool,
+    prev_9: bool,
+    prev_0: bool,
+}
+
+impl Default for TriggerHoldState {
+    fn default() -> Self {
+        Self {
+            lt_pressure: 0.5,
+            rt_pressure: 0.5,
+            lt_held: false,
+            rt_held: false,
+            prev_7: false,
+            prev_8: false,
+            prev_9: false,
+            prev_0: false,
+        }
+    }
+}
+
+impl TriggerHoldState {
+    fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    fn step(
+        &mut self,
+        b: &Bindings,
+        held: &impl Fn(u8) -> bool,
+        in_world: bool,
+        trigger_pair_detected: bool,
+        alt_held: bool,
+    ) -> [f32; 2] {
+        let k7 = held(b'7');
+        let k8 = held(b'8');
+        let k9 = held(b'9');
+        let k0 = held(b'0');
+        let edge_7 = k7 && !self.prev_7 && !b.key_is_bound(b'7');
+        let edge_8 = k8 && !self.prev_8 && !b.key_is_bound(b'8');
+        let edge_9 = k9 && !self.prev_9 && !b.key_is_bound(b'9');
+        let edge_0 = k0 && !self.prev_0 && !b.key_is_bound(b'0');
+        self.prev_7 = k7;
+        self.prev_8 = k8;
+        self.prev_9 = k9;
+        self.prev_0 = k0;
+
+        if !in_world || (!trigger_pair_detected && !alt_held) {
+            self.lt_held = false;
+            self.rt_held = false;
+            self.lt_pressure = 0.5;
+            self.rt_pressure = 0.5;
+            return [0.0, 0.0];
+        }
+
+        let u_down = held(b'U') && !b.key_is_bound(b'U');
+        let o_down = held(b'O') && !b.key_is_bound(b'O');
+
+        let lt_out = if u_down {
+            if !self.lt_held {
+                self.lt_pressure = 0.5;
+            }
+            if edge_7 {
+                self.lt_pressure = ((self.lt_pressure - 0.1).clamp(0.0, 1.0) * 100.0).round() / 100.0;
+            }
+            if edge_8 {
+                self.lt_pressure = ((self.lt_pressure + 0.1).clamp(0.0, 1.0) * 100.0).round() / 100.0;
+            }
+            self.lt_held = true;
+            self.lt_pressure
+        } else {
+            self.lt_held = false;
+            self.lt_pressure = 0.5;
+            0.0
+        };
+
+        let rt_out = if o_down {
+            if !self.rt_held {
+                self.rt_pressure = 0.5;
+            }
+            if edge_9 {
+                self.rt_pressure = ((self.rt_pressure - 0.1).clamp(0.0, 1.0) * 100.0).round() / 100.0;
+            }
+            if edge_0 {
+                self.rt_pressure = ((self.rt_pressure + 0.1).clamp(0.0, 1.0) * 100.0).round() / 100.0;
+            }
+            self.rt_held = true;
+            self.rt_pressure
+        } else {
+            self.rt_held = false;
+            self.rt_pressure = 0.5;
+            0.0
+        };
+
+        [lt_out, rt_out]
+    }
+}
+
+fn trigger_hold() -> MutexGuard<'static, TriggerHoldState> {
+    static STATE: OnceLock<Mutex<TriggerHoldState>> = OnceLock::new();
+    STATE.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Evaluates the virtual gamepad state for the current seat, UI mode, and held keys.
 #[allow(clippy::too_many_arguments)]
+#[cfg_attr(not(test), allow(dead_code))]
 fn eval_pad(
     b: &Bindings,
     held: impl Fn(u8) -> bool,
@@ -1461,6 +1626,37 @@ fn eval_pad(
     sprint_buttons: u32,
     mouse_stick: [f32; 2],
 ) -> PadState {
+    eval_pad_with(
+        b,
+        held,
+        keys,
+        seat,
+        cinematic,
+        radial_wheel,
+        ui,
+        ui_pad,
+        sprint_buttons,
+        mouse_stick,
+        false,
+        [0.0; 2],
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn eval_pad_with(
+    b: &Bindings,
+    held: impl Fn(u8) -> bool,
+    keys: &[KeyState],
+    seat: Seat,
+    cinematic: bool,
+    radial_wheel: bool,
+    ui: UiMode,
+    ui_pad: PadState,
+    sprint_buttons: u32,
+    mouse_stick: [f32; 2],
+    motorcycle: bool,
+    analog_triggers: [f32; 2],
+) -> PadState {
     let in_world = ui == UiMode::None;
     // Holding D-Pad Down opens GTA VI's Quick Navigation / Camera overlay
     // (`CINEMATIC [Esc]`, `MARKERS [Tab][Q]`, `CAMERA 1/2/3 [Space]`); yield
@@ -1471,9 +1667,10 @@ fn eval_pad(
             .iter()
             .any(|&(vk, bit)| bit == DOWN && vk != 0 && held(vk));
     let driving = in_world && matches!(seat, Seat::Driver | Seat::BoatDriver);
+    let air_controls = in_world && seat == Seat::AircraftPilot;
     let handbrake_active =
         in_world && seat == Seat::Driver && !cinematic && !quick_nav_held && b.handbrake != 0;
-    let piloting = in_world && seat == Seat::AircraftPilot && !quick_nav_held;
+    let piloting = air_controls && !quick_nav_held;
     let yaw_left_vk = if piloting { b.aircraft_yaw_left } else { 0 };
     let yaw_right_vk = if piloting { b.aircraft_yaw_right } else { 0 };
     let yaw_stole_rb = piloting
@@ -1508,8 +1705,8 @@ fn eval_pad(
     let mut buttons = b
         .buttons
         .iter()
-        .filter(|&&(vk, bit)| {
-            !(driving && lean_key(vk) && bit != LEFT_STICK)
+        .filter(|&&(vk, _bit)| {
+            !((driving || air_controls) && lean_key(vk))
                 && !(handbrake_active && vk == b.handbrake)
                 && !(yaw_left_vk != 0 && vk == yaw_left_vk)
                 && !(yaw_right_vk != 0 && vk == yaw_right_vk)
@@ -1522,6 +1719,15 @@ fn eval_pad(
 
     if handbrake_active && held(b.handbrake) {
         buttons |= A;
+    }
+    if motorcycle && !cinematic && !quick_nav_held && held(b'X') {
+        buttons |= X;
+    }
+    if driving && !quick_nav_held && b.horn != 0 && held(b.horn) {
+        buttons |= LEFT_STICK;
+    }
+    if piloting && b.aircraft_gear != 0 && held(b.aircraft_gear) {
+        buttons |= LEFT_STICK;
     }
     if yaw_left_vk != 0 && held(yaw_left_vk) {
         buttons |= X;
@@ -1582,6 +1788,20 @@ fn eval_pad(
         } else {
             lean
         };
+    } else if air_controls {
+        // Aircraft throttle uses W/S (RT/LT) and pitch uses Shift/Ctrl (Left Stick Y).
+        left_trigger = left_trigger.max(move_down);
+        right_trigger = right_trigger.max(move_up);
+        let pitch_fwd = u8::from(key_held(keys, 0x10)) as f32;
+        let pitch_back = u8::from(key_held(keys, 0x11)) as f32;
+        left_y = pitch_fwd - pitch_back;
+    }
+
+    if analog_triggers[0] > 0.0 {
+        left_trigger = left_trigger.max(analog_triggers[0]);
+    }
+    if analog_triggers[1] > 0.0 {
+        right_trigger = right_trigger.max(analog_triggers[1]);
     }
 
     let (left_x, left_y) = normalize_unit_circle(move_right - move_left, left_y);
@@ -1626,6 +1846,7 @@ pub(super) fn sample(keys: &[KeyState]) -> Option<PadState> {
         crate::mouselook::set_stick_routed(false);
         *m = Mouse::default();
         *wheel() = Wheel::default();
+        trigger_hold().reset();
         crate::native_actions::clear_wheel();
         return Some(PadState::default());
     }
@@ -1772,8 +1993,23 @@ pub(super) fn sample(keys: &[KeyState]) -> Option<PadState> {
         || m.last_look_key
             .is_some_and(|t| now.duration_since(t) < Duration::from_millis(1500));
     let any_cinematic = crate::vehicle::is_cinematic_camera_active();
-    let minigame_override =
-        rs_mouse_held || look_keys_recent || native_minigame || (camera_locked && !any_cinematic);
+    let alt_held = ui == UiMode::None && key_held(keys, 0x12);
+    let trigger_pair_detected = native_minigame
+        || crate::native_actions::trigger_pair_active()
+        || (camera_locked && !any_cinematic);
+    let analog_triggers = trigger_hold().step(
+        b,
+        &held,
+        ui == UiMode::None,
+        trigger_pair_detected,
+        alt_held,
+    );
+    let rpm_trigger_hold =
+        (analog_triggers[0] > 0.0 || analog_triggers[1] > 0.0) && !trigger_pair_detected;
+    let minigame_override = (!rpm_trigger_hold && rs_mouse_held)
+        || look_keys_recent
+        || native_minigame
+        || (camera_locked && !any_cinematic);
 
     let seat = if ui == UiMode::None
         && !FORCE_ON_FOOT_MODE.load(Relaxed)
@@ -1784,13 +2020,14 @@ pub(super) fn sample(keys: &[KeyState]) -> Option<PadState> {
     } else {
         Seat::None
     };
+    let motorcycle = seat == Seat::Driver && crate::vehicle::is_motorcycle();
     let driving = matches!(seat, Seat::Driver | Seat::BoatDriver);
     let cinematic = driving && crate::vehicle::is_cinematic_camera_active();
     let moving = b.axes[2..6].iter().any(|vks| vks.iter().copied().any(&held));
     let sprint_wanted = ui == UiMode::None && !driving && moving && b.sprint.iter().copied().any(&held);
     let sprint_buttons = lock_sprint().step(sprint_wanted, now, b.sprint_mode);
 
-    Some(eval_pad(
+    Some(eval_pad_with(
         b,
         held,
         keys,
@@ -1801,6 +2038,8 @@ pub(super) fn sample(keys: &[KeyState]) -> Option<PadState> {
         ui_pad,
         sprint_buttons,
         m.stick,
+        motorcycle,
+        analog_triggers,
     ))
 }
 
@@ -2275,10 +2514,11 @@ mod tests {
         };
         for ctrl in [0xA2, 0xA3] {
             let pad = press(&stock_bindings(), ctrl);
-            assert_eq!(pad.buttons, LEFT_STICK);
+            assert_eq!(pad.buttons, 0, "default Ctrl lean does not honk (Horn = N)");
             assert_eq!(pad.left_y, -1.0);
         }
-        let custom = parse("LS = Shift\nA = Shift\n").unwrap();
+        assert_eq!(press(&stock_bindings(), b'N').buttons, LEFT_STICK);
+        let custom = parse("Horn = Shift\nA = Shift\n").unwrap();
         assert_eq!(press(&custom, 0xA0).buttons, LEFT_STICK);
         assert_eq!(press(&custom, 0xA2).buttons, 0);
         let numpad = parse("LS = Num2\n").unwrap();
@@ -2707,6 +2947,112 @@ mod tests {
             [0.0; 2],
         );
         assert_eq!(off_aim_x.buttons & X, X);
+    }
+
+    #[test]
+    fn aircraft_throttle_pitch_gear_motorcycle_and_horn_n_work() {
+        let b = stock_bindings();
+        assert_eq!(b.horn, b'N');
+        assert_eq!(b.aircraft_gear, b'G');
+
+        // Aircraft: W/S -> RT/LT throttle, Shift/Ctrl -> pitch (left_y), G -> LS landing gear.
+        let air = eval_pad_with(
+            &b,
+            |vk| matches!(vk, b'W' | 0xA0 | b'G'),
+            &[ks(b'W'), ks(0xA0), ks(b'G')],
+            Seat::AircraftPilot,
+            false,
+            false,
+            UiMode::None,
+            PadState::default(),
+            0,
+            [0.0; 2],
+            false,
+            [0.0; 2],
+        );
+        assert_eq!(air.right_trigger, 1.0);
+        assert_eq!(air.left_y, 1.0);
+        assert_eq!(air.buttons, LEFT_STICK);
+
+        let air_pull_up = eval_pad_with(
+            &b,
+            |vk| matches!(vk, b'S' | 0xA2),
+            &[ks(b'S'), ks(0xA2)],
+            Seat::AircraftPilot,
+            false,
+            false,
+            UiMode::None,
+            PadState::default(),
+            0,
+            [0.0; 2],
+            false,
+            [0.0; 2],
+        );
+        assert_eq!(air_pull_up.left_trigger, 1.0);
+        assert_eq!(air_pull_up.left_y, -1.0);
+        assert_eq!(air_pull_up.buttons, 0, "Ctrl pitch must not toggle landing gear");
+
+        // Standard motorcycle: X -> controller X, Space -> handbrake A, N -> horn LS, Ctrl leans only.
+        let moto = eval_pad_with(
+            &b,
+            |vk| matches!(vk, b'X' | 0x20 | b'N' | 0xA2),
+            &[ks(b'X'), ks(0x20), ks(b'N'), ks(0xA2)],
+            Seat::Driver,
+            false,
+            false,
+            UiMode::None,
+            PadState::default(),
+            0,
+            [0.0; 2],
+            true,
+            [0.0; 2],
+        );
+        assert_eq!(moto.buttons, A | X | LEFT_STICK);
+        assert_eq!(moto.left_y, -1.0);
+
+        let lean_back_no_horn = eval_pad_with(
+            &b,
+            |vk| vk == 0xA2,
+            &[ks(0xA2)],
+            Seat::Driver,
+            false,
+            false,
+            UiMode::None,
+            PadState::default(),
+            0,
+            [0.0; 2],
+            true,
+            [0.0; 2],
+        );
+        assert_eq!(lean_back_no_horn.buttons, 0, "Ctrl lean must not honk default horn N");
+    }
+
+    #[test]
+    fn minigame_trigger_hold_adjusts_sustains_requires_alt_outside_pairs_and_respects_bindings() {
+        let b = stock_bindings();
+        let mut th = TriggerHoldState::default();
+
+        // Outside detected trigger pairs without Alt: plain U/O do nothing.
+        assert_eq!(th.step(&b, &|vk| vk == b'U' || vk == b'O', true, false, false), [0.0, 0.0]);
+
+        // Detected trigger pair: U starts LT at 0.50, 7/8 adjust LT, sustained while U stays held.
+        assert_eq!(th.step(&b, &|vk| vk == b'U', true, true, false), [0.5, 0.0]);
+        assert_eq!(th.step(&b, &|vk| vk == b'U' || vk == b'8', true, true, false), [0.6, 0.0]);
+        assert_eq!(th.step(&b, &|vk| vk == b'U', true, true, false), [0.6, 0.0]);
+        assert_eq!(th.step(&b, &|vk| vk == b'U' || vk == b'7', true, true, false), [0.5, 0.0]);
+        assert_eq!(th.step(&b, &|vk| vk == b'U' || vk == b'7', true, true, false), [0.5, 0.0]); // held 7 no extra step
+
+        // Release U resets LT pressure; Outside trigger pair with Alt: Alt+O holds RT at 50% -> 60% via 0.
+        assert_eq!(th.step(&b, &|_| false, true, false, false), [0.0, 0.0]);
+        assert_eq!(th.step(&b, &|vk| vk == b'O', true, false, true), [0.0, 0.5]);
+        assert_eq!(th.step(&b, &|vk| vk == b'O' || vk == b'0', true, false, true), [0.0, 0.6]);
+        assert_eq!(th.step(&b, &|vk| vk == b'O', true, false, true), [0.0, 0.6]);
+        assert_eq!(th.step(&b, &|vk| vk == b'O' || vk == b'9', true, false, true), [0.0, 0.5]);
+
+        // Existing bindings take priority over U / O / 7 / 8 / 9 / 0.
+        let custom = parse("X = U\nRB = O\nLB = 8\n").unwrap();
+        let mut custom_th = TriggerHoldState::default();
+        assert_eq!(custom_th.step(&custom, &|vk| vk == b'U' || vk == b'O', true, true, true), [0.0, 0.0]);
     }
 
     fn click_sprint_keys(b: &Bindings) -> Vec<u8> {

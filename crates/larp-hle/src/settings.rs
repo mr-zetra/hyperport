@@ -231,9 +231,8 @@ fn env(s: &Setting) -> Option<(String, f64)> {
         }
         Target::DisplayMode => match text.trim().to_ascii_lowercase().as_str() {
             "windowed" | "window" | "0" => Some(0.0),
-            "borderless" | "borderless-fullscreen" | "borderless_fullscreen" | "fullscreen" | "exclusive" | "1" => {
-                Some(1.0)
-            }
+            "borderless" | "borderless-fullscreen" | "borderless_fullscreen" | "1" => Some(1.0),
+            "fullscreen" | "exclusive" | "2" => Some(2.0),
             _ => None,
         },
         Target::DrawScale => parse_scale_env(&text, 0.20, 1.50),
@@ -284,8 +283,15 @@ fn ours(target: Target, value: Option<f64>) {
                 ScreenEffect::AimVignette => {}
             }
         }
-        // Borderless fullscreen by default unless windowed is chosen.
-        Target::DisplayMode => larp_gpu::ask_display_mode(value.is_none_or(|v| v >= 0.5)),
+        // Borderless fullscreen by default unless windowed or exclusive fullscreen is chosen.
+        Target::DisplayMode => {
+            let mode = match value.map(|v| v.round() as i32) {
+                Some(0) => larp_gpu::DisplayMode::Windowed,
+                Some(2) => larp_gpu::DisplayMode::Fullscreen,
+                _ => larp_gpu::DisplayMode::Borderless,
+            };
+            larp_gpu::ask_display_mode_kind(mode);
+        }
         Target::Hdr => larp_gpu::hdr::ask_hdr(value.is_some_and(|v| v >= 0.5)),
         Target::CrowdDensity => crate::population::set_crowd(value.map(|v| v as f32)),
         Target::TrafficDensity => crate::population::set_traffic(value.map(|v| v as f32)),

@@ -486,6 +486,7 @@ impl Update {
         let display = self.display.as_deref();
         let display = display.or(current.as_ref().map(|v| v.display.as_str()));
         let Some(number) = current.as_ref().map_or(Some(1), |v| v.highest.checked_add(1)) else { return NO_ACCESS };
+        let blobs_count = blobs.len();
         if let Err(e) = commit(&self.dir, number, &self.name, display.unwrap_or(""), &blobs) {
             return io_error(&self.dir, &e);
         }
@@ -493,6 +494,15 @@ impl Update {
         if let Some(old) = &current {
             let _ = std::fs::remove_dir_all(&old.dir);
         }
+        let seq = WRITE_COMMITS.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1;
+        tracing::info!(
+            commit = seq,
+            container = %self.name,
+            version = number,
+            blobs = blobs_count,
+            bytes = written,
+            "game save: write committed"
+        );
         S_OK
     }
 }
@@ -693,18 +703,128 @@ extern "system" fn quota_result(_: This, block: *mut AsyncBlock, out: *mut i64) 
     xasync::result(block, (&raw const QUOTA_CALL).cast(), out)
 }
 
+static WRITE_COMMITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Number of save-container versions committed since process start.
+#[allow(dead_code)]
+pub fn write_commits() -> u64 {
+    WRITE_COMMITS.load(std::sync::atomic::Ordering::Acquire)
+}
+
+enum SaveJob {
+    Submit {
+        update: Update,
+        block: usize,
+        cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    },
+    Delete {
+        root: PathBuf,
+        name: String,
+        block: usize,
+        cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    },
+}
+
+fn save_worker() -> &'static std::sync::mpsc::Sender<SaveJob> {
+    static WORKER: std::sync::OnceLock<std::sync::mpsc::Sender<SaveJob>> = std::sync::OnceLock::new();
+    WORKER.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<SaveJob>();
+        let _ = std::thread::Builder::new()
+            .name("hyperport-save-worker".into())
+            .spawn(move || {
+                while let Ok(job) = rx.recv() {
+                    match job {
+                        SaveJob::Submit { update, block, cancelled } => {
+                            let block = block as *mut AsyncBlock;
+                            let hr = if cancelled.load(std::sync::atomic::Ordering::Acquire) {
+                                xasync::E_ABORT
+                            } else {
+                                update.submit()
+                            };
+                            xasync::XAsyncComplete(block, hr, 0);
+                        }
+                        SaveJob::Delete { root, name, block, cancelled } => {
+                            let block = block as *mut AsyncBlock;
+                            let hr = if cancelled.load(std::sync::atomic::Ordering::Acquire) {
+                                xasync::E_ABORT
+                            } else {
+                                delete(&root, &name)
+                            };
+                            xasync::XAsyncComplete(block, hr, 0);
+                        }
+                    }
+                }
+            });
+        tx
+    })
+}
+
+struct PendingSaveContext {
+    cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+extern "system" fn queued_save_provider(op: u32, data: *const xasync::ProviderData) -> HRESULT {
+    let Some(data) = (unsafe { data.as_ref() }) else {
+        return E_INVALIDARG;
+    };
+    let ctx = data.context as *mut PendingSaveContext;
+    match op {
+        xasync::OP_BEGIN | xasync::OP_DO_WORK => S_OK,
+        xasync::OP_CANCEL => {
+            if let Some(c) = unsafe { ctx.as_ref() } {
+                c.cancelled.store(true, std::sync::atomic::Ordering::Release);
+            }
+            S_OK
+        }
+        xasync::OP_CLEANUP => {
+            if !ctx.is_null() {
+                drop(unsafe { Box::from_raw(ctx) });
+            }
+            S_OK
+        }
+        _ => S_OK,
+    }
+}
+
 extern "system" fn delete_async(
     _: This,
     provider: *const Provider,
     name: *const c_char,
     block: *mut AsyncBlock,
 ) -> HRESULT {
-    let hr = match (get(provider), text(name)) {
-        (Some(p), Some(name)) if valid_container(&name) => delete(&p.root, &name),
-        (Some(_), Some(_)) => INVALID_CONTAINER_NAME,
-        _ => E_INVALIDARG,
-    };
-    xasync::finished(block, (&raw const DELETE).cast(), hr)
+    match (get(provider), text(name)) {
+        (Some(p), Some(name)) if valid_container(&name) => {
+            let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let ctx = Box::into_raw(Box::new(PendingSaveContext {
+                cancelled: cancelled.clone(),
+            }));
+            let hr = xasync::XAsyncBegin(
+                block,
+                ctx.cast(),
+                (&raw const DELETE).cast(),
+                c"XGameSaveDeleteContainerAsync".as_ptr().cast(),
+                Some(queued_save_provider),
+            );
+            if hr < 0 {
+                drop(unsafe { Box::from_raw(ctx) });
+                return hr;
+            }
+            if save_worker()
+                .send(SaveJob::Delete {
+                    root: p.root.clone(),
+                    name,
+                    block: block as usize,
+                    cancelled,
+                })
+                .is_err()
+            {
+                xasync::XAsyncComplete(block, NO_ACCESS, 0);
+            }
+            S_OK
+        }
+        (Some(_), Some(_)) => xasync::finished(block, (&raw const DELETE).cast(), INVALID_CONTAINER_NAME),
+        _ => xasync::finished(block, (&raw const DELETE).cast(), E_INVALIDARG),
+    }
 }
 extern "system" fn delete_result(_: This, block: *mut AsyncBlock) -> HRESULT {
     let none = std::ptr::null_mut();
@@ -930,8 +1050,89 @@ extern "system" fn delete_blob(_: This, update: *mut Update, name: *const c_char
 }
 
 extern "system" fn submit_async(_: This, update: *const Update, block: *mut AsyncBlock) -> HRESULT {
-    let hr = get(update).map_or(E_INVALIDARG, Update::submit);
-    xasync::finished(block, (&raw const SUBMIT).cast(), hr)
+    let Some(src) = get(update) else {
+        return xasync::finished(block, (&raw const SUBMIT).cast(), E_INVALIDARG);
+    };
+    let snapshot = Update {
+        name: src.name.clone(),
+        dir: src.dir.clone(),
+        display: src.display.clone(),
+        changes: src.changes.clone(),
+    };
+    let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let ctx = Box::into_raw(Box::new(PendingSaveContext {
+        cancelled: cancelled.clone(),
+    }));
+    let hr = xasync::XAsyncBegin(
+        block,
+        ctx.cast(),
+        (&raw const SUBMIT).cast(),
+        c"XGameSaveSubmitUpdateAsync".as_ptr().cast(),
+        Some(queued_save_provider),
+    );
+    if hr < 0 {
+        drop(unsafe { Box::from_raw(ctx) });
+        return hr;
+    }
+    if save_worker()
+        .send(SaveJob::Submit {
+            update: snapshot,
+            block: block as usize,
+            cancelled,
+        })
+        .is_err()
+    {
+        xasync::XAsyncComplete(block, NO_ACCESS, 0);
+    }
+    S_OK
+}
+
+#[cfg(test)]
+#[test]
+fn saves_commit_in_order_on_background_worker() {
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!("hyperport-save-order-{}-{unique}", std::process::id()));
+    let dir = container_dir(&root, "slot0");
+    let before = write_commits();
+    let u1 = Box::into_raw(Box::new(Update {
+        name: "slot0".into(),
+        dir: dir.clone(),
+        display: None,
+        changes: vec![("checkpoint".into(), Some(b"first".to_vec()))],
+    }));
+    let u2 = Box::into_raw(Box::new(Update {
+        name: "slot0".into(),
+        dir: dir.clone(),
+        display: None,
+        changes: vec![("checkpoint".into(), Some(b"second".to_vec()))],
+    }));
+    let mut b1 = xasync::AsyncBlock {
+        queue: std::ptr::null_mut(),
+        context: std::ptr::null_mut(),
+        callback: None,
+        internal: [0; 4],
+    };
+    let mut b2 = xasync::AsyncBlock {
+        queue: std::ptr::null_mut(),
+        context: std::ptr::null_mut(),
+        callback: None,
+        internal: [0; 4],
+    };
+    assert_eq!(submit_async(std::ptr::null_mut(), u1, &mut b1), S_OK);
+    assert_eq!(submit_async(std::ptr::null_mut(), u2, &mut b2), S_OK);
+    assert_eq!(xasync::XAsyncGetStatus(&mut b1, true), S_OK);
+    assert_eq!(xasync::XAsyncGetStatus(&mut b2, true), S_OK);
+    assert_eq!(submit_result(std::ptr::null_mut(), &mut b1), S_OK);
+    assert_eq!(submit_result(std::ptr::null_mut(), &mut b2), S_OK);
+    close_update(std::ptr::null_mut(), u1);
+    close_update(std::ptr::null_mut(), u2);
+    assert!(write_commits() >= before + 2);
+    let c = Container { dir, name: "slot0".into() };
+    assert_eq!(read(&c, None).unwrap()[0].1, b"second");
+    std::fs::remove_dir_all(root).unwrap();
 }
 extern "system" fn submit_result(_: This, block: *mut AsyncBlock) -> HRESULT {
     let none = std::ptr::null_mut();

@@ -387,9 +387,11 @@ fn in_play(base: usize) -> bool {
     }
 }
 
+static LAST_SEAT: AtomicU8 = AtomicU8::new(0);
+static LAST_VEH_TYPE: AtomicU8 = AtomicU8::new(0xff);
+
 /// Where the local player sits (`None` on foot, out of play, or unhooked).
 pub fn seat() -> Seat {
-    static LAST: AtomicU8 = AtomicU8::new(0);
     static LAST_WHEELCHAIR: AtomicBool = AtomicBool::new(false);
     let base = BASE.load(Ordering::Acquire);
     let (seat, veh_type, wheelchair) = if base == 0 || !in_play(base) {
@@ -421,9 +423,13 @@ pub fn seat() -> Seat {
         }
     };
     let code = seat as u8;
-    if LAST.swap(code, Ordering::Relaxed) != code {
+    if LAST_SEAT.swap(code, Ordering::Relaxed) != code {
         tracing::debug!(?seat, ?veh_type, wheelchair, "vehicle controls: seat changed");
     }
+    LAST_VEH_TYPE.store(
+        veh_type.and_then(|v| u8::try_from(v).ok()).unwrap_or(0xff),
+        Ordering::Relaxed,
+    );
     if LAST_WHEELCHAIR.swap(wheelchair, Ordering::Relaxed) != wheelchair && wheelchair {
         tracing::info!(
             ?veh_type,
@@ -431,6 +437,12 @@ pub fn seat() -> Seat {
         );
     }
     seat
+}
+
+/// Whether the local player is currently on a motorcycle (`eVehicleType == 7`).
+pub fn is_motorcycle() -> bool {
+    LAST_SEAT.load(Ordering::Relaxed) == Seat::Driver as u8
+        && LAST_VEH_TYPE.load(Ordering::Relaxed) == 7
 }
 
 unsafe fn director_rendering(dir: u64, dominant: u64) -> bool {

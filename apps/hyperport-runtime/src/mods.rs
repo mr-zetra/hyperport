@@ -17,6 +17,9 @@ const ASI_HOSTS: &[&str] = &[
     "scripthookv.dll",
     "scripthookvi.dll",
     "asiloader.dll",
+    "vise.dll",
+    "viseloader.dll",
+    "visehost.dll",
 ];
 
 /// What happened to one mod file in [`load_folders`].
@@ -197,14 +200,14 @@ fn collect_mod_files(dir: &Path) -> Vec<PathBuf> {
     };
     for entry in entries.flatten() {
         let p = entry.path();
-        if p.is_file() && (has_ext(&p, "dll") || has_ext(&p, "asi")) {
+        if p.is_file() && (has_ext(&p, "dll") || has_ext(&p, "asi") || has_ext(&p, "vise")) {
             files.push(p);
         } else if p.is_dir()
             && let Ok(sub) = std::fs::read_dir(&p)
         {
             for child in sub.flatten() {
                 let cp = child.path();
-                if cp.is_file() && (has_ext(&cp, "dll") || has_ext(&cp, "asi")) {
+                if cp.is_file() && (has_ext(&cp, "dll") || has_ext(&cp, "asi") || has_ext(&cp, "vise")) {
                     files.push(cp);
                 }
             }

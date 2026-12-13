@@ -1062,6 +1062,38 @@ pub(super) enum Mode {
     Both,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PsInput {
+    Auto,
+    Native,
+    Sdl,
+}
+
+fn parse_ps_input(raw: Option<&str>, ds_sdl: Option<&str>) -> PsInput {
+    match raw.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+        Some("native" | "hid") => return PsInput::Native,
+        Some("sdl" | "sdl3") => return PsInput::Sdl,
+        Some("auto") => return PsInput::Auto,
+        _ => {}
+    }
+    if ds_sdl.is_some_and(|v| v.trim() == "1") {
+        PsInput::Sdl
+    } else {
+        PsInput::Auto
+    }
+}
+
+#[cfg(windows)]
+pub(super) fn input_mode() -> PsInput {
+    static INPUT: std::sync::LazyLock<PsInput> = std::sync::LazyLock::new(|| {
+        parse_ps_input(
+            std::env::var("LARP_PS_INPUT").ok().as_deref(),
+            std::env::var("LARP_DS_SDL").ok().as_deref(),
+        )
+    });
+    *INPUT
+}
+
 fn parse_dualsense_mode(raw: Option<&str>) -> Mode {
     let Some(val) = raw.map(str::trim) else {
         return Mode::Auto;
@@ -1079,13 +1111,15 @@ fn parse_dualsense_mode(raw: Option<&str>) -> Mode {
     Mode::Auto
 }
 
-/// `LARP_DUALSENSE`, named before the DualShock 4 was read and kept for
-/// both: 0 reads no PlayStation pad, 1 reads them beside XInput's pads, and
-/// anything else only while XInput lists none.
+/// `LARP_PS_INPUT` (`auto` | `native` | `sdl`) and `LARP_DUALSENSE`:
+/// `sdl` hands PlayStation pads to SDL (`Mode::Off` for HID); `native` reads HID
+/// alongside other pads (`Mode::Both`); `auto` uses HID unless blocked or overridden.
 #[cfg(windows)]
 pub(super) fn mode() -> Mode {
-    static MODE: std::sync::LazyLock<Mode> = std::sync::LazyLock::new(|| {
-        parse_dualsense_mode(std::env::var("LARP_DUALSENSE").ok().as_deref())
+    static MODE: std::sync::LazyLock<Mode> = std::sync::LazyLock::new(|| match input_mode() {
+        PsInput::Sdl => Mode::Off,
+        PsInput::Native => Mode::Both,
+        PsInput::Auto => parse_dualsense_mode(std::env::var("LARP_DUALSENSE").ok().as_deref()),
     });
     *MODE
 }
@@ -2514,6 +2548,12 @@ mod tests {
         assert_eq!(parse_dualsense_mode(Some("0 ")), Mode::Off);
         assert_eq!(parse_dualsense_mode(Some(" off ")), Mode::Off);
         assert_eq!(parse_dualsense_mode(Some("1 ")), Mode::Both);
+
+        assert_eq!(parse_ps_input(None, None), PsInput::Auto);
+        assert_eq!(parse_ps_input(Some("auto"), None), PsInput::Auto);
+        assert_eq!(parse_ps_input(Some("native"), None), PsInput::Native);
+        assert_eq!(parse_ps_input(Some("sdl"), None), PsInput::Sdl);
+        assert_eq!(parse_ps_input(None, Some("1")), PsInput::Sdl);
 
         assert!(parse_flag(Some("1")));
         assert!(parse_flag(Some("1 ")));
