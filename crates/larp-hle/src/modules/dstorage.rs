@@ -496,23 +496,61 @@ fn dstorage_workers_for(ram_gib: Option<u64>, parallelism: usize) -> usize {
     parallelism.max(1).min(memory_cap(ram_gib))
 }
 
-// On smaller CPUs a burst of ordinary reads can occupy every logical
-// processor alongside title recording and list translation. Keep normal
-// priority for audio and streaming progress, and leave dedicated E-core
-// placement and explicit worker overrides alone. Two workers on a 6C/12T
-// host kept the camera transition smooth even on the initial cache miss.
-fn streaming_workers(base: usize, parallelism: usize, ecores: usize) -> usize {
-    let nvme_boost = std::env::var("LARP_DSTORAGE_NVME")
-        .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true"));
-    if nvme_boost && parallelism >= 8 {
-        base.min(ecores.max(4))
-    } else if ecores >= 4 {
-        base.min(ecores)
-    } else if parallelism <= 12 {
-        base.min(2)
-    } else {
-        base
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StorageTier {
+    Nvme,
+    Ssd,
+    Hdd,
+}
+
+fn storage_tier() -> StorageTier {
+    if let Ok(raw) = std::env::var("LARP_DSTORAGE_STORAGE") {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "hdd" | "disk" | "rotational" => return StorageTier::Hdd,
+            "ssd" | "sata" => return StorageTier::Ssd,
+            "nvme" | "pcie" => return StorageTier::Nvme,
+            _ => {}
+        }
     }
+    if let Ok(nvme) = std::env::var("LARP_DSTORAGE_NVME") {
+        let lower = nvme.trim().to_ascii_lowercase();
+        if matches!(lower.as_str(), "1" | "on" | "true") {
+            return StorageTier::Nvme;
+        }
+        if matches!(lower.as_str(), "0" | "off" | "false") {
+            return StorageTier::Ssd;
+        }
+    }
+    StorageTier::Ssd
+}
+
+// On smaller CPUs and spinning drives a burst of ordinary reads can either
+// saturate logical cores alongside title/list translation or thrash disk heads.
+// Scale concurrency uniformly by detected/configured storage tier.
+fn streaming_workers_for(base: usize, parallelism: usize, ecores: usize, tier: StorageTier) -> usize {
+    match tier {
+        StorageTier::Nvme => {
+            if parallelism >= 8 {
+                base.min(ecores.max(4))
+            } else {
+                base.min(4).max(2.min(base))
+            }
+        }
+        StorageTier::Ssd => {
+            if ecores >= 4 {
+                base.min(ecores)
+            } else if parallelism <= 12 {
+                base.min(2)
+            } else {
+                base
+            }
+        }
+        StorageTier::Hdd => base.min(2).max(1),
+    }
+}
+
+fn streaming_workers(base: usize, parallelism: usize, ecores: usize) -> usize {
+    streaming_workers_for(base, parallelism, ecores, storage_tier())
 }
 
 /// The scheduler, with its workers started on first use; `None` if not
@@ -1596,8 +1634,10 @@ mod queue_tests {
 
     #[test]
     fn dstorage_workers_are_capped_by_installed_memory() {
-        assert_eq!(streaming_workers(12, 12, 0), 2);
-        assert_eq!(streaming_workers(4, 8, 0), 2);
+        assert_eq!(streaming_workers_for(4, 12, 0, StorageTier::Ssd), 2);
+        assert_eq!(streaming_workers_for(4, 8, 0, StorageTier::Ssd), 2);
+        assert_eq!(streaming_workers_for(6, 16, 4, StorageTier::Nvme), 4);
+        assert_eq!(streaming_workers_for(6, 16, 4, StorageTier::Hdd), 2);
         assert_eq!(streaming_workers(1, 1, 0), 1);
         assert_eq!(streaming_workers(2, 2, 0), 2);
         assert_eq!(streaming_workers(12, 12, 6), 6);

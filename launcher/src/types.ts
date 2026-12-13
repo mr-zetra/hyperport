@@ -14,7 +14,7 @@ export type Language =
   | 'pl'
   | 'tr'
   | 'ko'
-export type Tab = 'Play' | 'Setup' | 'Settings' | 'Runtimes' | 'Mods' | 'Console' | 'Credits'
+export type Tab = 'Play' | 'Setup' | 'Settings' | 'Runtimes' | 'Mods' | 'Console' | 'WhatsNew' | 'Credits'
 export type ProcessKind = 'play' | 'shaders' | 'profile'
 export type SettingsTab = 'graphics' | 'upscaling' | 'keybinds' | 'game' | 'advanced'
 export type SprintMode = 'click' | 'hold' | 'tap' | 'holda'
@@ -122,6 +122,23 @@ export interface PreviousRelease {
   checksumsUrl: string
 }
 
+export interface ReleaseTrack {
+  version: string
+  tag: string
+  releaseName: string
+  releaseUrl: string
+  updateAvailable: boolean
+  isTester: boolean
+  notes: string
+  launcherNotes: string[]
+  clientNotes: string[]
+  fixes: string[]
+  contributors: string[]
+  assetUrl: string | null
+  assetSize: number | null
+  checksumsUrl: string | null
+}
+
 export interface UpdateInfo {
   currentVersion: string
   clientVersion: string | null
@@ -140,6 +157,8 @@ export interface UpdateInfo {
   clientNotes: string[]
   fixes: string[]
   contributors: string[]
+  stableRelease?: ReleaseTrack | null
+  rcRelease?: ReleaseTrack | null
   assetUrl: string | null
   assetSize: number | null
   checksumsUrl: string | null

@@ -274,6 +274,7 @@ const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_KEPT_MIPS_MB",
     "LARP_DSTORAGE_CACHE_GB",
     "LARP_DSTORAGE_NVME",
+    "LARP_DSTORAGE_STORAGE",
     "LARP_SUBMIT_AHEAD",
     "LARP_PS_INPUT",
     "LARP_DS_SDL",
@@ -552,6 +553,8 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     }
     if let Some(bias) = launch.mip_bias {
         child.env("LARP_MIP_BIAS", bias.to_string());
+    } else if saved_settings.get("upscaler").map(String::as_str) != Some("off") {
+        child.env("LARP_MIP_BIAS", "auto-soft");
     }
     if let Some(mb) = launch.kept_mips_mb {
         child.env("LARP_KEPT_MIPS_MB", mb.to_string());

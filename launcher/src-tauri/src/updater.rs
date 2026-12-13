@@ -61,6 +61,25 @@ pub struct PreviousRelease {
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ReleaseTrack {
+    pub version: String,
+    pub tag: String,
+    pub release_name: String,
+    pub release_url: String,
+    pub update_available: bool,
+    pub is_tester: bool,
+    pub notes: String,
+    pub launcher_notes: Vec<String>,
+    pub client_notes: Vec<String>,
+    pub fixes: Vec<String>,
+    pub contributors: Vec<String>,
+    pub asset_url: Option<String>,
+    pub asset_size: Option<u64>,
+    pub checksums_url: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct UpdateInfo {
     pub current_version: String,
     pub client_version: Option<String>,
@@ -79,6 +98,8 @@ pub struct UpdateInfo {
     pub client_notes: Vec<String>,
     pub fixes: Vec<String>,
     pub contributors: Vec<String>,
+    pub stable_release: Option<ReleaseTrack>,
+    pub rc_release: Option<ReleaseTrack>,
     pub asset_url: Option<String>,
     pub asset_size: Option<u64>,
     pub checksums_url: Option<String>,
@@ -480,6 +501,53 @@ fn collect_previous_releases(list: &[GitHubRelease], current_ver: &str, latest_s
     rows.into_iter().map(|(_, item)| item).collect()
 }
 
+fn build_release_track(
+    rel: &GitHubRelease,
+    fallback_url: String,
+    local_client: Option<&str>,
+) -> ReleaseTrack {
+    let version = strip_v_tag(&rel.tag_name);
+    let asset = rel
+        .assets
+        .iter()
+        .find(|a| a.name.eq_ignore_ascii_case(ASSET_NAME));
+    let checksums = rel
+        .assets
+        .iter()
+        .find(|a| a.name.eq_ignore_ascii_case(CHECKSUMS_NAME));
+    let launcher_behind = is_newer(CURRENT_VERSION, &version);
+    let client_behind = local_client.is_some_and(|cv| is_newer(cv, &version));
+    let update_available = (launcher_behind || client_behind) && asset.is_some();
+    let is_tester = !update_available
+        && (is_newer(&version, CURRENT_VERSION)
+            || local_client.is_some_and(|cv| is_newer(&version, cv)));
+    let parsed_notes = parse_release_notes(&rel.body);
+    ReleaseTrack {
+        version,
+        tag: rel.tag_name.clone(),
+        release_name: if rel.name.trim().is_empty() {
+            rel.tag_name.clone()
+        } else {
+            rel.name.clone()
+        },
+        release_url: if rel.html_url.is_empty() {
+            fallback_url
+        } else {
+            rel.html_url.clone()
+        },
+        update_available,
+        is_tester,
+        notes: rel.body.clone(),
+        launcher_notes: parsed_notes.launcher_notes,
+        client_notes: parsed_notes.client_notes,
+        fixes: parsed_notes.fixes,
+        contributors: parsed_notes.contributors,
+        asset_url: asset.map(|a| a.browser_download_url.clone()),
+        asset_size: asset.map(|a| a.size),
+        checksums_url: checksums.map(|a| a.browser_download_url.clone()),
+    }
+}
+
 fn check_source(
     source: Source,
     channel: &'static str,
@@ -500,7 +568,9 @@ fn check_source(
                       latest_stable_version: Option<String>,
                       latest_stable_url: Option<String>,
                       latest_rc_version: Option<String>,
-                      latest_rc_url: Option<String>| UpdateInfo {
+                      latest_rc_url: Option<String>,
+                      stable_release: Option<ReleaseTrack>,
+                      rc_release: Option<ReleaseTrack>| UpdateInfo {
         current_version: CURRENT_VERSION.to_owned(),
         client_version: local_client.clone(),
         latest_version: String::new(),
@@ -522,6 +592,8 @@ fn check_source(
         client_notes: Vec::new(),
         fixes: Vec::new(),
         contributors: vec!["Zetra (mr-zetra)".to_owned()],
+        stable_release,
+        rc_release,
         asset_url: None,
         asset_size: None,
         checksums_url: None,
@@ -537,6 +609,8 @@ fn check_source(
                     .map(|v| format!(", Client v{v}"))
                     .unwrap_or_default()
             ),
+            None,
+            None,
             None,
             None,
             None,
@@ -561,6 +635,10 @@ fn check_source(
     let latest_rc_version = rc_rel.map(|r| strip_v_tag(&r.tag_name));
     let latest_rc_url = rc_rel
         .map(|r| if r.html_url.is_empty() { source.releases_page() } else { r.html_url.clone() });
+    let stable_release =
+        stable_rel.map(|r| build_release_track(r, source.latest_page(), local_client.as_deref()));
+    let rc_release =
+        rc_rel.map(|r| build_release_track(r, source.releases_page(), local_client.as_deref()));
     let previous_releases = collect_previous_releases(&list, CURRENT_VERSION, latest_stable_version.as_deref());
 
     let release = if channel == "rc" {
@@ -577,58 +655,43 @@ fn check_source(
             latest_stable_url,
             latest_rc_version,
             latest_rc_url,
+            stable_release,
+            rc_release,
         ));
     };
-    let latest_version = strip_v_tag(&release.tag_name);
-    let asset = release
-        .assets
-        .iter()
-        .find(|a| a.name.eq_ignore_ascii_case(ASSET_NAME));
-    let checksums = release
-        .assets
-        .iter()
-        .find(|a| a.name.eq_ignore_ascii_case(CHECKSUMS_NAME));
-    let launcher_behind = is_newer(CURRENT_VERSION, &latest_version);
-    let client_behind = local_client
-        .as_deref()
-        .is_some_and(|cv| is_newer(cv, &latest_version));
-    let update_available = (launcher_behind || client_behind) && asset.is_some();
-    let is_tester = !update_available
-        && (is_newer(&latest_version, CURRENT_VERSION)
-            || local_client
-                .as_deref()
-                .is_some_and(|cv| is_newer(&latest_version, cv)));
-    let parsed_notes = parse_release_notes(&release.body);
+    let chosen = build_release_track(
+        &release,
+        if channel == "rc" {
+            source.releases_page()
+        } else {
+            source.latest_page()
+        },
+        local_client.as_deref(),
+    );
 
     Ok(UpdateInfo {
         current_version: CURRENT_VERSION.to_owned(),
         client_version: local_client,
-        latest_version,
+        latest_version: chosen.version,
         latest_stable_version,
         latest_stable_url,
         latest_rc_version,
         latest_rc_url,
         channel: channel.to_owned(),
-        update_available,
-        is_tester,
-        release_name: if release.name.trim().is_empty() {
-            release.tag_name
-        } else {
-            release.name
-        },
-        release_url: if release.html_url.is_empty() {
-            source.latest_page()
-        } else {
-            release.html_url
-        },
-        notes: release.body,
-        launcher_notes: parsed_notes.launcher_notes,
-        client_notes: parsed_notes.client_notes,
-        fixes: parsed_notes.fixes,
-        contributors: parsed_notes.contributors,
-        asset_url: asset.map(|a| a.browser_download_url.clone()),
-        asset_size: asset.map(|a| a.size),
-        checksums_url: checksums.map(|a| a.browser_download_url.clone()),
+        update_available: chosen.update_available,
+        is_tester: chosen.is_tester,
+        release_name: chosen.release_name,
+        release_url: chosen.release_url,
+        notes: chosen.notes,
+        launcher_notes: chosen.launcher_notes,
+        client_notes: chosen.client_notes,
+        fixes: chosen.fixes,
+        contributors: chosen.contributors,
+        stable_release,
+        rc_release,
+        asset_url: chosen.asset_url,
+        asset_size: chosen.asset_size,
+        checksums_url: chosen.checksums_url,
         previous_releases,
         source: name.to_owned(),
     })
@@ -1290,6 +1353,7 @@ mod tests {
         assert!(is_newer("0.1.3-rc1", "0.1.3-rc2"));
         assert!(is_newer("0.1.3-rc.3", "0.1.3-rc.final"));
         assert!(is_newer("0.1.3-rc.final", "0.1.3"));
+        assert!(is_newer("0.1.3", "0.1.4-rc.1"));
         assert!(is_newer("0.1.3-rc.1", "0.1.3"));
     }
 }

@@ -69,6 +69,7 @@ import type {
   ProcessKind,
   ProcessStatus,
   PromptStyle,
+  ReleaseTrack,
   RepairOption,
   RuntimeProgress,
   RuntimeUpdateStatus,
@@ -98,6 +99,7 @@ const TABS: { id: Tab; label: string; icon: string }[] = [
   { id: 'Runtimes', label: 'Runtimes', icon: icons.runtimes },
   { id: 'Mods', label: 'Mods', icon: icons.mods },
   { id: 'Console', label: 'Console', icon: icons.console },
+  { id: 'WhatsNew', label: "What's New", icon: icons.whatsNew },
   { id: 'Credits', label: 'Credits', icon: icons.credits },
 ]
 
@@ -727,6 +729,7 @@ function ingestLogMetrics(line: LogLine): void {
 
 function getPageTitleHtml(): string {
   if (tab === 'Setup') return esc(t('PC Setup'))
+  if (tab === 'WhatsNew') return tx("What's New")
   if (tab !== 'Play') return esc(t(tab))
   if (process?.active && process.kind === 'play') return tx('Playing')
   if (process?.active && process.kind === 'shaders') return esc(t('Prepare Shaders'))
@@ -754,6 +757,8 @@ function getTopbarSubtitle(): string {
       return t('{0} lines captured', logLines.length.toLocaleString(getLanguage()))
     case 'Mods':
       return t('Universal GTA 6 mods loader (.asi / .dll — outside game folder)')
+    case 'WhatsNew':
+      return t('Dual-channel GitHub updater & developer changelogs (Stable + Test RC)')
     case 'Credits':
       return t('Built & tested by Zetra · Open-source credits & repositories')
   }
@@ -1378,6 +1383,40 @@ function renderShaderPrepSummary(): string {
     </div>`
 }
 
+function renderPlayHardwareStrip(): string {
+  const gpuShort = compactGpuName(hardware?.gpu)
+  const vram = hardware?.vramBytes != null ? formatBytes(hardware.vramBytes) : ''
+  const gpuText = vram ? `${gpuShort} (${vram})` : gpuShort
+  const cpuText = hardware?.logicalCores ? `${hardware.logicalCores} Logical Threads` : t('Detecting…')
+  const pipeText = `DX12 · ReBAR ${config.launch.resizableBar === 'on' ? 'On' : 'Off'} · Submit-Ahead ${config.launch.submitAhead ? 'On' : 'Off'}`
+  const verifiedCount = packages.filter(p => p.status === 'Verified').length
+  const totalCount = packages.length || 9
+  const rtText = !runtimesChecked
+    ? t('Checking runtimes…')
+    : verifiedCount === totalCount
+      ? t('{0}/{1} runtimes verified', verifiedCount, totalCount)
+      : t('Missing runtimes: {0}', totalCount - verifiedCount)
+  return `
+    <section class="hp-hw-strip" aria-label="${tx('System telemetry summary')}">
+      <div class="hp-hw-tile">
+        <span class="hp-hw-label">${tx('Graphics GPU')}</span>
+        <span class="hp-hw-val" title="${esc(hardware?.gpu ?? '')}">${esc(gpuText)}</span>
+      </div>
+      <div class="hp-hw-tile">
+        <span class="hp-hw-label">${tx('Processor Threads')}</span>
+        <span class="hp-hw-val">${esc(cpuText)}</span>
+      </div>
+      <div class="hp-hw-tile">
+        <span class="hp-hw-label">${tx('DirectX 12 Pipeline')}</span>
+        <span class="hp-hw-val">${esc(pipeText)}</span>
+      </div>
+      <div class="hp-hw-tile">
+        <span class="hp-hw-label">${tx('Runtime Stack')}</span>
+        <span class="hp-hw-val">${esc(rtText)}</span>
+      </div>
+    </section>`
+}
+
 function renderPlay(): string {
   if (!ready) {
     return `
@@ -1389,6 +1428,7 @@ function renderPlay(): string {
 
   return `
     <div class="play-stack">
+      ${renderPlayHardwareStrip()}
       <section class="live-panel" id="hero-telemetry" aria-label="${tx('Live game stats')}" hidden>
         <div class="live-stat">
           <span class="live-stat-label">${tx('Frame rate')}</span>
@@ -3197,16 +3237,21 @@ function renderCredits(): string {
     <div class="credits-stack">
       <section class="credits-hero">
         <div class="credits-hero-left">
-          <img class="credits-hero-logo" src="${hyperportLogo}" alt="HYPERPORT">
+          <img class="credits-hero-logo" src="${hyperportLogo}" alt="Hyperport">
           <div>
-            <h2 class="credits-hero-title">${tx('Fully Built, Integrated & Tested by Zetra')}</h2>
-            <p class="credits-hero-sub">${tx('Developer: Zetra · GitHub: mr-zetra')}</p>
-            <p class="credits-hero-sub mono">https://github.com/mr-zetra/hyperport</p>
+            <h2 class="credits-hero-title">Hyperport</h2>
+            <p class="credits-hero-sub">${tx('by Zetra · Integrated, Built & Tested by Zetra (mr-zetra)')}</p>
           </div>
         </div>
-        <button type="button" class="btn sm primary" data-action="open-link" data-link="github">
-          <span>${tx('Open GitHub Repo')}</span>
-        </button>
+        <div class="wn-track-actions">
+          <button type="button" class="btn sm primary" data-action="open-link" data-link="support-zetra">
+            ${icons.kofi}<span>${tx('Support Zetra')}</span>
+          </button>
+          <button type="button" class="btn sm" data-action="open-link" data-link="github">${icons.github}<span>GitHub</span></button>
+          <button type="button" class="btn sm" data-action="open-link" data-link="youtube">${icons.youtube}<span>YouTube</span></button>
+          <button type="button" class="btn sm" data-action="open-link" data-link="discord">${icons.discord}<span>Discord</span></button>
+          <button type="button" class="btn sm" data-action="open-link" data-link="fluxer">${icons.fluxer}<span>Fluxer</span></button>
+        </div>
       </section>
 
       <section class="card" aria-label="${tx('Independent HYPERPORT Engine')}">
@@ -3313,6 +3358,9 @@ function renderPane(): void {
       pane.innerHTML = renderConsole()
       appendConsoleLines(logLines, true)
       wireConsoleScroll()
+      break
+    case 'WhatsNew':
+      pane.innerHTML = renderWhatsNew()
       break
     case 'Credits':
       pane.innerHTML = renderCredits()
@@ -4456,9 +4504,7 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       await checkForUpdates(true)
       break
     case 'whats-new':
-      updateDismissed = false
-      updatePanelOpen = !updatePanelOpen
-      drawUpdateUi()
+      selectTab('WhatsNew')
       break
     case 'install-update':
       await installUpdate()
@@ -4472,26 +4518,27 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
 }
 
 /* ============================================================================
- * Auto-Updater (GitHub Releases, git.gtahub.st mirror)
+ * Auto-Updater & Dual-Channel What's New Workstation (Stable + Test RC)
  * ============================================================================ */
 
 const BUILTIN_WHATS_NEW = {
-  version: '0.1.3',
+  version: '0.1.4-rc.1',
   launcherNotes: [
-    'Hyperport Launcher v0.1.3 + Hyperport Client v0.1.3 (Stable Release combining RC.1–RC.Final)',
-    'Pure DirectX 12 + Resizable BAR workflow (removed experimental Vulkan/vkd3d-proton overhead, promoted ReBAR toggle to Settings → Graphics, added live DX12 · ReBAR status chip)',
-    'Enabled Queue Submit-Ahead (`LARP_SUBMIT_AHEAD=1`) by default alongside 30 FPS quick setup + automatic Resizable BAR activation on supported GPUs',
-    'Automatic per-session `launcher.log` rotation (`launcher.prev.log`) and clean Console/Extract Errors reporting so fixed errors from older builds never clutter active logs',
+    'Redesigned Hyperport UI (`Hyperport` heading · `by Zetra` sub-heading) with compact Command Dock navigation and dedicated Support & Community action strip',
+    "Replaced popup What's New alerts with a dedicated **What's New** workstation tab showing both **Latest Stable** and **Latest Test RC** releases + changelogs side-by-side",
+    'Automatic DirectStorage storage-tier awareness (`NVMe` / `SATA SSD` / `HDD`) cleanly reported in PC Setup across Intel + NVIDIA + Windows 11 configurations',
+    'Preserved per-session `launcher.log` rotation (`launcher.prev.log`) and active-session **Extract Errors** + **Download Logs** bundle exports',
   ],
   clientNotes: [
-    'DirectX 12 + Agility SDK 1.620.2 runs natively with direct D3D12 linking and 4 KiB page-striped `LARP_HEAP_DIRECT` (Resizable BAR) writes (~75–100% in-place in gameplay)',
-    'Fixed 16 GB PC pipeline compiler worker headroom thresholds (`2 GiB commit / 1.5 GiB physical RAM`, yielding immediately to urgent draw PSOs) to eliminate multi-second `thin_wait_ms`/`pso_wait_ms` loading stalls',
-    'Includes all `v0.1.3` improvements: Windowed / Borderless / Exclusive Fullscreen modes, clean-exit `safe-mode.marker` cleanup, 2×–6× MFG + FSR/XeSS, Streamline log cleanup, TDR 10s checks, NVMe DirectStorage, and Discord Rich Presence',
+    'Eliminated E-core priority inversion in `pipeline::make` so urgent draw/dispatch `REQUESTED` PSOs always boost Hyperport + NVIDIA/D3D12 shader compiler threads onto full P-cores',
+    'Increased active in-world `REQUESTED` PSO worker concurrency (`(logical / 2).clamp(2, 4)`) and wake-all signaling to dramatically reduce startup & world-entry `thin_wait_ms`/`pso_wait_ms` hitches',
+    'Added storage-tier DirectStorage streaming scaling (`NVMe` / `SATA SSD` / `HDD`) so mechanical HDDs never suffer seek thrashing while NVMe/SSD drives maximize async decompression',
+    'Enabled `LARP_MIP_BIAS=auto-soft` automatically when DLSS/FSR/XeSS is active (and User Mip Bias is Auto) for sharper native-like world textures alongside `LARP_SUBMIT_AHEAD=1`',
   ],
   fixes: [
-    'Eliminates dense-scene `prep_ms` stalls and loading PSO worker starvation on 16 GB + NVIDIA RTX 20/30/40/50 + Intel i5+ systems',
-    'Fixes startup `0x887E0003` Agility SDK mismatch, false Safe Mode VRAM lockouts, Windowed/Borderless/Fullscreen mode switching, and NVIDIA profile naming (`Hyperport`)',
-    'Preserves existing saves, configurations, shader caches, and compiled pipelines across updates while preparing shaders cleanly on first launch',
+    'Targets the multi-second world-entry / camera-cut stutters caused by background compiler thread priority drops on hybrid Intel i5/i7/i9 + RTX systems',
+    'Maintains full compatibility across Windows 11, Intel processors, NVIDIA RTX cards, NVMe/SATA SSD/HDD storage, 16 GB+ RAM + Virtual Memory overflow',
+    'Includes all v0.1.3 foundations: pure DirectX 12 + Agility SDK 1.620.2, 4 KiB page-striped ReBAR, Windowed/Borderless/Fullscreen display modes, 2×–6× MFG, and TDR 10s protection',
   ],
   contributors: ['Zetra (mr-zetra)', 'Special Thanks: skuza-oss/vodka, larpcity/larp, Androtim/MiniXS'],
 }
@@ -4502,11 +4549,12 @@ function formatReleaseBulletHtml(raw: string): string {
     .replace(/`([^`]+)`/g, '<code>$1</code>')
 }
 
-function renderWhatsNewCols(info?: UpdateInfo): string {
-  const launcherItems = info?.launcherNotes?.length ? info.launcherNotes : BUILTIN_WHATS_NEW.launcherNotes
-  const clientItems = info?.clientNotes?.length ? info.clientNotes : BUILTIN_WHATS_NEW.clientNotes
-  const fixesItems = info?.fixes?.length ? info.fixes : BUILTIN_WHATS_NEW.fixes
-  const contributorsItems = info?.contributors?.length ? info.contributors : BUILTIN_WHATS_NEW.contributors
+function renderWhatsNewColsFromNotes(
+  launcherItems: string[],
+  clientItems: string[],
+  fixesItems: string[],
+  contributorsItems: string[],
+): string {
   const cols: [string, string[]][] = [
     [t('Launcher'), launcherItems],
     [t('Client Runtime'), clientItems],
@@ -4514,6 +4562,7 @@ function renderWhatsNewCols(info?: UpdateInfo): string {
     [t('Contributors'), contributorsItems],
   ]
   const filled = cols.filter(([, items]) => items && items.length > 0)
+  if (!filled.length) return ''
   return `
     <div class="hp-whats-new">
       ${filled
@@ -4528,14 +4577,163 @@ function renderWhatsNewCols(info?: UpdateInfo): string {
     </div>`
 }
 
+function renderWhatsNewCols(info?: UpdateInfo): string {
+  const launcherItems = info?.launcherNotes?.length ? info.launcherNotes : BUILTIN_WHATS_NEW.launcherNotes
+  const clientItems = info?.clientNotes?.length ? info.clientNotes : BUILTIN_WHATS_NEW.clientNotes
+  const fixesItems = info?.fixes?.length ? info.fixes : BUILTIN_WHATS_NEW.fixes
+  const contributorsItems = info?.contributors?.length ? info.contributors : BUILTIN_WHATS_NEW.contributors
+  return renderWhatsNewColsFromNotes(launcherItems, clientItems, fixesItems, contributorsItems)
+}
+
+function renderTrackCard(
+  kind: 'stable' | 'rc',
+  track: ReleaseTrack | null | undefined,
+  fallbackBuiltin = false,
+): string {
+  const isRc = kind === 'rc'
+  const badgeLabel = isRc ? t('Test Builds (RC 1–5)') : t('Stable')
+  const badgeCls = isRc ? 'is-rc' : 'is-stable'
+  const busy = isBusyProcess() || runtimeBusy || updateInstalling
+  if (!track) {
+    if (fallbackBuiltin) {
+      const localVer = boot?.appVersion || BUILTIN_WHATS_NEW.version
+      return `
+        <article class="wn-track-card is-rc">
+          <div class="wn-track-head">
+            <div>
+              <div class="wn-track-badges">
+                <span class="wn-kind-pill ${badgeCls}">${esc(badgeLabel)}</span>
+                <span class="hp-tester-pill">${tx('Local / Tester Build')}</span>
+              </div>
+              <div class="wn-track-title">Hyperport v${esc(localVer)}</div>
+              <div class="wn-track-sub">${tx('Active Test Build release notes (connect GitHub to compare remote tracks)')}</div>
+            </div>
+            <div class="wn-track-actions">
+              <button type="button" class="btn sm" data-action="check-update">${icons.refresh}<span>${tx('Check GitHub')}</span></button>
+            </div>
+          </div>
+          ${renderWhatsNewCols()}
+        </article>`
+    }
+    return `
+      <article class="wn-track-card${isRc ? ' is-rc' : ''}">
+        <div class="wn-track-head">
+          <div>
+            <div class="wn-track-badges">
+              <span class="wn-kind-pill ${badgeCls}">${esc(badgeLabel)}</span>
+            </div>
+            <div class="wn-track-title">${tx(isRc ? 'No Test RC Published Yet' : 'Stable Channel Ready')}</div>
+            <div class="wn-track-sub">${tx('Click Check GitHub above to fetch live release versions and changelog notes.')}</div>
+          </div>
+        </div>
+      </article>`
+  }
+
+  const sizeText = track.assetSize ? ` · ${formatBytes(track.assetSize)}` : ''
+  const statusPill = track.updateAvailable
+    ? `<span class="hp-tester-pill">${tx('Update Available')}</span>`
+    : track.isTester
+      ? `<span class="hp-tester-pill">${tx('Tester Build')}</span>`
+      : `<span class="wn-kind-pill is-stable">${tx('Installed')}</span>`
+  const hasNotes =
+    track.launcherNotes.length || track.clientNotes.length || track.fixes.length || track.contributors.length
+  const colsHtml = hasNotes
+    ? renderWhatsNewColsFromNotes(track.launcherNotes, track.clientNotes, track.fixes, track.contributors)
+    : track.notes.trim()
+      ? `<p class="setting-desc">${esc(track.notes.slice(0, 500))}</p>`
+      : fallbackBuiltin
+        ? renderWhatsNewCols()
+        : ''
+
+  return `
+    <article class="wn-track-card${isRc ? ' is-rc' : ''}">
+      <div class="wn-track-head">
+        <div>
+          <div class="wn-track-badges">
+            <span class="wn-kind-pill ${badgeCls}">${esc(badgeLabel)}</span>
+            ${statusPill}
+          </div>
+          <div class="wn-track-title">${esc(track.releaseName || `Hyperport v${track.version}`)}</div>
+          <div class="wn-track-sub">v${esc(track.version)}${esc(sizeText)}</div>
+        </div>
+        <div class="wn-track-actions">
+          <button type="button" class="btn sm" data-action="open-link" data-link="github-releases">${tx('Releases')}</button>
+          ${
+            track.updateAvailable && track.assetUrl
+              ? `<button type="button" class="btn sm primary" data-install-channel="${kind}"${busy ? ' disabled' : ''}>
+                  ${icons.download}<span>${tx('Update & Restart')}</span>
+                </button>`
+              : ''
+          }
+        </div>
+      </div>
+      ${colsHtml}
+    </article>`
+}
+
+function renderWhatsNew(): string {
+  const version = boot?.appVersion || BUILTIN_WHATS_NEW.version
+  const clientVer = updateInfo?.clientVersion ?? boot?.clientVersion ?? null
+  const chLabel = (config.updateChannel || 'stable') === 'rc' ? t('Test Builds (RC 1–5)') : t('Stable')
+  const showBuiltInTester =
+    !updateInfo?.rcRelease || updateInfo.rcRelease.isTester || version !== updateInfo.rcRelease.version
+
+  return `
+    <div class="whatsnew-stack">
+      <section class="credits-hero">
+        <div>
+          <div class="hp-update-ver-row">
+            <h2 class="credits-hero-title">Hyperport v${esc(version)}</h2>
+            ${updateInfo?.isTester ? `<span class="hp-tester-pill">${tx('Tester Build')}</span>` : ''}
+          </div>
+          <p class="credits-hero-sub">
+            ${tx('Client')}: ${esc(clientVer ? `v${clientVer}` : t('Not detected'))} · ${tx('Active channel')}: <strong>${esc(chLabel)}</strong> · ${tx('Saves & shader caches stay preserved across updates')}
+          </p>
+        </div>
+        <div class="wn-track-actions">
+          <div class="segmented" role="radiogroup" aria-label="${tx('Update Channel')}">
+            <button type="button" class="seg-btn" data-update-channel="stable" aria-pressed="${config.updateChannel !== 'rc'}">${tx('Stable')}</button>
+            <button type="button" class="seg-btn" data-update-channel="rc" aria-pressed="${config.updateChannel === 'rc'}">${tx('Test Builds (RC 1–5)')}</button>
+          </div>
+          <button type="button" class="btn sm primary" data-action="check-update"${updateChecking ? ' disabled' : ''}>
+            ${icons.refresh}<span>${tx(updateChecking ? 'Checking…' : 'Check GitHub')}</span>
+          </button>
+        </div>
+      </section>
+
+      <div class="wn-tracks-grid">
+        ${renderTrackCard('stable', updateInfo?.stableRelease, false)}
+        ${renderTrackCard('rc', showBuiltInTester && !updateInfo?.rcRelease ? null : updateInfo?.rcRelease, true)}
+      </div>
+      ${
+        updateInfo?.rcRelease && (updateInfo.rcRelease.isTester || updateInfo.rcRelease.version !== version)
+          ? `<section class="card">
+              <div class="wn-track-head">
+                <div>
+                  <div class="wn-track-badges">
+                    <span class="wn-kind-pill is-rc">${tx('Local Build Notes')}</span>
+                  </div>
+                  <div class="wn-track-title">Hyperport v${esc(version)}</div>
+                </div>
+              </div>
+              ${renderWhatsNewCols()}
+            </section>`
+          : ''
+      }
+    </div>`
+}
+
 function drawUpdateUi(): void {
   const version = boot?.appVersion || BUILTIN_WHATS_NEW.version
   const clientVer = updateInfo?.clientVersion ?? boot?.clientVersion ?? null
   const chipVer = clientVer && clientVer !== version ? `L${version} · C${clientVer}` : `v${version}`
+  const anyUpdate = Boolean(
+    updateInfo?.updateAvailable || updateInfo?.stableRelease?.updateAvailable || updateInfo?.rcRelease?.updateAvailable,
+  )
   const railBtn = el<HTMLButtonElement>('rail-update-btn')
   if (railBtn) {
     railBtn.disabled = updateChecking || updateInstalling
-    railBtn.classList.toggle('has-update', Boolean(updateInfo?.updateAvailable))
+    railBtn.classList.toggle('has-update', anyUpdate)
     if (updateInstalling) {
       railBtn.innerHTML = `<span class="dot live"></span><span class="rail-update-label">${tx('Updating…')}</span>`
     } else if (updateChecking) {
@@ -4543,6 +4741,12 @@ function drawUpdateUi(): void {
     } else if (updateInfo?.updateAvailable) {
       railBtn.innerHTML = `<span class="dot live"></span><span class="rail-update-label">${tx('Update v{0}', updateInfo.latestVersion)}</span>`
       railBtn.title = t('HYPERPORT v{0} is available — click to inspect & install', updateInfo.latestVersion)
+    } else if (anyUpdate) {
+      const availVer = updateInfo?.rcRelease?.updateAvailable
+        ? updateInfo.rcRelease.version
+        : updateInfo?.stableRelease?.version ?? ''
+      railBtn.innerHTML = `<span class="dot live"></span><span class="rail-update-label">${tx('Update v{0}', availVer)}</span>`
+      railBtn.title = t('HYPERPORT v{0} is available — click to inspect & install', availVer)
     } else if (updateInfo?.isTester) {
       railBtn.innerHTML = `<span class="rail-update-ver">${esc(chipVer)}</span><span class="rail-update-label">${tx('Tester')}</span>`
       railBtn.title = t('Tester build ({0}) — click to view channel & GitHub release info', chipVer)
@@ -4552,100 +4756,39 @@ function drawUpdateUi(): void {
     }
   }
 
+  const wnDot = el('nav-dot-whatsnew')
+  if (wnDot) wnDot.hidden = !anyUpdate
+
+  // Keep banner strictly for active download/install progress — What's New lives in its own panel and never pops up.
   const banner = el('update-banner')
   if (!banner) return
-  const show = updateInstalling || ((Boolean(updateInfo?.updateAvailable) || updatePanelOpen) && !updateDismissed)
-  banner.hidden = !show
-  if (!show) return
+  banner.hidden = !updateInstalling
+  if (!updateInstalling) return
 
-  if (updateInstalling) {
-    const p = updateProgress
-    const msg = p?.message ? backendText(p.message) : t('Preparing update…')
-    const hasTotal = p?.total != null && p.total > 0
-    const pct = hasTotal ? Math.min(100, Math.round((p!.bytes / p!.total!) * 100)) : null
-    const detail =
-      p?.stage === 'downloading' && hasTotal
-        ? `${formatBytes(p.bytes)} / ${formatBytes(p.total!)} (${pct}%)`
-        : p?.stage === 'downloading' && p.bytes > 0
-          ? formatBytes(p.bytes)
-          : ''
-    banner.innerHTML = `
-      <div class="update-banner-head">
-        <div class="update-banner-copy">
-          <strong>${esc(msg)}</strong>
-          ${detail ? `<small>${esc(detail)}</small>` : ''}
-        </div>
+  const p = updateProgress
+  const msg = p?.message ? backendText(p.message) : t('Preparing update…')
+  const hasTotal = p?.total != null && p.total > 0
+  const pct = hasTotal ? Math.min(100, Math.round((p!.bytes / p!.total!) * 100)) : null
+  const detail =
+    p?.stage === 'downloading' && hasTotal
+      ? `${formatBytes(p.bytes)} / ${formatBytes(p.total!)} (${pct}%)`
+      : p?.stage === 'downloading' && p.bytes > 0
+        ? formatBytes(p.bytes)
+        : ''
+  banner.innerHTML = `
+    <div class="update-banner-head">
+      <div class="update-banner-copy">
+        <strong>${esc(msg)}</strong>
+        ${detail ? `<small>${esc(detail)}</small>` : ''}
       </div>
-      <div class="update-banner-track${pct == null ? ' indeterminate' : ''}">
-        <div class="update-banner-fill" style="width:${pct ?? 35}%"></div>
-      </div>`
-    return
-  }
-
-  if (updateInfo) {
-    const chLabel = updateInfo.channel === 'rc' ? t('Test Builds (RC 1–5)') : t('Stable')
-    const clientSummary = updateInfo.clientVersion ? ` · ${t('Client')} v${updateInfo.clientVersion}` : ''
-    const stableText = updateInfo.latestStableVersion ? `v${updateInfo.latestStableVersion}` : t('Not published')
-    const rcText = updateInfo.latestRcVersion ? `v${updateInfo.latestRcVersion}` : t('None')
-    const sizeText = updateInfo.assetSize ? ` · ${formatBytes(updateInfo.assetSize)}` : ''
-    const busy = isBusyProcess() || runtimeBusy
-    const headline = updateInfo.updateAvailable
-      ? tx('HYPERPORT v{0} is available', updateInfo.latestVersion)
-      : updateInfo.isTester
-        ? tx('Tester Build · {0}', updateInfo.releaseName)
-        : tx('HYPERPORT is up to date (v{0})', updateInfo.currentVersion)
-    const subline = updateInfo.updateAvailable
-      ? t('Launcher v{0}{1}{2} · Active: {3} · Stable: {4} · Test RC: {5}', updateInfo.currentVersion, clientSummary, sizeText, chLabel, stableText, rcText)
-      : t('Launcher v{0}{1} · Stable: {2} · Test RC: {3} · First launch auto-prepares shaders & keeps saves/caches', updateInfo.currentVersion, clientSummary, stableText, rcText)
-
-    banner.innerHTML = `
-      <div class="update-banner-head">
-        <div class="update-banner-copy">
-          <div class="hp-update-ver-row">
-            <strong>${headline}</strong>
-            ${updateInfo.isTester ? `<span class="hp-tester-pill">${tx('Tester Build')}</span>` : ''}
-          </div>
-          <small>${esc(subline)}</small>
-        </div>
-        <div class="update-banner-actions">
-          <button type="button" class="btn sm ghost" data-action="dismiss-update">${tx(updateInfo.updateAvailable ? 'Later' : 'Close')}</button>
-          <button type="button" class="btn sm" data-action="open-link" data-link="github-releases">${tx('Releases')}</button>
-          ${
-            updateInfo.updateAvailable
-              ? `<button type="button" class="btn sm primary" data-action="install-update"${busy ? ' disabled' : ''}>
-                  <span>${tx('Update & Restart')}</span>
-                </button>`
-              : ''
-          }
-        </div>
-      </div>
-      ${renderWhatsNewCols(updateInfo)}
-    `
-  } else {
-    const clientSummary = clientVer ? ` · ${t('Client')} v${clientVer}` : ''
-    banner.innerHTML = `
-      <div class="update-banner-head">
-        <div class="update-banner-copy">
-          <strong>${tx("What's New in HYPERPORT v{0}", version)}</strong>
-          <small>${tx('Launcher v{0}{1} · Powered by Zetra · GitHub mr-zetra/hyperport', version, clientSummary)}</small>
-        </div>
-        <div class="update-banner-actions">
-          <button type="button" class="btn sm ghost" data-action="dismiss-update">${tx('Close')}</button>
-          <button type="button" class="btn sm" data-action="check-update">${tx('Check GitHub')}</button>
-        </div>
-      </div>
-      ${renderWhatsNewCols()}`
-  }
+    </div>
+    <div class="update-banner-track${pct == null ? ' indeterminate' : ''}">
+      <div class="update-banner-fill" style="width:${pct ?? 35}%"></div>
+    </div>`
 }
 
 async function checkForUpdates(manual: boolean): Promise<void> {
   if (updateChecking || updateInstalling) return
-  if (manual && updateInfo?.updateAvailable && updateDismissed) {
-    updateDismissed = false
-    updatePanelOpen = true
-    drawUpdateUi()
-    return
-  }
   updateChecking = true
   drawUpdateUi()
   try {
@@ -4654,15 +4797,11 @@ async function checkForUpdates(manual: boolean): Promise<void> {
       larpExe: config.paths.larpExe || null,
     })
     updateInfo = info
-    if (info.updateAvailable) {
-      updateDismissed = false
-      updatePanelOpen = true
-    } else if (manual) {
-      updateDismissed = false
-      updatePanelOpen = true
-      if (info.isTester) {
+    if (manual) {
+      selectTab('WhatsNew')
+      if (info.isTester && !info.stableRelease?.updateAvailable && !info.rcRelease?.updateAvailable) {
         setNotice(t('Tester build active — local Launcher/Client version is ahead of the published GitHub release.'))
-      } else {
+      } else if (!info.updateAvailable && !info.stableRelease?.updateAvailable && !info.rcRelease?.updateAvailable) {
         setNotice(t('HYPERPORT v{0} is up to date.', info.currentVersion))
       }
     }
@@ -4671,11 +4810,12 @@ async function checkForUpdates(manual: boolean): Promise<void> {
   } finally {
     updateChecking = false
     drawUpdateUi()
+    if (tab === 'WhatsNew') renderPane()
     if (tab === 'Settings' && settingsTab === 'game') drawSettingsTabContent()
   }
 }
 
-async function installUpdate(): Promise<void> {
+async function installUpdate(channelOverride?: UpdateChannel): Promise<void> {
   if (updateInstalling) return
   if (isBusyProcess()) {
     setNotice(t('Stop HYPERPORT before installing an update.'), true)
@@ -4692,7 +4832,7 @@ async function installUpdate(): Promise<void> {
   try {
     await invoke<UpdateInfo>('install_update', {
       larpExe: config.paths.larpExe,
-      channel: config.updateChannel || 'stable',
+      channel: channelOverride ?? config.updateChannel ?? 'stable',
     })
   } catch (error) {
     updateInstalling = false
@@ -4797,11 +4937,16 @@ function wireEvents(): void {
         if (mode === '1024' || mode === '2048' || mode === 'auto') {
           applyHeapPreset(mode)
         }
+      } else if (button.dataset.installChannel) {
+        const ch = button.dataset.installChannel === 'rc' ? 'rc' : 'stable'
+        await installUpdate(ch)
+        return
       } else if (button.dataset.updateChannel) {
         const nextCh = button.dataset.updateChannel === 'rc' ? 'rc' : 'stable'
         config.updateChannel = nextCh
         await saveConfig(nextCh === 'rc' ? t('Update channel: Test Builds (RC 1–5)') : t('Update channel: Stable'))
-        drawSettingsTabContent()
+        if (tab === 'WhatsNew') renderPane()
+        if (tab === 'Settings' && settingsTab === 'game') drawSettingsTabContent()
         void checkForUpdates(false)
       } else if (button.dataset.jumpSettings) {
         capturingBind = null
@@ -5225,25 +5370,23 @@ async function syncWindowMaxState(): Promise<void> {
 }
 
 function mountShell(): void {
+  const version = boot?.appVersion || BUILTIN_WHATS_NEW.version
   app.innerHTML = `
     <div class="hp-frame" id="app-frame">
       <header class="hp-header" data-tauri-drag-region>
         <div class="hp-brand" data-tauri-drag-region>
-          <img class="hp-brand-logo" src="${hyperportLogo}" alt="HYPERPORT" data-tauri-drag-region>
+          <img class="hp-brand-logo" src="${hyperportLogo}" alt="Hyperport" data-tauri-drag-region>
           <div class="hp-brand-text" data-tauri-drag-region>
-            <span class="hp-brand-title" data-tauri-drag-region>${tx('Hyperport Launcher')}</span>
-            <span class="hp-brand-badge" data-tauri-drag-region>${tx('POWERED BY ZETRA')}</span>
+            <span class="hp-brand-title" data-tauri-drag-region>Hyperport</span>
+            <span class="hp-brand-sub" data-tauri-drag-region>${tx('by Zetra')}</span>
           </div>
         </div>
         <div class="hp-header-actions">
-          <button type="button" class="hp-header-link" data-action="open-link" data-link="github" title="github.com/mr-zetra/hyperport">
-            <span>GitHub</span>
-          </button>
-          <button type="button" class="hp-header-link" data-action="whats-new" title="${tx("View What's New in v0.1.3-rc.final")}">
-            <span>${tx("What's New")}</span>
+          <button type="button" class="hp-header-pill" data-action="whats-new" title="${tx("Open What's New & Updates panel")}">
+            ${icons.whatsNew}<span>${tx("What's New")}</span>
           </button>
           <button type="button" class="hp-update-chip" id="rail-update-btn" data-action="check-update" title="${tx('Check for updates on GitHub (mr-zetra/hyperport)')}">
-            <span class="rail-update-ver">v0.1.3-rc.final</span>
+            <span class="rail-update-ver">v${esc(version)}</span>
             <span class="rail-update-label">${tx('Check updates')}</span>
           </button>
           <div class="hp-win-controls" aria-label="${tx('Window controls')}">
@@ -5253,32 +5396,52 @@ function mountShell(): void {
         </div>
       </header>
 
-      <nav class="hp-navbar" role="tablist" aria-orientation="horizontal" aria-label="${tx('Primary views')}">
-        ${TABS.map(
-          item => `
-          <button type="button" class="hp-nav-item" id="tab-${item.id}" role="tab"
-            data-tab="${item.id}" aria-controls="pane" aria-selected="${item.id === tab}">
-            ${item.icon}
-            <span>${tx(item.label)}</span>
-            ${item.id === 'Runtimes' ? '<span class="nav-pill" id="nav-badge-runtimes" hidden>0</span>' : ''}
-            ${item.id === 'Setup' ? '<span class="nav-pill" id="nav-badge-setup" hidden>0</span>' : ''}
-            ${item.id === 'Console' ? '<span class="dot live" id="nav-dot-console" hidden></span>' : ''}
-          </button>`,
-        ).join('')}
-      </nav>
+      <div class="hp-body">
+        <aside class="hp-sidebar">
+          <nav class="hp-nav-group" role="tablist" aria-orientation="vertical" aria-label="${tx('Primary views')}">
+            <span class="hp-nav-label">${tx('Command Center')}</span>
+            ${TABS.map(
+              item => `
+              <button type="button" class="hp-nav-item" id="tab-${item.id}" role="tab"
+                data-tab="${item.id}" aria-controls="pane" aria-selected="${item.id === tab}">
+                ${item.icon}
+                <span>${tx(item.label)}</span>
+                ${item.id === 'Runtimes' ? '<span class="nav-pill" id="nav-badge-runtimes" hidden>0</span>' : ''}
+                ${item.id === 'Setup' ? '<span class="nav-pill" id="nav-badge-setup" hidden>0</span>' : ''}
+                ${item.id === 'Console' ? '<span class="dot live" id="nav-dot-console" hidden></span>' : ''}
+                ${item.id === 'WhatsNew' ? '<span class="dot live" id="nav-dot-whatsnew" hidden></span>' : ''}
+              </button>`,
+            ).join('')}
+          </nav>
 
-      <div class="hp-workspace">
-        <main class="canvas" id="canvas">
-          <div class="canvas-inner">
-            <header class="page-head">
-              <h1 class="page-title" id="topbar-title">${tx('Play')}</h1>
-              <p class="page-meta" id="topbar-meta"></p>
-            </header>
-            <div class="update-banner" id="update-banner" role="region" aria-label="${tx('HYPERPORT update')}" hidden></div>
-            <div class="notice" id="notice" role="status" hidden></div>
-            <div id="pane" role="tabpanel"></div>
+          <div class="hp-community-dock" aria-label="${tx('Support & Community')}">
+            <button type="button" class="hp-support-btn" data-action="open-link" data-link="support-zetra">
+              ${icons.kofi}<span>${tx('Support Zetra')}</span>
+            </button>
+            <div class="hp-social-grid">
+              <button type="button" class="hp-social-btn" data-action="open-link" data-link="github">${icons.github}<span>GitHub</span></button>
+              <button type="button" class="hp-social-btn" data-action="open-link" data-link="youtube">${icons.youtube}<span>YouTube</span></button>
+              <button type="button" class="hp-social-btn" data-action="open-link" data-link="discord">${icons.discord}<span>Discord</span></button>
+              <button type="button" class="hp-social-btn" data-action="open-link" data-link="fluxer">${icons.fluxer}<span>Fluxer</span></button>
+            </div>
           </div>
-        </main>
+        </aside>
+
+        <div class="hp-workspace">
+          <main class="canvas" id="canvas">
+            <div class="canvas-inner">
+              <header class="hp-page-head">
+                <div>
+                  <h1 class="page-title" id="topbar-title">${tx('Play')}</h1>
+                  <p class="page-meta" id="topbar-meta"></p>
+                </div>
+              </header>
+              <div class="update-banner" id="update-banner" role="region" aria-label="${tx('HYPERPORT update')}" hidden></div>
+              <div class="notice" id="notice" role="status" hidden></div>
+              <div id="pane" role="tabpanel"></div>
+            </div>
+          </main>
+        </div>
       </div>
 
       <footer class="actionbar">

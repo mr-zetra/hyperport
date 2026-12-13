@@ -917,23 +917,30 @@ fn check_nvme_storage(game_dir: &Path, cache_dir: &Path) -> Check {
     if info.contains("NVMe") {
         Check::new(
             "nvme",
-            "DirectStorage NVMe SSD",
+            "Storage & DirectStorage Tier",
             Status::Ok,
-            format!("Drive {letter}: is an NVMe SSD ({info}). NVMe DirectStorage async decompression queue is ready."),
+            format!("Drive {letter}: is an NVMe SSD ({info}). Full multi-worker DirectStorage async streaming is active."),
         )
-    } else if !info.is_empty() {
+    } else if info.contains("SSD") {
         Check::new(
             "nvme",
-            "DirectStorage NVMe SSD",
+            "Storage & DirectStorage Tier",
+            Status::Ok,
+            format!("Drive {letter}: is a SATA/AHCI SSD ({info}). Balanced DirectStorage streaming queue is ready."),
+        )
+    } else if info.contains("HDD") || !info.is_empty() {
+        Check::new(
+            "nvme",
+            "Storage & DirectStorage Tier",
             Status::Info,
-            format!("Drive {letter}: reports {info}. Move game/cache to an NVMe SSD for fastest DirectStorage streaming."),
+            format!("Drive {letter}: reports {info}. Hyperport tunes DirectStorage concurrency to prevent disk seek stalls; an SSD/NVMe speeds up initial loads."),
         )
     } else {
         Check::new(
             "nvme",
-            "DirectStorage NVMe SSD",
+            "Storage & DirectStorage Tier",
             Status::Info,
-            format!("DirectStorage queue ready for drive {letter}:."),
+            format!("DirectStorage streaming queue ready for drive {letter}:."),
         )
     }
 }

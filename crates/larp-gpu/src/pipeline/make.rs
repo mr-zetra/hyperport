@@ -1770,7 +1770,11 @@ fn start(p: &Arc<Pending>, priority: u8) {
         if new {
             PEAK.fetch_max(WAITING.fetch_add(1, Ordering::Relaxed) + 1, Ordering::Relaxed);
         }
-        AVAILABLE.notify_one();
+        if priority == REQUESTED {
+            AVAILABLE.notify_all();
+        } else {
+            AVAILABLE.notify_one();
+        }
     }
 }
 
@@ -1797,7 +1801,7 @@ fn in_world_requested_cap() -> usize {
     static CAP: OnceLock<usize> = OnceLock::new();
     *CAP.get_or_init(|| {
         let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
-        (logical / 4).clamp(2, 3).max(in_world_worker_cap())
+        (logical / 2).clamp(2, 4).max(in_world_worker_cap())
     })
 }
 
@@ -2277,10 +2281,12 @@ fn workers() -> bool {
                             return;
                         }
                         let bulk = bulk_building();
-                        sync_worker_priority(bulk, &mut current_bulk);
-                        if !bulk {
-                            sync_driver_compiler_priority(false);
-                        } else {
+                        let urgent = bulk
+                            || HAS_REQUESTED.load(Ordering::Relaxed)
+                            || IN_WAIT.load(Ordering::Relaxed) > 0;
+                        sync_worker_priority(urgent, &mut current_bulk);
+                        sync_driver_compiler_priority(urgent);
+                        if bulk {
                             wait_for_commit_headroom(i);
                         }
                         let asked = Instant::now();

@@ -457,8 +457,12 @@ async fn import_vodka_data(
 
 /// Community links the launcher may open. Only these fixed URLs are accepted.
 const COMMUNITY_LINKS: &[(&str, &str)] = &[
+    ("support-zetra", "https://ko-fi.com/zetrax472"),
     ("github", "https://github.com/mr-zetra/hyperport"),
     ("github-releases", "https://github.com/mr-zetra/hyperport/releases"),
+    ("youtube", "https://www.youtube.com/@Zetra-PlaYZ"),
+    ("discord", "https://discord.gg/sxa6xceAxS"),
+    ("fluxer", "https://fluxer.gg/VX93DdcY"),
     ("nvidia-driver", "https://www.nvidia.com/en-us/geforce/drivers/"),
     ("vcredist-x64", "https://aka.ms/vs/17/release/vc_redist.x64.exe"),
     ("vodka-repo", "https://github.com/skuza-oss/vodka"),
