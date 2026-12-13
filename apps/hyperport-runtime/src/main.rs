@@ -65,6 +65,118 @@ fn tune_allocator() {
     }
 }
 
+#[cfg(windows)]
+fn activate_graphics_api() {
+    let api_pref = std::env::var("HYPERPORT_GRAPHICS_API")
+        .or_else(|_| std::env::var("LARP_GRAPHICS_API"))
+        .unwrap_or_else(|_| "dx12".into());
+    if !api_pref.eq_ignore_ascii_case("vulkan") {
+        // SAFETY: setting our own process env before any GPU worker starts.
+        unsafe { std::env::set_var("HYPERPORT_GRAPHICS_BACKEND", "dx12") };
+        return;
+    }
+
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(dir) = std::env::var_os("HYPERPORT_VKD3D_PATH")
+        .or_else(|| std::env::var_os("LARP_VKD3D_PATH"))
+        .filter(|v| !v.is_empty())
+    {
+        candidates.push(PathBuf::from(dir));
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        candidates.push(dir.join("vkd3d-proton"));
+    }
+
+    let Some(vkd3d_dir) = candidates.into_iter().find(|d| d.join("d3d12.dll").is_file()) else {
+        // SAFETY: setting our own process env before any GPU worker starts.
+        unsafe { std::env::set_var("HYPERPORT_GRAPHICS_BACKEND", "dx12-fallback") };
+        return;
+    };
+
+    if std::env::var_os("VKD3D_SHADER_CACHE_PATH").is_none()
+        && let Ok(cfg) = larp_core::Config::load()
+        && let Ok(vk_cache) = cfg.cache_subdir("vkd3d")
+    {
+        // SAFETY: setting our own process env before vkd3d-proton initializes.
+        unsafe { std::env::set_var("VKD3D_SHADER_CACHE_PATH", &vk_cache) };
+    }
+
+    // Enable Vulkan ray-tracing extension support on RTX GPUs unless overridden.
+    let existing_cfg = std::env::var("VKD3D_CONFIG").unwrap_or_default();
+    if !existing_cfg
+        .split([',', ';'])
+        .any(|o| matches!(o.trim(), "dxr" | "dxr11" | "nodxr"))
+    {
+        let next_cfg = if existing_cfg.trim().is_empty() {
+            "dxr11".to_owned()
+        } else {
+            format!("{existing_cfg},dxr11")
+        };
+        // SAFETY: read once by vkd3d-proton when D3D12CreateDevice runs.
+        unsafe { std::env::set_var("VKD3D_CONFIG", next_cfg) };
+    }
+
+    use std::os::windows::ffi::OsStrExt;
+    const LOAD_LIBRARY_SEARCH_DEFAULT_DIRS: u32 = 0x0000_1000;
+    const LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR: u32 = 0x0000_0100;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn LoadLibraryExW(
+            lp_lib_file_name: *const u16,
+            h_file: *mut std::ffi::c_void,
+            dw_flags: u32,
+        ) -> *mut std::ffi::c_void;
+        fn SetDllDirectoryW(lp_path_name: *const u16) -> i32;
+    }
+    #[cfg(target_env = "msvc")]
+    unsafe extern "C" {
+        fn __HrLoadAllImportsForDll(sz_dll: *const std::ffi::c_char) -> i32;
+    }
+
+    let wide = |p: &std::path::Path| -> Vec<u16> {
+        p.as_os_str().encode_wide().chain(std::iter::once(0)).collect()
+    };
+    let dir_w = wide(&vkd3d_dir);
+    let core_path = vkd3d_dir.join("d3d12core.dll");
+    let d3d12_path = vkd3d_dir.join("d3d12.dll");
+    let d3d12_w = wide(&d3d12_path);
+
+    // SAFETY: preloads vkd3d-proton's d3d12core/d3d12 while d3d12.dll is delay-loaded,
+    // binds all d3d12 imports immediately to vkd3d-proton, then restores default search order.
+    unsafe {
+        SetDllDirectoryW(dir_w.as_ptr());
+        if core_path.is_file() {
+            let core_w = wide(&core_path);
+            let _ = LoadLibraryExW(
+                core_w.as_ptr(),
+                std::ptr::null_mut(),
+                LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS,
+            );
+        }
+        let hmod = LoadLibraryExW(
+            d3d12_w.as_ptr(),
+            std::ptr::null_mut(),
+            LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS,
+        );
+        #[cfg(target_env = "msvc")]
+        if !hmod.is_null() {
+            let _ = __HrLoadAllImportsForDll(c"d3d12.dll".as_ptr());
+        }
+        SetDllDirectoryW(std::ptr::null());
+        if !hmod.is_null() {
+            std::env::set_var("HYPERPORT_GRAPHICS_BACKEND", "vkd3d-proton");
+            std::env::set_var("HYPERPORT_LOADED_D3D12", d3d12_path.as_os_str());
+        } else {
+            std::env::set_var("HYPERPORT_GRAPHICS_BACKEND", "dx12-load-error");
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn activate_graphics_api() {}
+
 #[used]
 static BUILD_ID: &str = concat!("HYPERPORT-BUILD-ID:", env!("HYPERPORT_BUILD_ID"), ";");
 
@@ -258,7 +370,10 @@ fn main() -> Result<()> {
             pipelines,
             mode,
             jobs,
-        } => translate::prepare_shaders(paths, pipelines, mode, jobs),
+        } => {
+            activate_graphics_api();
+            translate::prepare_shaders(paths, pipelines, mode, jobs)
+        }
         Command::Run {
             exe,
             unimplemented,
@@ -271,6 +386,9 @@ fn main() -> Result<()> {
             safe_strict,
             title_args,
         } => {
+            if execute {
+                activate_graphics_api();
+            }
             let (env_safe, env_strict) = safe_mode::from_env();
             let is_safe = safe || safe_strict || env_safe || env_strict;
             if execute && !is_safe {

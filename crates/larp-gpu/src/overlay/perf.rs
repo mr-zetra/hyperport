@@ -745,6 +745,13 @@ mod sampler {
             if let Some([rw, rh, ow, oh]) = crate::dlss::dispatch_sizes() {
                 rows.push(line("Render", format!("{rw}x{rh} > {ow}x{oh}"), Tone::Value));
             }
+            let api_short = if crate::host::is_vkd3d_active() || crate::host::on_wine() {
+                "VK"
+            } else {
+                "DX12"
+            };
+            let rebar_short = if crate::host::rebar_active() { "On" } else { "Off" };
+            rows.push(line("API", format!("{api_short} | ReBAR {rebar_short}"), Tone::Value));
             if Size::of(self.toggles) == Size::Simple {
                 if let Some([one, _, _]) = super::frame_lows(self.minute.iter().copied()) {
                     rows.push(line("1% low", rate_and_time(one), Tone::Value));

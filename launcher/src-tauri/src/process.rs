@@ -279,6 +279,8 @@ const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_DUALSENSE",
     "LARP_GRAPHICS_API",
     "HYPERPORT_GRAPHICS_API",
+    "HYPERPORT_VKD3D_PATH",
+    "LARP_VKD3D_PATH",
     "LARP_HEAP_DIRECT",
     "LARP_OBJECT_DIRECT",
     "HYPERPORT_REBAR",
@@ -334,7 +336,7 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     let shader_replace = if !paths.shader_replace.as_os_str().is_empty() {
         if !paths.shader_replace.is_dir() {
             anyhow::bail!(
-                "The configured shader-replace folder does not exist: {}. Extract the full vodka-win64.zip archive or fix Shader Replacements in Settings -> Advanced.",
+                "The configured shader-replace folder does not exist: {}. Extract the full Hyperport-win64.zip archive or fix Shader Replacements in Settings -> Advanced.",
                 paths.shader_replace.display()
             );
         }
@@ -351,6 +353,34 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
         );
     };
     child.env("LARP_SHADER_REPLACE", &dir).env("HYPERPORT_SHADER_REPLACE", dir);
+    let launch = &config.launch;
+    let graphics_api = if launch.graphics_api.eq_ignore_ascii_case("vulkan") {
+        "vulkan"
+    } else {
+        "dx12"
+    };
+    child
+        .env("HYPERPORT_GRAPHICS_API", graphics_api)
+        .env("LARP_GRAPHICS_API", graphics_api);
+    if graphics_api == "vulkan" {
+        if let Some(vkd3d_dir) = resolve_runtime_dir(root, &paths.game_dir, "vkd3d-proton", "d3d12.dll") {
+            child.env("HYPERPORT_VKD3D_PATH", vkd3d_dir);
+        }
+    }
+    let rebar = if matches!(launch.resizable_bar.to_ascii_lowercase().as_str(), "on" | "test" | "1" | "true") {
+        child
+            .env("LARP_HEAP_DIRECT", "1")
+            .env("LARP_OBJECT_DIRECT", "1");
+        "on"
+    } else {
+        "off"
+    };
+    child.env("HYPERPORT_REBAR", rebar);
+    if matches!(launch.virtual_memory.as_str(), "balanced" | "high") {
+        child.env("HYPERPORT_VIRTUAL_MEMORY", &launch.virtual_memory);
+    } else {
+        child.env("HYPERPORT_VIRTUAL_MEMORY", "auto");
+    }
     if kind == Kind::Shaders {
         return Ok(child);
     }
@@ -545,28 +575,6 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     if let Some(cap) = launch.dstorage_cache_gb {
         child.env("LARP_DSTORAGE_CACHE_GB", cap.to_string());
     }
-    if matches!(launch.virtual_memory.as_str(), "balanced" | "high") {
-        child.env("HYPERPORT_VIRTUAL_MEMORY", &launch.virtual_memory);
-    } else {
-        child.env("HYPERPORT_VIRTUAL_MEMORY", "auto");
-    }
-    let graphics_api = if launch.graphics_api.eq_ignore_ascii_case("vulkan") {
-        "vulkan"
-    } else {
-        "dx12"
-    };
-    child
-        .env("HYPERPORT_GRAPHICS_API", graphics_api)
-        .env("LARP_GRAPHICS_API", graphics_api);
-    let rebar = if matches!(launch.resizable_bar.to_ascii_lowercase().as_str(), "on" | "test" | "1" | "true") {
-        child
-            .env("LARP_HEAP_DIRECT", "1")
-            .env("LARP_OBJECT_DIRECT", "1");
-        "on"
-    } else {
-        "off"
-    };
-    child.env("HYPERPORT_REBAR", rebar);
     child.env("LARP_DSTORAGE_NVME", if launch.dstorage_nvme { "1" } else { "0" });
 
     child
@@ -737,8 +745,21 @@ impl Runner {
             crate::discord::sync(true, &config.launch.discord_app_id, true);
         }
         thread::spawn(move || {
+            let api_label = if config.launch.graphics_api.eq_ignore_ascii_case("vulkan") {
+                "Vulkan (Experimental)"
+            } else {
+                "DirectX 12 (Primary)"
+            };
+            let rebar_label = if matches!(
+                config.launch.resizable_bar.to_ascii_lowercase().as_str(),
+                "on" | "test" | "1" | "true"
+            ) {
+                "On"
+            } else {
+                "Off"
+            };
             output.note(format!(
-                "{} • {}",
+                "{} • {} | API: {api_label} | ReBAR: {rebar_label}",
                 kind.label(),
                 config.paths.larp_exe.display()
             ));

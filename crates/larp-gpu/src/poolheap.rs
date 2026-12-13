@@ -540,7 +540,7 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
     let tier = options.TiledResourcesTier.0;
     // (Measured on Windows NVIDIA only: AMD and Wine keep the placed layout
     // until they are tried, CONTRIBUTING.md Rule 2.)
-    let tiled = alias_tiled() && one_heap && tier >= D3D12_TILED_RESOURCES_TIER_2.0 && !host.is_amd() && !crate::host::on_wine();
+    let tiled = alias_tiled() && one_heap && tier >= D3D12_TILED_RESOURCES_TIER_2.0 && !host.is_amd() && !crate::host::using_vkd3d();
     let mut ones: Vec<One> = Vec::new();
     let mut by_page: HashMap<[usize; 2], Vec<usize>> = HashMap::new();
     // Each member's pages, in address order, each once.

@@ -305,7 +305,7 @@ export const launchFields: LaunchFieldMeta[] = [
   {
     key: 'graphicsApi',
     label: 'Graphics API',
-    description: 'DirectX 12 is primary and best supported. Vulkan requires the Vulkan Runtime and is experimental.',
+    description: 'DirectX 12 is Primary and best supported. Vulkan (Experimental) runs through vkd3d-proton (install under Runtimes).',
     control: 'segmented',
     choices: [
       ['dx12', 'DirectX 12 (Primary)'],
@@ -469,6 +469,8 @@ export const keybindGroups: KeybindGroupMeta[] = [
 /** Player-facing primary Graphics tab fields (in clean player priority order). */
 export const graphicsTabFields: string[] = [
   'console',
+  'graphicsApi',
+  'resizableBar',
   'display_mode',
   'hdr',
   'resolution',
@@ -516,8 +518,6 @@ export const gameTabPathKeys: (keyof Paths)[] = ['gameDir', 'larpExe', 'dataDir'
 
 /** Advanced tuning fields moved cleanly out of everyday tabs. */
 export const advancedEngineFields: string[] = [
-  'graphicsApi',
-  'resizableBar',
   'dstorageNvme',
   'dlssPreset',
   'dlssInt8',

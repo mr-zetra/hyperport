@@ -84,7 +84,7 @@ static MADE: OnceLock<Mutex<Made>> = OnceLock::new();
 /// Makes the title's samplers in their order. Called right after the device
 /// is made, before anything else has a static sampler.
 pub(crate) fn prime(device: &ID3D12Device) {
-    if crate::host::on_wine() || !nvidia(device) {
+    if crate::host::using_vkd3d() || !nvidia(device) {
         return;
     }
     let mut roots = Vec::with_capacity(TITLE.len());

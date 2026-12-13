@@ -1423,7 +1423,7 @@ dependencies = [
 
 [[package]]
 name = "hyperport-launcher"
-version = "0.1.3-rc.2"
+version = "0.1.3-rc.3"
 dependencies = [
  "anyhow",
  "reqwest 0.12.28",

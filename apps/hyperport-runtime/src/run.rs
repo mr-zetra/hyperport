@@ -61,22 +61,43 @@ pub fn run(
             .or_else(|_| std::env::var("LARP_GRAPHICS_API"))
             .unwrap_or_else(|_| "dx12".into());
         let vk_ver = probe_vulkan_version();
+        let (backend_label, loaded_d3d12) = larp_gpu::graphics_backend_report();
+        let rebar_on = larp_gpu::rebar_active();
         if api_pref.eq_ignore_ascii_case("vulkan") {
-            match &vk_ver {
-                Some(ver) => tracing::info!(
-                    vulkan = %ver,
-                    "graphics api: Vulkan (Experimental) requested; driver supports Vulkan {ver}; bridging via primary Direct3D 12 command path"
-                ),
-                None => tracing::warn!(
-                    "graphics api: Vulkan (Experimental) requested but vulkan-1.dll not found; using Direct3D 12 (Primary)"
-                ),
+            if larp_gpu::is_vkd3d_active() {
+                tracing::info!(
+                    vulkan = vk_ver.as_deref().unwrap_or("driver-ok"),
+                    backend = backend_label,
+                    d3d12 = %loaded_d3d12,
+                    rebar = rebar_on,
+                    "graphics api: Vulkan (Experimental) active via vkd3d-proton"
+                );
+            } else {
+                let backend_state = std::env::var("HYPERPORT_GRAPHICS_BACKEND").unwrap_or_default();
+                tracing::warn!(
+                    vulkan = vk_ver.as_deref().unwrap_or("unavailable"),
+                    reason = if backend_state == "dx12-fallback" {
+                        "vkd3d-proton (d3d12.dll) not installed in Runtimes yet"
+                    } else if vk_ver.is_none() {
+                        "vulkan-1.dll not found"
+                    } else {
+                        "vkd3d-proton DLL failed to bind"
+                    },
+                    "graphics api: Vulkan (Experimental) requested; using DirectX 12 (Primary) fallback"
+                );
             }
         } else {
             tracing::info!(
                 vulkan = vk_ver.as_deref().unwrap_or("unavailable"),
-                "graphics api: Direct3D 12 (Primary) active"
+                backend = backend_label,
+                rebar = rebar_on,
+                "graphics api: DirectX 12 (Primary) active"
             );
         }
+        println!(
+            "graphics       {backend_label} | ReBAR: {}",
+            if rebar_on { "On (Direct Upload)" } else { "Off (Copy Queue)" }
+        );
         let vm_mode = std::env::var("HYPERPORT_VIRTUAL_MEMORY").unwrap_or_else(|_| "auto".into());
         let rebar_mode = std::env::var("HYPERPORT_REBAR").unwrap_or_else(|_| "off".into());
         if let Some((total_ram, _, _, avail_commit, total_commit)) = larp_gpu::system_virtual_memory() {
