@@ -300,7 +300,7 @@ const PACKAGES: &[Package] = &[
     },
 ];
 
-#[derive(Clone, Copy, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 enum State {
     Verified,
     Installed,
@@ -361,7 +361,9 @@ fn verify(actual: &str, expected: &str, file: &str) -> Result<()> {
 fn status(root: &Path, package: &Package) -> Status {
     let dir = root.join(package.folder);
     let saved_versions = load_version_state(root);
-    let updated_override = saved_versions.versions.contains_key(package.id);
+    let updated_override = saved_versions.versions.get(package.id).is_some_and(|ver| {
+        package.id != "agility" || ver.starts_with("1.620.")
+    });
     let mut missing = Vec::new();
     let mut mismatched = Vec::new();
     for member in package.members {
@@ -578,6 +580,10 @@ pub fn install(app: &AppHandle, root: &Path, id: Option<&str>) -> Result<()> {
         if current.status != State::Verified {
             install_one(app, &client, root, package, &current)?;
         }
+        let mut state = load_version_state(root);
+        if state.versions.remove(id).is_some() {
+            let _ = save_version_state(root, &state);
+        }
         return Ok(());
     }
     let mut errors = Vec::new();
@@ -635,7 +641,11 @@ pub fn import(app: &AppHandle, root: &Path, id: &str, files: &[PathBuf]) -> Resu
 
 #[derive(Clone, Copy)]
 enum UpstreamSpec {
-    Nuget { package: &'static str, release_page: &'static str },
+    Nuget {
+        package: &'static str,
+        release_page: &'static str,
+        major_minor_prefix: Option<&'static str>,
+    },
     GitHubRelease { repo: &'static str, asset_prefix: &'static str },
     GitHubTag { repo: &'static str, raw_subpath: &'static str },
 }
@@ -653,6 +663,7 @@ const PACKAGE_UPSTREAMS: &[PackageUpstream] = &[
         spec: UpstreamSpec::Nuget {
             package: "microsoft.direct3d.d3d12",
             release_page: "https://www.nuget.org/packages/Microsoft.Direct3D.D3D12",
+            major_minor_prefix: Some("1.620."),
         },
     },
     PackageUpstream {
@@ -832,7 +843,7 @@ fn check_single_upstream(
     };
 
     match upstream.spec {
-        UpstreamSpec::Nuget { package, release_page } => {
+        UpstreamSpec::Nuget { package, release_page, major_minor_prefix } => {
             let url = format!("https://api.nuget.org/v3-flatcontainer/{package}/index.json");
             let body = match client.get(&url).send().and_then(|r| r.error_for_status()).and_then(|r| r.text()) {
                 Ok(t) => t,
@@ -842,16 +853,8 @@ fn check_single_upstream(
                 Ok(v) => v,
                 Err(e) => return base(format!("NuGet parse failed: {e}")),
             };
-            let Some(latest_raw) = idx
-                .versions
-                .iter()
-                .rev()
-                .find(|v| !v.contains('-'))
-                .or_else(|| idx.versions.last())
-                .cloned()
-            else {
-                return base("No NuGet versions found".into());
-            };
+            let latest_raw = select_compatible_nuget_version(&idx.versions, major_minor_prefix)
+                .unwrap_or_else(|| upstream.pinned_version.to_owned());
             let latest = normalize_version_str(&latest_raw);
             RuntimeUpdateStatus {
                 id: pkg.id.to_owned(),
@@ -1012,6 +1015,21 @@ fn is_trusted_runtime_url(url: &str) -> bool {
         || url.starts_with("https://sdk.lunarg.com/")
 }
 
+fn select_compatible_nuget_version(versions: &[String], major_minor_prefix: Option<&str>) -> Option<String> {
+    let compatible = |v: &&String| !v.contains('-') && major_minor_prefix.is_none_or(|p| v.starts_with(p));
+    versions
+        .iter()
+        .rev()
+        .find(compatible)
+        .or_else(|| {
+            versions
+                .iter()
+                .rev()
+                .find(|v| major_minor_prefix.is_none_or(|p| v.starts_with(p)))
+        })
+        .cloned()
+}
+
 pub fn update_latest(
     app: &AppHandle,
     root: &Path,
@@ -1023,6 +1041,9 @@ pub fn update_latest(
         is_trusted_runtime_url(download_url),
         "Refused untrusted runtime download URL: {download_url}"
     );
+    if id == "agility" && !normalize_version_str(version).starts_with("1.620.") {
+        bail!("Agility SDK {version} requires a different D3D12SDKVersion ABI; Hyperport.exe expects 1.620.x.");
+    }
     let package = lookup(id)?;
     let dir = root.join(package.folder);
     fs::create_dir_all(&dir)?;
@@ -1156,5 +1177,35 @@ mod tests {
         assert!(stage("modified".as_bytes(), temp.path(), &member).is_err());
         assert_eq!(fs::read_to_string(old).unwrap(), "original");
         assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn agility_version_filter_blocks_incompatible_major_minor() {
+        let versions = vec![
+            "1.618.5".into(),
+            "1.620.2".into(),
+            "1.620.3-preview".into(),
+            "1.621.0".into(),
+        ];
+        assert_eq!(
+            select_compatible_nuget_version(&versions, Some("1.620.")).as_deref(),
+            Some("1.620.2")
+        );
+    }
+
+    #[test]
+    fn incompatible_agility_version_override_is_flagged_for_repair() {
+        let temp = tempfile::tempdir().unwrap();
+        let agility = lookup("agility").unwrap();
+        fs::create_dir_all(temp.path().join("D3D12")).unwrap();
+        fs::write(temp.path().join("D3D12/D3D12Core.dll"), b"1.621.0-dll").unwrap();
+        fs::write(temp.path().join("D3D12/LICENSE.txt"), b"license").unwrap();
+        let mut state = VersionState::default();
+        state.versions.insert("agility".into(), "1.621.0".into());
+        save_version_state(temp.path(), &state).unwrap();
+
+        let checked = status(temp.path(), agility);
+        assert_eq!(checked.status, State::Installed);
+        assert!(checked.mismatched.contains(&"D3D12Core.dll"));
     }
 }

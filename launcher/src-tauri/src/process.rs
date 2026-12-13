@@ -1154,7 +1154,17 @@ fn diagnose_run(kind: Kind, code: Option<i32>, panic: Option<&str>, crash_tail: 
         78 => {
             "Unsupported GPU (exit 78): Your GPU does not support DirectX 12 Hardware Ray Tracing (DXR), which GTA VI requires (RTX 20-series / RX 6000-series or newer).".into()
         }
-        _ => format!("{} ended with exit code {raw} ({hex:#010x})", kind.label()),
+        _ => {
+            let lower_tail = crash_tail.to_ascii_lowercase();
+            if lower_tail.contains("0x887e0003") || lower_tail.contains("d3d12 sdk version configuration") {
+                format!(
+                    "{} stopped: D3D12 Agility SDK version mismatch (0x887E0003). Open Runtimes and Repair Direct3D 12 Agility SDK 1.620.2.",
+                    kind.label()
+                )
+            } else {
+                format!("{} ended with exit code {raw} ({hex:#010x})", kind.label())
+            }
+        }
     }
 }
 
@@ -1344,6 +1354,10 @@ mod tests {
     #[test]
     fn cpp_exceptions_show_what_was_thrown() {
         let tail = "unhandled exception 0xe06d7363 at KERNELBASE.dll+0xc569a (C++ .J = 0x887e0003 thrown)\ntitle said: D3D12 XDXR Error:";
+        assert!(diagnose_run(Kind::Play, Some(0xE06D_7363_u32 as i32), None, tail).contains("Agility SDK"));
+        let exit1 = diagnose_run(Kind::Shaders, Some(1), None, "ERROR larp_gpu::host: error=The D3D12 SDK version configuration of the host exe is invalid. (0x887E0003)");
+        assert!(exit1.contains("0x887E0003") && exit1.contains("1.620.2"), "{exit1}");
+        assert!(repair_options_for_error(&exit1).iter().any(|r| r.action == "open-runtimes"));
         let message = diagnose_run(Kind::Play, Some(0xE06D_7363_u32 as i32), None, tail);
         assert!(message.contains("0xE06D7363"), "{message}");
         assert!(message.contains("D3D12 XDXR Error:"), "{message}");
