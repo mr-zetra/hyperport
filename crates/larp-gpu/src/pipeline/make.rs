@@ -1942,19 +1942,27 @@ fn avail_memory_headroom() -> Option<(u64, u64)> {
 /// [`effective_compile_slots`]).
 const COMMIT_LOW_BYTES: u64 = 2 << 30;
 const COMMIT_RESUME_BYTES: u64 = 3 << 30;
-/// Physical free RAM floor for bulk compilation throttling so 16 GB PCs with
-/// healthy ~2.5-3.5 GiB free RAM + abundant commit are not needlessly starved.
+/// Physical free RAM floor when virtual commit headroom is below [`COMMIT_SAFE_PHYS_BYTES`].
 const PHYS_LOW_BYTES: u64 = 1536 << 20;
 const PHYS_RESUME_BYTES: u64 = 2 << 30;
+/// Critical physical RAM floor that throttles bulk compile regardless of commit headroom.
+const PHYS_CRITICAL_BYTES: u64 = 512 << 20;
+/// Virtual commit threshold above which Windows standby-cached physical RAM (~1.5 GiB)
+/// is normal on 16 GB PCs and should not throttle startup PSO pre-warming.
+const COMMIT_SAFE_PHYS_BYTES: u64 = 4 << 30;
 /// The workers that keep compiling while memory headroom is low.
 const THROTTLED_WORKERS: usize = 2;
 
 pub(crate) fn headroom_is_low(commit: u64, phys: u64) -> bool {
-    commit < COMMIT_LOW_BYTES || phys < PHYS_LOW_BYTES
+    commit < COMMIT_LOW_BYTES
+        || phys < PHYS_CRITICAL_BYTES
+        || (commit < COMMIT_SAFE_PHYS_BYTES && phys < PHYS_LOW_BYTES)
 }
 
 pub(crate) fn headroom_recovered(commit: u64, phys: u64) -> bool {
-    commit >= COMMIT_RESUME_BYTES && phys >= PHYS_RESUME_BYTES
+    commit >= COMMIT_RESUME_BYTES
+        && phys >= PHYS_CRITICAL_BYTES
+        && (commit >= COMMIT_SAFE_PHYS_BYTES || phys >= PHYS_RESUME_BYTES)
 }
 
 /// How many of `max_threads` offline compile threads (`larp` `translate` /
@@ -2399,11 +2407,14 @@ mod tests {
         assert_eq!(effective_compile_slots(0, None), 1);
         assert_eq!(effective_compile_slots(0, Some(0)), 1);
 
-        // 16 GB PC with 3.0 GiB free RAM & 29 GiB commit must NOT throttle.
+        // 16 GB PC with Windows standby cache (1532 MiB free RAM, 28 GiB commit) must NOT throttle.
+        assert!(!headroom_is_low(28 * GIB, 1532 << 20));
         assert!(!headroom_is_low(29 * GIB, 3 * GIB));
         assert!(headroom_is_low(COMMIT_LOW_BYTES - 1, 4 * GIB));
-        assert!(headroom_is_low(16 * GIB, PHYS_LOW_BYTES - 1));
+        assert!(headroom_is_low(16 * GIB, PHYS_CRITICAL_BYTES - 1));
+        assert!(headroom_is_low(3 * GIB, PHYS_LOW_BYTES - 1));
         assert!(headroom_recovered(COMMIT_RESUME_BYTES, PHYS_RESUME_BYTES));
+        assert!(headroom_recovered(COMMIT_SAFE_PHYS_BYTES, PHYS_CRITICAL_BYTES));
         assert!(!headroom_recovered(COMMIT_RESUME_BYTES - 1, PHYS_RESUME_BYTES));
         assert!(!headroom_recovered(COMMIT_RESUME_BYTES, PHYS_RESUME_BYTES - 1));
     }

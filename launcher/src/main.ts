@@ -4564,20 +4564,22 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
  * ============================================================================ */
 
 const BUILTIN_WHATS_NEW = {
-  version: '0.1.4-rc.2',
+  version: '0.1.4-rc.3',
   launcherNotes: [
-    'Added 1-click **Send Report** in Console toolbar: creates a sanitized diagnostic ZIP, copies a Markdown system & error summary to clipboard, and opens GitHub Issues cleanly',
-    'Upgraded **1024 MB Compact** (`keptMipsMb: 128`, High VM) and **2048 MB Balanced** (`keptMipsMb: 256`, Balanced VM) 3-Memory heap presets alongside Auto',
-    'Dual-channel **What’s New** workstation shows Latest Stable & Test RC tracks + developer changelogs without startup popups',
+    'Verified 1-click **Send Report** in Console toolbar: bundles sanitized hardware, runtime versions, logs, and crash summaries into a ZIP + clipboard Markdown and opens GitHub Issues cleanly',
+    'Preserves `1024 MB Compact` (`keptMipsMb: 128`, High VM), `2048 MB Balanced` (`keptMipsMb: 256`, Balanced VM), and **Auto** 3-Memory heap presets plus Latest Stable / Test RC update checks',
+    'Windowed **Hyperport Launcher** workstation keeps Borderless / Fullscreen / Windowed display selection strictly for `Hyperport.exe`',
   ],
   clientNotes: [
-    'Added `Figures::residency_target()` (`cardmem.rs`) for 6–8 GB NVIDIA RTX GPUs so adaptive distant-band thinning & kept-mip trims engage BEFORE DXGI spills `1.0+ GB` to PCIe shared RAM',
-    'Reworked `heaps::trim_idle_card_spare()` (`heaps.rs`) with `1.5s` pressure reclaim (`SPARE_IDLE_PRESSURE_MS`) releasing all fragmented idle `Card` & `CardTilesFixed` blocks back to DXGI under pressure',
-    'Updated `mips::Store::trim()` and texheap compaction pressure to free stale kept textures before `dropped` evictions spike `1% low` frametimes',
+    'Added GPU **Letterbox Motion-Vector Sanitizer** (`dlssfg.rs`): compute pass detects symmetric top/bottom cinematic black bars and zeroes underlying motion vectors across **DLSS-G / MFG**, **FSR-FG**, and **XeSS-FG** without stalling the CPU',
+    'Added **`camera_cut()` temporal reset** (`dlssfg.rs`, `xefg.rs`) detecting position teleports (`> 12 m`), angle snaps (`> 45 deg`), and FOV jumps (`> 0.14 rad`) across cinematic shot cuts',
+    'Fixed **single-plane `BUFFER_HUDLESS` tagging** (`dlssfg.rs`): omits duplicate `HUDLessColor` when `_over.is_empty()` (`Series X`), eliminating zero UI-diff edge warping across cinematic black bars & HUD overlays while saving a full backbuffer copy per frame',
+    'Fixed **PSO bulk-compile headroom throttling** (`pipeline/make.rs`): Windows standby-cached physical RAM (`~1.5 GiB`) with abundant virtual commit (`28+ GiB`) no longer starves background PSO workers down to 2 threads during startup',
   ],
   fixes: [
-    'Directly targets the `1.0 GB` shared-RAM spill, `dropped=435` evictions, and `1% low: 9 fps (113–151 ms)` hitches measured in `v0.1.4-rc.1.5`',
-    'Includes `v0.1.4-rc.1.5` Safe Mode FG/MFG preservation (`2×`–`6×`), `v0.1.4-rc.1` PSO P-core wake-all boost, DirectStorage tier scaling (`NVMe` / `SATA SSD` / `HDD`), and `LARP_MIP_BIAS=auto-soft`',
+    'Fixes **cinematic mode black-bar flickering & horizontal border smearing** seen with DLSS-G / MFG on Series X (`hudless=false` + zeroed letterbox MVs + camera-cut resets)',
+    'Targets the **`2.99s` world-entry and `12.88s` mid-drive `pso_wait_ms` stalls** seen when background PSO pre-warming was throttled early on 16 GB Windows 11 PCs',
+    'Includes all `v0.1.4-rc.2` VRAM residency (`cardmem::residency_target()`, proactive `heaps::trim_idle_card_spare()`, `mips::Store::trim()`), `v0.1.4-rc.1.5` Safe Mode FG/MFG preservation, and `v0.1.4-rc.1` P-core PSO / DirectStorage / Pure DX12 + ReBAR optimizations',
   ],
   contributors: ['Zetra (mr-zetra)', 'Special Thanks: skuza-oss/vodka, larpcity/larp, Androtim/MiniXS'],
 }

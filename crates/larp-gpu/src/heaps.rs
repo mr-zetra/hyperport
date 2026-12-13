@@ -496,6 +496,7 @@ fn release(kind: Kind, released: Option<Heap>) {
     }
 }
 
+#[cfg(test)]
 fn spare_idle(empty_since: Option<u64>, now: u64) -> bool {
     spare_idle_for(empty_since, now, false)
 }

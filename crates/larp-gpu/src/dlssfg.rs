@@ -78,16 +78,8 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Once, OnceLock};
 use std::time::{Duration, Instant};
 
-use windows::Win32::Graphics::Direct3D12::{
-    D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_FENCE_FLAG_NONE, D3D12_HEAP_FLAG_NONE, D3D12_HEAP_PROPERTIES,
-    D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_DESC, D3D12_RESOURCE_DIMENSION_TEXTURE2D,
-    D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_FLAG_NONE,
-    D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-    D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET,
-    D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATES, ID3D12CommandAllocator, ID3D12Fence,
-    ID3D12GraphicsCommandList, ID3D12Resource,
-};
-use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT, DXGI_SAMPLE_DESC};
+use windows::Win32::Graphics::Direct3D12::*;
+use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::IDXGISwapChain3;
 use windows::core::Interface;
 
@@ -603,24 +595,40 @@ fn texture(desc: &D3D12_RESOURCE_DESC, state: D3D12_RESOURCE_STATES) -> Option<I
 fn input_copies(depth: &ID3D12Resource, vectors: &ID3D12Resource) -> Option<Arc<InputCopies>> {
     let (depth_desc, depth_key) = describe(depth);
     let (vectors_desc, vectors_key) = describe(vectors);
-    // As the title's, less what only its own use needs: a copy is written
-    // by copies and read by the feature.
-    let like = |mut desc: D3D12_RESOURCE_DESC| {
+    let like_depth = |mut desc: D3D12_RESOURCE_DESC| {
         desc.Alignment = 0;
         desc.Flags &= D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
         desc
     };
-    let made_for = [like(depth_desc), like(vectors_desc)];
+    let mut vec_desc = like_depth(vectors_desc);
+    let want_uav = (vectors_desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL).0 == 0
+        && vectors_desc.SampleDesc.Count <= 1
+        && mv_typed_uav_format(vectors_desc.Format)
+            .and_then(|(uav_fmt, _)| crate::host::host().map(|h| supports_typed_uav(&h.device, uav_fmt)))
+            .unwrap_or(false);
+    if want_uav {
+        vec_desc.Flags |= D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+    }
+    let made_for = [like_depth(depth_desc), vec_desc];
     let mut pool = held(&COPIES);
     let replace = match copy_slot(&pool, |copies| copies.made_for == made_for)? {
         CopySlot::Reuse(index) => return Some(pool[index].clone()),
         CopySlot::Replace(index) => Some(index),
         CopySlot::New => None,
     };
+    let depth_tex = texture(&made_for[0], INPUT_REST)?;
+    let (vectors_tex, actual_vec_desc) = match texture(&made_for[1], INPUT_REST) {
+        Some(t) => (t, made_for[1]),
+        None if want_uav => {
+            let fallback = like_depth(vectors_desc);
+            (texture(&fallback, INPUT_REST)?, fallback)
+        }
+        None => return None,
+    };
     let made = Arc::new(InputCopies {
-        depth: texture(&made_for[0], INPUT_REST)?,
-        vectors: texture(&made_for[1], INPUT_REST)?,
-        made_for,
+        depth: depth_tex,
+        vectors: vectors_tex,
+        made_for: [made_for[0], actual_vec_desc],
     });
     COPIES_MADE.fetch_add(1, Relaxed);
     tracing::debug!(
@@ -747,21 +755,26 @@ pub(crate) struct XefgInputs {
     pub(crate) camera: Option<([[f32; 4]; 4], [[f32; 4]; 4])>,
 }
 
+static XEFG_EARLIER: Mutex<Option<View>> = Mutex::new(None);
+
 /// The inputs of the last frame submitted, taken. Our copies rest in [`INPUT_REST`] between lists.
 pub(crate) fn take_for_xefg() -> Option<XefgInputs> {
     let i = held(&SUBMITTED).take()?;
-    let camera = i
-        .camera
-        .as_ref()
-        .and_then(|c| View::of(c, &i))
-        .map(|v| (single(&v.from_world), single(&v.to_clip)));
+    let view = i.camera.as_ref().and_then(|c| View::of(c, &i));
+    let mut earlier = held(&XEFG_EARLIER);
+    let cut = match (view.as_ref(), earlier.as_ref()) {
+        (Some(now), Some(prev)) => camera_cut(prev, now),
+        _ => false,
+    };
+    *earlier = view;
+    let camera = view.map(|v| (single(&v.from_world), single(&v.to_clip)));
     Some(XefgInputs {
         depth: i.copies.depth.clone(),
         vectors: i.copies.vectors.clone(),
         vectors_size: i.vectors_size,
         vectors_scale: i.vectors_scale,
         jitter: i.jitter,
-        reset: i.reset,
+        reset: i.reset || cut,
         depth_inverted: i.depth_inverted,
         vectors_jittered: i.vectors_jittered,
         vectors_at_output: i.vectors_at_output,
@@ -1469,7 +1482,7 @@ pub(crate) fn present(
         give_up(generator, format_args!("no textures for the generated frames"));
         return aside(p, failed);
     };
-    let reset = p.anew || inputs.reset || p.earlier.is_none();
+    let reset = p.anew || inputs.reset || p.earlier.is_none_or(|b| camera_cut(&b, &view));
     let mut feature = p.feature.clone().filter(|f| f.made_for == wanted);
     let mut made = None;
     // Why the generation failed, if it did.
@@ -1506,6 +1519,16 @@ pub(crate) fn present(
                 D3D12_RESOURCE_STATE_COPY_DEST,
                 D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
             )]);
+            sanitize_letterbox_vectors(
+                host,
+                list,
+                &pictures.kept,
+                size,
+                format,
+                &inputs.copies.vectors,
+                INPUT_REST,
+                inputs.vectors_size,
+            );
             if let Some(feature) = &feature {
                 let to_write: Vec<_> = pictures
                     .generated
@@ -1664,7 +1687,7 @@ fn streamline_frame(
     host: &Host,
     swap_chain: &IDXGISwapChain3,
     shown: &crate::resource::HostTexture,
-    _over: &[Over],
+    over: &[Over],
     size: [u32; 2],
     window: [u32; 2],
     format: DXGI_FORMAT,
@@ -1740,7 +1763,7 @@ fn streamline_frame(
     if focus_regained {
         *earlier = None;
     }
-    let reset = inputs.reset || earlier.is_none();
+    let reset = inputs.reset || earlier.is_none_or(|b| camera_cut(&b, &view));
     let before = earlier.unwrap_or(view);
     let [right, up, forward, position] = view.axes();
     let scale = |v: f32| if v == 0.0 { 1.0 } else { v };
@@ -1777,16 +1800,21 @@ fn streamline_frame(
         *side = Presenting::new(host, swap_chain, (window, format));
     }
     let Some(p) = side.as_mut() else { return off(&mut earlier, &FAILED[Generator::Dlss.index()], "presenting_new") };
-    // The HUD-less colour, at the back buffer's size: the title's picture
-    // before its interface planes and our panel go over it (a copy where it
-    // has the window's size, drawn stretched where not). With it DLSS-G
-    // leaves the interface and the panel out of what it moves.
-    let hudless: Option<ID3D12Resource> = if size == window {
+    // Tag HUD-less colour only when true separate UI planes (`over`) exist.
+    // On single-plane paths (e.g. Series X), `shown.texture` already contains
+    // HUD + cinematic letterbox bars: tagging an identical copy as `HUDLess`
+    // yields an empty diff mask and makes Streamline optical-flow smear across
+    // letterbox borders. Still allocate `kept` when Frame Warp needs a target.
+    let stretch = size != window;
+    let tag_hudless_enabled = use_hudless_tag(over.len());
+    let want_hudless_copy = tag_hudless_enabled || (!stretch && crate::framewarp::with_fg_active());
+    let hudless: Option<ID3D12Resource> = if !want_hudless_copy {
+        None
+    } else if !stretch {
         p.pictures_for(size, format, 0, &[]).map(|pictures| pictures.kept.clone())
     } else {
         sl_stretched(p, window, format)
     };
-    let stretch = size != window;
     let mut tagged = false;
     let mut warped_for_present: Option<ID3D12Resource> = None;
     let ran = p.run(host, |list| {
@@ -1801,6 +1829,16 @@ fn streamline_frame(
                     list.ResourceBarrier(&[transition(kept, PICTURE_REST, D3D12_RESOURCE_STATE_RENDER_TARGET)]);
                     crate::planes::record(host, list, kept, window, format, &shown.texture, format, false);
                     list.ResourceBarrier(&[transition(kept, D3D12_RESOURCE_STATE_RENDER_TARGET, PICTURE_REST)]);
+                    sanitize_letterbox_vectors(
+                        host,
+                        list,
+                        &shown.texture,
+                        size,
+                        format,
+                        &inputs.copies.vectors,
+                        INPUT_REST,
+                        inputs.vectors_size,
+                    );
                     crate::barriers::record_textures(list, &unread);
                 } else {
                     let (read, unread) = crate::barriers::bracket(shown, crate::barriers::ACCESS_COPY_SOURCE);
@@ -1835,7 +1873,34 @@ fn streamline_frame(
                     if fw_src.is_some() {
                         warped_for_present = Some(kept.clone());
                     }
+                    let (mv_read, mv_unread) = crate::barriers::bracket(shown, crate::barriers::ACCESS_SHADER_RESOURCE);
+                    crate::barriers::record_textures(list, &mv_read);
+                    sanitize_letterbox_vectors(
+                        host,
+                        list,
+                        &shown.texture,
+                        size,
+                        format,
+                        &inputs.copies.vectors,
+                        INPUT_REST,
+                        inputs.vectors_size,
+                    );
+                    crate::barriers::record_textures(list, &mv_unread);
                 }
+            } else {
+                let (mv_read, mv_unread) = crate::barriers::bracket(shown, crate::barriers::ACCESS_SHADER_RESOURCE);
+                crate::barriers::record_textures(list, &mv_read);
+                sanitize_letterbox_vectors(
+                    host,
+                    list,
+                    &shown.texture,
+                    size,
+                    format,
+                    &inputs.copies.vectors,
+                    INPUT_REST,
+                    inputs.vectors_size,
+                );
+                crate::barriers::record_textures(list, &mv_unread);
             }
         }
         let extent = |w: u32, h: u32| crate::streamline::Extent { top: 0, left: 0, width: w, height: h };
@@ -1852,11 +1917,15 @@ fn streamline_frame(
                 state: INPUT_REST.0 as u32,
                 extent: extent(inputs.vectors_size[0], inputs.vectors_size[1]),
             },
-            hudless.as_ref().map(|kept| crate::streamline::Tag {
-                texture: kept,
-                state: PICTURE_REST.0 as u32,
-                extent: extent(window[0], window[1]),
-            }),
+            if tag_hudless_enabled {
+                hudless.as_ref().map(|kept| crate::streamline::Tag {
+                    texture: kept,
+                    state: PICTURE_REST.0 as u32,
+                    extent: extent(window[0], window[1]),
+                })
+            } else {
+                None
+            },
         );
     });
     p.retire(Box::new((hudless.clone(), inputs.copies.clone())));
@@ -1944,7 +2013,7 @@ fn streamline_frame(
                 status = format_args!("{status:#x}"),
                 presented_each = presented,
                 most_generated = most,
-                hudless = hudless.is_some(),
+                hudless = tag_hudless_enabled,
                 "DLSS frame generation: running"
             );
         }
@@ -2067,6 +2136,487 @@ fn pacer() {
 
 /// The report's line (diagnostics builds): what was counted since the last;
 /// none for a stretch it was off all through.
+/// Detects instantaneous camera-angle/position/FOV cuts so frame-generation
+/// history resets cleanly across cinematic mode shot transitions.
+fn camera_cut(before: &View, now: &View) -> bool {
+    let [_, _, fwd_a, pos_a] = before.axes();
+    let [_, _, fwd_b, pos_b] = now.axes();
+    let dx = pos_b[0] - pos_a[0];
+    let dy = pos_b[1] - pos_a[1];
+    let dz = pos_b[2] - pos_a[2];
+    let pos_sq = dx * dx + dy * dy + dz * dz;
+    let fwd_dot = fwd_a[0] * fwd_b[0] + fwd_a[1] * fwd_b[1] + fwd_a[2] * fwd_b[2];
+    let fov_delta = (before.fov - now.fov).abs();
+    !pos_sq.is_finite()
+        || !fwd_dot.is_finite()
+        || !fov_delta.is_finite()
+        || pos_sq > (12.0 * 12.0)
+        || fwd_dot < 0.7
+        || fov_delta > 0.14
+}
+
+fn use_hudless_tag(over_count: usize) -> bool {
+    over_count > 0
+}
+
+fn mv_typed_uav_format(format: DXGI_FORMAT) -> Option<(DXGI_FORMAT, u8)> {
+    match format {
+        DXGI_FORMAT_R16G16_FLOAT | DXGI_FORMAT_R16G16_TYPELESS => Some((DXGI_FORMAT_R16G16_FLOAT, 2)),
+        DXGI_FORMAT_R16G16_SNORM => Some((DXGI_FORMAT_R16G16_SNORM, 2)),
+        DXGI_FORMAT_R16G16_UNORM => Some((DXGI_FORMAT_R16G16_UNORM, 2)),
+        DXGI_FORMAT_R32G32_FLOAT | DXGI_FORMAT_R32G32_TYPELESS => Some((DXGI_FORMAT_R32G32_FLOAT, 2)),
+        DXGI_FORMAT_R16G16B16A16_FLOAT | DXGI_FORMAT_R16G16B16A16_TYPELESS => {
+            Some((DXGI_FORMAT_R16G16B16A16_FLOAT, 4))
+        }
+        DXGI_FORMAT_R16G16B16A16_SNORM => Some((DXGI_FORMAT_R16G16B16A16_SNORM, 4)),
+        DXGI_FORMAT_R32G32B32A32_FLOAT | DXGI_FORMAT_R32G32B32A32_TYPELESS => {
+            Some((DXGI_FORMAT_R32G32B32A32_FLOAT, 4))
+        }
+        _ => None,
+    }
+}
+
+fn color_srv_format(format: DXGI_FORMAT) -> DXGI_FORMAT {
+    match format {
+        DXGI_FORMAT_R8G8B8A8_TYPELESS => DXGI_FORMAT_R8G8B8A8_UNORM,
+        DXGI_FORMAT_B8G8R8A8_TYPELESS => DXGI_FORMAT_B8G8R8A8_UNORM,
+        DXGI_FORMAT_R10G10B10A2_TYPELESS => DXGI_FORMAT_R10G10B10A2_UNORM,
+        DXGI_FORMAT_R16G16B16A16_TYPELESS => DXGI_FORMAT_R16G16B16A16_FLOAT,
+        other => other,
+    }
+}
+
+fn supports_typed_uav(device: &ID3D12Device, format: DXGI_FORMAT) -> bool {
+    let mut support = D3D12_FEATURE_DATA_FORMAT_SUPPORT {
+        Format: format,
+        ..Default::default()
+    };
+    // SAFETY: plain D3D12 format support query.
+    let ok = unsafe {
+        device.CheckFeatureSupport(
+            D3D12_FEATURE_FORMAT_SUPPORT,
+            (&raw mut support).cast(),
+            size_of::<D3D12_FEATURE_DATA_FORMAT_SUPPORT>() as u32,
+        )
+    };
+    ok.is_ok() && (support.Support1 & D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW).0 != 0
+}
+
+const LETTERBOX_DETECT_HLSL: &str = r#"
+Texture2D<float4> src_tex : register(t0);
+RWByteAddressBuffer out_bounds : register(u0);
+cbuffer DetectParams : register(b0) {
+    uint src_w;
+    uint src_h;
+    uint _pad0;
+    uint _pad1;
+};
+
+float row_max_luma(uint y) {
+    float m = 0.0;
+    [unroll]
+    for (uint k = 0; k < 12; k++) {
+        float u = 0.22 + (float(k) / 11.0) * 0.66;
+        uint x = min((uint)(u * float(src_w)), src_w - 1);
+        float3 c = src_tex.Load(int3(x, y, 0)).rgb;
+        m = max(m, max(c.r, max(c.g, c.b)));
+    }
+    return m;
+}
+
+[numthreads(1, 1, 1)]
+void detect_main() {
+    uint max_scan = min((src_h * 30u) / 100u, src_h / 2u);
+    uint min_bar = max(16u, src_h / 32u);
+    uint top_h = 0u;
+    uint bottom_h = 0u;
+    if (src_w >= 64u && src_h >= 64u && max_scan > min_bar) {
+        for (uint y = 2u; y < max_scan; y++) {
+            if (row_max_luma(y) > 0.008) {
+                break;
+            }
+            top_h = y + 1u;
+        }
+        for (uint b = 2u; b < max_scan; b++) {
+            uint y = src_h - 1u - b;
+            if (row_max_luma(y) > 0.008) {
+                break;
+            }
+            bottom_h = b + 1u;
+        }
+    }
+    uint diff = (top_h > bottom_h) ? (top_h - bottom_h) : (bottom_h - top_h);
+    uint max_diff = max(8u, src_h / 36u);
+    bool valid = top_h >= min_bar
+        && bottom_h >= min_bar
+        && top_h < max_scan
+        && bottom_h < max_scan
+        && diff <= max_diff
+        && (top_h + bottom_h) <= ((src_h * 45u) / 100u);
+    float top_uv = valid ? ((float(top_h) + 0.5) / float(src_h)) : -1.0;
+    float bottom_uv = valid ? (1.0 - (float(bottom_h) + 0.5) / float(src_h)) : 2.0;
+    out_bounds.Store2(0, uint2(asuint(top_uv), asuint(bottom_uv)));
+}
+"#;
+
+const LETTERBOX_MASK_HLSL: &str = r#"
+ByteAddressBuffer in_bounds : register(t0);
+RWTexture2D<float2> mv2 : register(u0);
+RWTexture2D<float4> mv4 : register(u1);
+cbuffer MaskParams : register(b0) {
+    uint mv_w;
+    uint mv_h;
+    uint _pad0;
+    uint _pad1;
+};
+
+[numthreads(8, 8, 1)]
+void mask2_main(uint3 dtid : SV_DispatchThreadID) {
+    if (dtid.x >= mv_w || dtid.y >= mv_h) return;
+    uint2 b = in_bounds.Load2(0);
+    float top_uv = asfloat(b.x);
+    float bottom_uv = asfloat(b.y);
+    if (top_uv <= 0.0 && bottom_uv >= 1.0) return;
+    float v = (float(dtid.y) + 0.5) / float(mv_h);
+    if (v <= top_uv || v >= bottom_uv) {
+        mv2[dtid.xy] = float2(0.0, 0.0);
+    }
+}
+
+[numthreads(8, 8, 1)]
+void mask4_main(uint3 dtid : SV_DispatchThreadID) {
+    if (dtid.x >= mv_w || dtid.y >= mv_h) return;
+    uint2 b = in_bounds.Load2(0);
+    float top_uv = asfloat(b.x);
+    float bottom_uv = asfloat(b.y);
+    if (top_uv <= 0.0 && bottom_uv >= 1.0) return;
+    float v = (float(dtid.y) + 0.5) / float(mv_h);
+    if (v <= top_uv || v >= bottom_uv) {
+        mv4[dtid.xy] = float4(0.0, 0.0, 0.0, 0.0);
+    }
+}
+"#;
+
+const LETTERBOX_SLOTS: u32 = 128;
+const LETTERBOX_BOUNDS_REST: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+
+struct LetterboxPass {
+    views: ID3D12DescriptorHeap,
+    cpu: usize,
+    gpu: u64,
+    step: u32,
+    next: AtomicU32,
+    bounds: ID3D12Resource,
+    bounds_va: u64,
+    detect_root: ID3D12RootSignature,
+    detect_pso: ID3D12PipelineState,
+    mask_root: ID3D12RootSignature,
+    mask2_pso: ID3D12PipelineState,
+    mask4_pso: ID3D12PipelineState,
+}
+
+unsafe impl Send for LetterboxPass {}
+unsafe impl Sync for LetterboxPass {}
+
+impl LetterboxPass {
+    fn serialize_and_create_root(device: &ID3D12Device, params: &[D3D12_ROOT_PARAMETER]) -> windows::core::Result<ID3D12RootSignature> {
+        let desc = D3D12_ROOT_SIGNATURE_DESC {
+            NumParameters: params.len() as u32,
+            pParameters: params.as_ptr(),
+            NumStaticSamplers: 0,
+            pStaticSamplers: std::ptr::null(),
+            Flags: D3D12_ROOT_SIGNATURE_FLAG_NONE,
+        };
+        let mut blob: Option<windows::Win32::Graphics::Direct3D::ID3DBlob> = None;
+        // SAFETY: live descriptor arrays and out pointer.
+        unsafe {
+            D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &mut blob, None)?;
+            let blob = blob.ok_or_else(windows::core::Error::empty)?;
+            let bytes = std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize());
+            device.CreateRootSignature(0, bytes)
+        }
+    }
+
+    fn create_cs_pso(
+        device: &ID3D12Device,
+        root: &ID3D12RootSignature,
+        source: &str,
+        entry: windows::core::PCSTR,
+    ) -> windows::core::Result<ID3D12PipelineState> {
+        let bytecode = crate::host::compile(source, entry, windows::core::s!("cs_5_0"))?;
+        let desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
+            pRootSignature: std::mem::ManuallyDrop::new(Some(root.clone())),
+            CS: D3D12_SHADER_BYTECODE {
+                pShaderBytecode: bytecode.as_ptr().cast(),
+                BytecodeLength: bytecode.len(),
+            },
+            ..Default::default()
+        };
+        // SAFETY: `desc` points into live `bytecode` and `root`.
+        let pso = unsafe { device.CreateComputePipelineState(&desc) };
+        drop(std::mem::ManuallyDrop::into_inner(desc.pRootSignature));
+        pso
+    }
+
+    fn new(device: &ID3D12Device) -> windows::core::Result<Self> {
+        let srv_range = D3D12_DESCRIPTOR_RANGE {
+            RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
+            NumDescriptors: 1,
+            BaseShaderRegister: 0,
+            RegisterSpace: 0,
+            OffsetInDescriptorsFromTableStart: D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND,
+        };
+        let detect_params = [
+            D3D12_ROOT_PARAMETER {
+                ParameterType: D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
+                Anonymous: D3D12_ROOT_PARAMETER_0 {
+                    DescriptorTable: D3D12_ROOT_DESCRIPTOR_TABLE {
+                        NumDescriptorRanges: 1,
+                        pDescriptorRanges: &srv_range,
+                    },
+                },
+                ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
+            },
+            D3D12_ROOT_PARAMETER {
+                ParameterType: D3D12_ROOT_PARAMETER_TYPE_UAV,
+                Anonymous: D3D12_ROOT_PARAMETER_0 {
+                    Descriptor: D3D12_ROOT_DESCRIPTOR {
+                        ShaderRegister: 0,
+                        RegisterSpace: 0,
+                    },
+                },
+                ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
+            },
+            D3D12_ROOT_PARAMETER {
+                ParameterType: D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
+                Anonymous: D3D12_ROOT_PARAMETER_0 {
+                    Constants: D3D12_ROOT_CONSTANTS {
+                        ShaderRegister: 0,
+                        RegisterSpace: 0,
+                        Num32BitValues: 4,
+                    },
+                },
+                ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
+            },
+        ];
+        let detect_root = Self::serialize_and_create_root(device, &detect_params)?;
+        let detect_pso = Self::create_cs_pso(device, &detect_root, LETTERBOX_DETECT_HLSL, windows::core::s!("detect_main"))?;
+
+        let uav_ranges = [
+            D3D12_DESCRIPTOR_RANGE {
+                RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_UAV,
+                NumDescriptors: 1,
+                BaseShaderRegister: 0,
+                RegisterSpace: 0,
+                OffsetInDescriptorsFromTableStart: 0,
+            },
+            D3D12_DESCRIPTOR_RANGE {
+                RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_UAV,
+                NumDescriptors: 1,
+                BaseShaderRegister: 1,
+                RegisterSpace: 0,
+                OffsetInDescriptorsFromTableStart: 1,
+            },
+        ];
+        let mask_params = [
+            D3D12_ROOT_PARAMETER {
+                ParameterType: D3D12_ROOT_PARAMETER_TYPE_SRV,
+                Anonymous: D3D12_ROOT_PARAMETER_0 {
+                    Descriptor: D3D12_ROOT_DESCRIPTOR {
+                        ShaderRegister: 0,
+                        RegisterSpace: 0,
+                    },
+                },
+                ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
+            },
+            D3D12_ROOT_PARAMETER {
+                ParameterType: D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
+                Anonymous: D3D12_ROOT_PARAMETER_0 {
+                    DescriptorTable: D3D12_ROOT_DESCRIPTOR_TABLE {
+                        NumDescriptorRanges: uav_ranges.len() as u32,
+                        pDescriptorRanges: uav_ranges.as_ptr(),
+                    },
+                },
+                ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
+            },
+            D3D12_ROOT_PARAMETER {
+                ParameterType: D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
+                Anonymous: D3D12_ROOT_PARAMETER_0 {
+                    Constants: D3D12_ROOT_CONSTANTS {
+                        ShaderRegister: 0,
+                        RegisterSpace: 0,
+                        Num32BitValues: 4,
+                    },
+                },
+                ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
+            },
+        ];
+        let mask_root = Self::serialize_and_create_root(device, &mask_params)?;
+        let mask2_pso = Self::create_cs_pso(device, &mask_root, LETTERBOX_MASK_HLSL, windows::core::s!("mask2_main"))?;
+        let mask4_pso = Self::create_cs_pso(device, &mask_root, LETTERBOX_MASK_HLSL, windows::core::s!("mask4_main"))?;
+
+        let kind = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
+        // SAFETY: shader-visible descriptor heap and committed buffer for in-flight letterbox bounds.
+        unsafe {
+            let views: ID3D12DescriptorHeap = device.CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
+                Type: kind,
+                NumDescriptors: LETTERBOX_SLOTS * 3,
+                Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
+                NodeMask: 0,
+            })?;
+            let heap = D3D12_HEAP_PROPERTIES {
+                Type: D3D12_HEAP_TYPE_DEFAULT,
+                ..Default::default()
+            };
+            let buf_desc = D3D12_RESOURCE_DESC {
+                Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+                Width: u64::from(LETTERBOX_SLOTS) * 64,
+                Height: 1,
+                DepthOrArraySize: 1,
+                MipLevels: 1,
+                Format: DXGI_FORMAT_UNKNOWN,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+                Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                Alignment: 0,
+            };
+            let mut bounds: Option<ID3D12Resource> = None;
+            device.CreateCommittedResource(
+                &heap,
+                D3D12_HEAP_FLAG_NONE,
+                &buf_desc,
+                LETTERBOX_BOUNDS_REST,
+                None,
+                &mut bounds,
+            )?;
+            let bounds = bounds.ok_or_else(windows::core::Error::empty)?;
+            let bounds_va = bounds.GetGPUVirtualAddress();
+            Ok(Self {
+                cpu: views.GetCPUDescriptorHandleForHeapStart().ptr,
+                gpu: views.GetGPUDescriptorHandleForHeapStart().ptr,
+                step: device.GetDescriptorHandleIncrementSize(kind),
+                views,
+                next: AtomicU32::new(0),
+                bounds,
+                bounds_va,
+                detect_root,
+                detect_pso,
+                mask_root,
+                mask2_pso,
+                mask4_pso,
+            })
+        }
+    }
+}
+
+fn letterbox_pass(host: &Host) -> Option<&'static LetterboxPass> {
+    static PASS: OnceLock<Option<LetterboxPass>> = OnceLock::new();
+    PASS.get_or_init(|| match LetterboxPass::new(&host.device) {
+        Ok(p) => Some(p),
+        Err(e) => {
+            tracing::warn!(error = %e, "frame generation: letterbox MV sanitizer unavailable (continuing without it)");
+            None
+        }
+    })
+    .as_ref()
+}
+
+/// Detects symmetric top/bottom cinematic black bars on `src` (already in a
+/// shader-resource-readable state) and zeroes motion vectors inside those bars
+/// so optical-flow generators (DLSS-G, FSR-FG) do not smear edge pixels across
+/// letterbox borders. Leaves `vectors` in `vectors_state`.
+fn sanitize_letterbox_vectors(
+    host: &Host,
+    list: &ID3D12GraphicsCommandList,
+    src: &ID3D12Resource,
+    src_size: [u32; 2],
+    src_format: DXGI_FORMAT,
+    vectors: &ID3D12Resource,
+    vectors_state: D3D12_RESOURCE_STATES,
+    vectors_size: [u32; 2],
+) {
+    if src_size[0] < 64 || src_size[1] < 64 || vectors_size[0] == 0 || vectors_size[1] == 0 {
+        return;
+    }
+    // SAFETY: live D3D12 resources.
+    let v_desc = unsafe { vectors.GetDesc() };
+    if (v_desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS).0 == 0 {
+        return;
+    }
+    let Some((uav_format, channels)) = mv_typed_uav_format(v_desc.Format) else {
+        return;
+    };
+    let Some(pass) = letterbox_pass(host) else {
+        return;
+    };
+    let slot = pass.next.fetch_add(1, Relaxed) % LETTERBOX_SLOTS;
+    let base_desc = (slot * 3) as usize;
+    let cpu = |offset: usize| D3D12_CPU_DESCRIPTOR_HANDLE {
+        ptr: pass.cpu + (base_desc + offset) * pass.step as usize,
+    };
+    let gpu = |offset: usize| D3D12_GPU_DESCRIPTOR_HANDLE {
+        ptr: pass.gpu + ((base_desc + offset) * pass.step as usize) as u64,
+    };
+    let srv_desc = D3D12_SHADER_RESOURCE_VIEW_DESC {
+        Format: color_srv_format(src_format),
+        ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
+        Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+        Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+            Texture2D: D3D12_TEX2D_SRV {
+                MipLevels: 1,
+                ..Default::default()
+            },
+        },
+    };
+    let uav_desc = D3D12_UNORDERED_ACCESS_VIEW_DESC {
+        Format: uav_format,
+        ViewDimension: D3D12_UAV_DIMENSION_TEXTURE2D,
+        Anonymous: D3D12_UNORDERED_ACCESS_VIEW_DESC_0 {
+            Texture2D: D3D12_TEX2D_UAV {
+                MipSlice: 0,
+                PlaneSlice: 0,
+            },
+        },
+    };
+    let bounds_slot_va = pass.bounds_va + u64::from(slot) * 64;
+    let detect_consts = [src_size[0], src_size[1], 0u32, 0u32];
+    let mask_consts = [vectors_size[0], vectors_size[1], 0u32, 0u32];
+    // SAFETY: descriptor heap slots are ring-allocated (128 frames), resources and barriers are valid.
+    unsafe {
+        host.device.CreateShaderResourceView(src, Some(&srv_desc), cpu(0));
+        // Bind `vectors` to the active UAV register (`u0` for 2ch, `u1` for 4ch) and null-bind the inactive one.
+        if channels == 4 {
+            host.device.CreateUnorderedAccessView(None, None, None, cpu(1));
+            host.device.CreateUnorderedAccessView(vectors, None, Some(&uav_desc), cpu(2));
+        } else {
+            host.device.CreateUnorderedAccessView(vectors, None, Some(&uav_desc), cpu(1));
+            host.device.CreateUnorderedAccessView(None, None, None, cpu(2));
+        }
+
+        list.ResourceBarrier(&[transition(&pass.bounds, LETTERBOX_BOUNDS_REST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)]);
+        list.SetDescriptorHeaps(&[Some(pass.views.clone())]);
+        list.SetComputeRootSignature(&pass.detect_root);
+        list.SetPipelineState(&pass.detect_pso);
+        list.SetComputeRootDescriptorTable(0, gpu(0));
+        list.SetComputeRootUnorderedAccessView(1, bounds_slot_va);
+        list.SetComputeRoot32BitConstants(2, 4, detect_consts.as_ptr().cast(), 0);
+        list.Dispatch(1, 1, 1);
+
+        list.ResourceBarrier(&[
+            transition(&pass.bounds, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, LETTERBOX_BOUNDS_REST),
+            transition(vectors, vectors_state, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
+        ]);
+        list.SetComputeRootSignature(&pass.mask_root);
+        list.SetPipelineState(if channels == 4 { &pass.mask4_pso } else { &pass.mask2_pso });
+        list.SetComputeRootShaderResourceView(0, bounds_slot_va);
+        list.SetComputeRootDescriptorTable(1, gpu(1));
+        list.SetComputeRoot32BitConstants(2, 4, mask_consts.as_ptr().cast(), 0);
+        list.Dispatch(vectors_size[0].div_ceil(8), vectors_size[1].div_ceil(8), 1);
+
+        list.ResourceBarrier(&[transition(vectors, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, vectors_state)]);
+    }
+}
+
 #[cfg(feature = "diagnostics")]
 pub(crate) fn report(frames: f64) {
     static LAST: Mutex<Option<Instant>> = Mutex::new(None);
@@ -2110,7 +2660,32 @@ pub(crate) fn report(frames: f64) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Arc, COPY_SLOTS, CopySlot, copy_slot};
+    use super::{
+        Arc, COPY_SLOTS, CopySlot, DXGI_FORMAT_R16G16_FLOAT, DXGI_FORMAT_R16G16_TYPELESS,
+        DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R8G8B8A8_UNORM, View, camera_cut, copy_slot,
+        mv_typed_uav_format, use_hudless_tag,
+    };
+
+    fn test_view(pos: [f64; 3], forward: [f64; 3], fov: f32) -> View {
+        let len = (forward[0] * forward[0] + forward[1] * forward[1] + forward[2] * forward[2]).sqrt();
+        let back = [-forward[0] / len, -forward[1] / len, -forward[2] / len];
+        let to_world = [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [back[0], back[1], back[2], 0.0],
+            [pos[0], pos[1], pos[2], 1.0],
+        ];
+        View {
+            to_world,
+            from_world: to_world,
+            to_clip: to_world,
+            from_clip: to_world,
+            near: 0.1,
+            far: 1000.0,
+            fov,
+            aspect: 16.0 / 9.0,
+        }
+    }
 
     #[test]
     fn input_copy_pool_uses_only_idle_slots() {
@@ -2123,5 +2698,35 @@ mod tests {
         in_flight.pop();
         assert_eq!(copy_slot(&pool, |&key| key == last), Some(CopySlot::Reuse(last)));
         assert_eq!(copy_slot(&pool, |&key| key == 0), Some(CopySlot::Replace(last)));
+    }
+
+    #[test]
+    fn camera_cut_detects_cinematic_jumps_and_ignores_normal_driving() {
+        let a = test_view([0.0, 0.0, 0.0], [0.0, 0.0, -1.0], 0.9);
+        let smooth = test_view([2.0, 0.1, -3.0], [0.1, 0.0, -1.0], 0.91);
+        assert!(!camera_cut(&a, &smooth));
+
+        let teleport = test_view([20.0, 0.0, 0.0], [0.0, 0.0, -1.0], 0.9);
+        assert!(camera_cut(&a, &teleport));
+
+        let reverse = test_view([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], 0.9);
+        assert!(camera_cut(&a, &reverse));
+
+        let lens_cut = test_view([0.0, 0.0, 0.0], [0.0, 0.0, -1.0], 0.65);
+        assert!(camera_cut(&a, &lens_cut));
+    }
+
+    #[test]
+    fn letterbox_uav_formats_and_hudless_gating() {
+        assert_eq!(mv_typed_uav_format(DXGI_FORMAT_R16G16_FLOAT), Some((DXGI_FORMAT_R16G16_FLOAT, 2)));
+        assert_eq!(mv_typed_uav_format(DXGI_FORMAT_R16G16_TYPELESS), Some((DXGI_FORMAT_R16G16_FLOAT, 2)));
+        assert_eq!(
+            mv_typed_uav_format(DXGI_FORMAT_R16G16B16A16_FLOAT),
+            Some((DXGI_FORMAT_R16G16B16A16_FLOAT, 4))
+        );
+        assert_eq!(mv_typed_uav_format(DXGI_FORMAT_R8G8B8A8_UNORM), None);
+
+        assert!(!use_hudless_tag(0));
+        assert!(use_hudless_tag(1));
     }
 }
