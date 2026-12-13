@@ -1354,6 +1354,9 @@ mod tests {
         assert!(is_newer("0.1.3-rc.3", "0.1.3-rc.final"));
         assert!(is_newer("0.1.3-rc.final", "0.1.3"));
         assert!(is_newer("0.1.3", "0.1.4-rc.1"));
+        assert!(is_newer("0.1.4-rc.1", "0.1.4-rc.1.5"));
+        assert!(is_newer("0.1.4-rc.1.5", "0.1.4-rc.2"));
+        assert!(is_newer("0.1.4-rc.1.5", "0.1.4"));
         assert!(is_newer("0.1.3-rc.1", "0.1.3"));
     }
 }

@@ -26,6 +26,11 @@ pub fn run(
     let title_parent = exe.parent();
     larp_core::ensure_outside_game_dir(&cfg.cache_dir, title_parent)?;
     larp_core::ensure_outside_game_dir(&cfg.data_dir, title_parent)?;
+    if std::env::var_os("LARP_CACHE_DIR").is_none_or(|v| v.is_empty()) {
+        // SAFETY: startup single-threaded init before worker/title threads spawn so
+        // lifecycle::clear_clean_exit_marker() always clears safe-mode.marker on exit.
+        unsafe { std::env::set_var("LARP_CACHE_DIR", &cfg.cache_dir) };
+    }
     let (env_safe, env_strict) = crate::safe_mode::from_env();
     let marker = if execute {
         crate::safe_mode::CrashMarker::new(&cfg.cache_dir, exe)

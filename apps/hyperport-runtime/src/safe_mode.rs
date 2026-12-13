@@ -232,25 +232,23 @@ pub fn plan(safe: bool, strict: bool, cache_dir: &Path, given: Given) -> Plan {
         };
     }
 
-    let mut overrides = vec![
-        Override {
-            var: "LARP_NO_MODS",
-            value: "1".to_owned(),
-            why: "no mods are loaded in Safe Mode",
-        },
-        Override {
-            var: "LARP_MFG_UNLOCKER",
-            value: "0".to_owned(),
-            why: "MFG Unlocker disabled in Safe Mode",
-        },
-        Override {
-            var: "LARP_FRAME_GENERATION",
-            value: "off".to_owned(),
-            why: "frame generation off in Safe Mode",
-        },
-    ];
+    let mut overrides = vec![Override {
+        var: "LARP_NO_MODS",
+        value: "1".to_owned(),
+        why: "no mods are loaded in Safe Mode",
+    }];
     if strict {
         overrides.extend([
+            Override {
+                var: "LARP_MFG_UNLOCKER",
+                value: "0".to_owned(),
+                why: "MFG Unlocker disabled in Strict Safe Mode",
+            },
+            Override {
+                var: "LARP_FRAME_GENERATION",
+                value: "off".to_owned(),
+                why: "frame generation off in Strict Safe Mode",
+            },
             Override {
                 var: "LARP_DISPLAY_MODE",
                 value: "windowed".to_owned(),
@@ -342,11 +340,14 @@ mod tests {
         assert_eq!(p.stream_budget, Some(STREAM_BUDGET_MB));
         assert_eq!(p.card_budget, None);
         assert!(p.overrides.iter().any(|o| o.var == "LARP_NO_MODS" && o.value == "1"));
+        assert!(!p.overrides.iter().any(|o| o.var == "LARP_FRAME_GENERATION"));
+        assert!(!p.overrides.iter().any(|o| o.var == "LARP_MFG_UNLOCKER"));
         assert!(!p.overrides.iter().any(|o| o.var == "LARP_PIPELINE_CACHE_DIR"));
 
         let strict_p = plan(true, true, &dir, Given::default());
         assert!(strict_p.strict);
         assert_eq!(strict_p.card_budget, Some(CARD_BUDGET_MB));
+        assert!(strict_p.overrides.iter().any(|o| o.var == "LARP_FRAME_GENERATION" && o.value == "off"));
         assert!(strict_p.overrides.iter().any(|o| o.var == "LARP_PIPELINE_CACHE_DIR"));
     }
 }

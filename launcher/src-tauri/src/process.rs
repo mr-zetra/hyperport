@@ -283,6 +283,10 @@ const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_OBJECT_DIRECT",
     "HYPERPORT_REBAR",
     "HYPERPORT_VIRTUAL_MEMORY",
+    "HYPERPORT_SAFE_MODE",
+    "LARP_SAFE_MODE",
+    "HYPERPORT_SAFE_STRICT",
+    "LARP_SAFE_STRICT",
 ];
 
 /// A `LARP_*` variable (its name in upper case) the launcher owns: cleared before each launch

@@ -4522,23 +4522,19 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
  * ============================================================================ */
 
 const BUILTIN_WHATS_NEW = {
-  version: '0.1.4-rc.1',
+  version: '0.1.4-rc.1.5',
   launcherNotes: [
-    'Redesigned Hyperport UI (`Hyperport` heading · `by Zetra` sub-heading) with compact Command Dock navigation and dedicated Support & Community action strip',
-    "Replaced popup What's New alerts with a dedicated **What's New** workstation tab showing both **Latest Stable** and **Latest Test RC** releases + changelogs side-by-side",
-    'Automatic DirectStorage storage-tier awareness (`NVMe` / `SATA SSD` / `HDD`) cleanly reported in PC Setup across Intel + NVIDIA + Windows 11 configurations',
-    'Preserved per-session `launcher.log` rotation (`launcher.prev.log`) and active-session **Extract Errors** + **Download Logs** bundle exports',
+    'Hotfix: clears inherited `HYPERPORT_SAFE_MODE` / `LARP_SAFE_MODE` / `LARP_SAFE_STRICT` env vars on normal launches so Frame Generation & MFG always honor your saved Launcher & F10 settings',
+    'Includes the Hyperport by Zetra Command-Station UI, silent startup with dedicated **What’s New** workstation (Latest Stable + Test RC), Support & Community dock, and Storage-Tier diagnostics',
   ],
   clientNotes: [
-    'Eliminated E-core priority inversion in `pipeline::make` so urgent draw/dispatch `REQUESTED` PSOs always boost Hyperport + NVIDIA/D3D12 shader compiler threads onto full P-cores',
-    'Increased active in-world `REQUESTED` PSO worker concurrency (`(logical / 2).clamp(2, 4)`) and wake-all signaling to dramatically reduce startup & world-entry `thin_wait_ms`/`pso_wait_ms` hitches',
-    'Added storage-tier DirectStorage streaming scaling (`NVMe` / `SATA SSD` / `HDD`) so mechanical HDDs never suffer seek thrashing while NVMe/SSD drives maximize async decompression',
-    'Enabled `LARP_MIP_BIAS=auto-soft` automatically when DLSS/FSR/XeSS is active (and User Mip Bias is Auto) for sharper native-like world textures alongside `LARP_SUBMIT_AHEAD=1`',
+    'Hotfix: non-strict Safe Mode & automatic crash-recovery no longer lock `LARP_FRAME_GENERATION=off` or `LARP_MFG_UNLOCKER=0`, preserving 30 FPS Upscaling + 2×–6× FG/MFG in normal Play & F10 (`--safe-strict` keeps FG off only for strict troubleshooting)',
+    'Ensures `LARP_CACHE_DIR` is populated at runtime startup so `safe-mode.marker` always clears cleanly on normal game exit',
+    'Retains `v0.1.4-rc.1` PSO priority-inversion fix (`notify_all` + compiler `EcoQoS` lift), DirectStorage storage-tier scaling (`NVMe` / `SATA SSD` / `HDD`), and `LARP_MIP_BIAS=auto-soft`',
   ],
   fixes: [
-    'Targets the multi-second world-entry / camera-cut stutters caused by background compiler thread priority drops on hybrid Intel i5/i7/i9 + RTX systems',
-    'Maintains full compatibility across Windows 11, Intel processors, NVIDIA RTX cards, NVMe/SATA SSD/HDD storage, 16 GB+ RAM + Virtual Memory overflow',
-    'Includes all v0.1.3 foundations: pure DirectX 12 + Agility SDK 1.620.2, 4 KiB page-striped ReBAR, Windowed/Borderless/Fullscreen display modes, 2×–6× MFG, and TDR 10s protection',
+    'Fixes F10 showing `Frame generation: off (environment)` / `Fixed by LARP_FRAME_GENERATION=off` when 2× FG or 3×–6× MFG is selected',
+    'Built on DirectX 12 Primary + Agility SDK 1.620.2, ReBAR, Intel Core i5+ / NVIDIA RTX 20–50 support, and 16 GB+ RAM / Virtual Memory balance',
   ],
   contributors: ['Zetra (mr-zetra)', 'Special Thanks: skuza-oss/vodka, larpcity/larp, Androtim/MiniXS'],
 }
