@@ -4564,21 +4564,20 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
  * ============================================================================ */
 
 const BUILTIN_WHATS_NEW = {
-  version: '0.1.4-rc.3',
+  version: '0.1.4-rc.4',
   launcherNotes: [
     'Verified 1-click **Send Report** in Console toolbar: bundles sanitized hardware, runtime versions, logs, and crash summaries into a ZIP + clipboard Markdown and opens GitHub Issues cleanly',
     'Preserves `1024 MB Compact` (`keptMipsMb: 128`, High VM), `2048 MB Balanced` (`keptMipsMb: 256`, Balanced VM), and **Auto** 3-Memory heap presets plus Latest Stable / Test RC update checks',
     'Windowed **Hyperport Launcher** workstation keeps Borderless / Fullscreen / Windowed display selection strictly for `Hyperport.exe`',
   ],
   clientNotes: [
-    'Added GPU **Letterbox Motion-Vector Sanitizer** (`dlssfg.rs`): compute pass detects symmetric top/bottom cinematic black bars and zeroes underlying motion vectors across **DLSS-G / MFG**, **FSR-FG**, and **XeSS-FG** without stalling the CPU',
-    'Added **`camera_cut()` temporal reset** (`dlssfg.rs`, `xefg.rs`) detecting position teleports (`> 12 m`), angle snaps (`> 45 deg`), and FOV jumps (`> 0.14 rad`) across cinematic shot cuts',
-    'Fixed **single-plane `BUFFER_HUDLESS` tagging** (`dlssfg.rs`): omits duplicate `HUDLessColor` when `_over.is_empty()` (`Series X`), eliminating zero UI-diff edge warping across cinematic black bars & HUD overlays while saving a full backbuffer copy per frame',
-    'Fixed **PSO bulk-compile headroom throttling** (`pipeline/make.rs`): Windows standby-cached physical RAM (`~1.5 GiB`) with abundant virtual commit (`28+ GiB`) no longer starves background PSO workers down to 2 threads during startup',
+    'Fixed **D3D12 null UAV descriptor crash (`0x887A0001` / `0x887A0005`)** in `LetterboxPass` (`dlssfg.rs`): replaced the dual-UAV binding + `None` descriptor call with dedicated single-`u0` compute shaders (`LETTERBOX_MASK2_HLSL` / `LETTERBOX_MASK4_HLSL`) and strict `src`/`vectors` format + flag validation',
+    'Preserves GPU **Letterbox Motion-Vector Sanitizer** (`dlssfg.rs`), **`camera_cut()` temporal reset** (`dlssfg.rs`, `xefg.rs`), and single-plane `BUFFER_HUDLESS` gating without triggering `CreateUnorderedAccessView(None, None, None)`',
+    'Preserves **PSO bulk-compile headroom un-throttling** (`pipeline/make.rs`) eliminating `2.99s–12.88s` `pso_wait` pauses when Windows standby cache leaves `~1.5 GiB` physical RAM with `28+ GiB` virtual commit free',
   ],
   fixes: [
-    'Fixes **cinematic mode black-bar flickering & horizontal border smearing** seen with DLSS-G / MFG on Series X (`hudless=false` + zeroed letterbox MVs + camera-cut resets)',
-    'Targets the **`2.99s` world-entry and `12.88s` mid-drive `pso_wait_ms` stalls** seen when background PSO pre-warming was throttled early on 16 GB Windows 11 PCs',
+    'Hotfixes the `0x887A0005` (`DXGI_ERROR_DEVICE_REMOVED` / `0x887A0001`) crash reported immediately after DLSS-G startup in `v0.1.4-rc.3`',
+    'Retains cinematic mode black-bar flickering & border smearing protection (`LARP_LETTERBOX_MV=0` env override available for diagnostics)',
     'Includes all `v0.1.4-rc.2` VRAM residency (`cardmem::residency_target()`, proactive `heaps::trim_idle_card_spare()`, `mips::Store::trim()`), `v0.1.4-rc.1.5` Safe Mode FG/MFG preservation, and `v0.1.4-rc.1` P-core PSO / DirectStorage / Pure DX12 + ReBAR optimizations',
   ],
   contributors: ['Zetra (mr-zetra)', 'Special Thanks: skuza-oss/vodka, larpcity/larp, Androtim/MiniXS'],

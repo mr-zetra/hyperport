@@ -601,8 +601,11 @@ fn input_copies(depth: &ID3D12Resource, vectors: &ID3D12Resource) -> Option<Arc<
         desc
     };
     let mut vec_desc = like_depth(vectors_desc);
-    let want_uav = (vectors_desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL).0 == 0
+    let want_uav = vectors_desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D
+        && vectors_desc.MipLevels == 1
+        && vectors_desc.DepthOrArraySize == 1
         && vectors_desc.SampleDesc.Count <= 1
+        && (vectors_desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL).0 == 0
         && mv_typed_uav_format(vectors_desc.Format)
             .and_then(|(uav_fmt, _)| crate::host::host().map(|h| supports_typed_uav(&h.device, uav_fmt)))
             .unwrap_or(false);
@@ -2176,8 +2179,9 @@ fn mv_typed_uav_format(format: DXGI_FORMAT) -> Option<(DXGI_FORMAT, u8)> {
     }
 }
 
-fn color_srv_format(format: DXGI_FORMAT) -> DXGI_FORMAT {
-    match format {
+fn color_srv_format(resource_format: DXGI_FORMAT, fallback_format: DXGI_FORMAT) -> DXGI_FORMAT {
+    match resource_format {
+        DXGI_FORMAT_UNKNOWN => fallback_format,
         DXGI_FORMAT_R8G8B8A8_TYPELESS => DXGI_FORMAT_R8G8B8A8_UNORM,
         DXGI_FORMAT_B8G8R8A8_TYPELESS => DXGI_FORMAT_B8G8R8A8_UNORM,
         DXGI_FORMAT_R10G10B10A2_TYPELESS => DXGI_FORMAT_R10G10B10A2_UNORM,
@@ -2259,10 +2263,9 @@ void detect_main() {
 }
 "#;
 
-const LETTERBOX_MASK_HLSL: &str = r#"
+const LETTERBOX_MASK2_HLSL: &str = r#"
 ByteAddressBuffer in_bounds : register(t0);
-RWTexture2D<float2> mv2 : register(u0);
-RWTexture2D<float4> mv4 : register(u1);
+RWTexture2D<float2> mv : register(u0);
 cbuffer MaskParams : register(b0) {
     uint mv_w;
     uint mv_h;
@@ -2279,9 +2282,20 @@ void mask2_main(uint3 dtid : SV_DispatchThreadID) {
     if (top_uv <= 0.0 && bottom_uv >= 1.0) return;
     float v = (float(dtid.y) + 0.5) / float(mv_h);
     if (v <= top_uv || v >= bottom_uv) {
-        mv2[dtid.xy] = float2(0.0, 0.0);
+        mv[dtid.xy] = float2(0.0, 0.0);
     }
 }
+"#;
+
+const LETTERBOX_MASK4_HLSL: &str = r#"
+ByteAddressBuffer in_bounds : register(t0);
+RWTexture2D<float4> mv : register(u0);
+cbuffer MaskParams : register(b0) {
+    uint mv_w;
+    uint mv_h;
+    uint _pad0;
+    uint _pad1;
+};
 
 [numthreads(8, 8, 1)]
 void mask4_main(uint3 dtid : SV_DispatchThreadID) {
@@ -2292,7 +2306,7 @@ void mask4_main(uint3 dtid : SV_DispatchThreadID) {
     if (top_uv <= 0.0 && bottom_uv >= 1.0) return;
     float v = (float(dtid.y) + 0.5) / float(mv_h);
     if (v <= top_uv || v >= bottom_uv) {
-        mv4[dtid.xy] = float4(0.0, 0.0, 0.0, 0.0);
+        mv[dtid.xy] = float4(0.0, 0.0, 0.0, 0.0);
     }
 }
 "#;
@@ -2402,22 +2416,13 @@ impl LetterboxPass {
         let detect_root = Self::serialize_and_create_root(device, &detect_params)?;
         let detect_pso = Self::create_cs_pso(device, &detect_root, LETTERBOX_DETECT_HLSL, windows::core::s!("detect_main"))?;
 
-        let uav_ranges = [
-            D3D12_DESCRIPTOR_RANGE {
-                RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_UAV,
-                NumDescriptors: 1,
-                BaseShaderRegister: 0,
-                RegisterSpace: 0,
-                OffsetInDescriptorsFromTableStart: 0,
-            },
-            D3D12_DESCRIPTOR_RANGE {
-                RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_UAV,
-                NumDescriptors: 1,
-                BaseShaderRegister: 1,
-                RegisterSpace: 0,
-                OffsetInDescriptorsFromTableStart: 1,
-            },
-        ];
+        let uav_range = D3D12_DESCRIPTOR_RANGE {
+            RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_UAV,
+            NumDescriptors: 1,
+            BaseShaderRegister: 0,
+            RegisterSpace: 0,
+            OffsetInDescriptorsFromTableStart: 0,
+        };
         let mask_params = [
             D3D12_ROOT_PARAMETER {
                 ParameterType: D3D12_ROOT_PARAMETER_TYPE_SRV,
@@ -2433,8 +2438,8 @@ impl LetterboxPass {
                 ParameterType: D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
                 Anonymous: D3D12_ROOT_PARAMETER_0 {
                     DescriptorTable: D3D12_ROOT_DESCRIPTOR_TABLE {
-                        NumDescriptorRanges: uav_ranges.len() as u32,
-                        pDescriptorRanges: uav_ranges.as_ptr(),
+                        NumDescriptorRanges: 1,
+                        pDescriptorRanges: &uav_range,
                     },
                 },
                 ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
@@ -2452,15 +2457,15 @@ impl LetterboxPass {
             },
         ];
         let mask_root = Self::serialize_and_create_root(device, &mask_params)?;
-        let mask2_pso = Self::create_cs_pso(device, &mask_root, LETTERBOX_MASK_HLSL, windows::core::s!("mask2_main"))?;
-        let mask4_pso = Self::create_cs_pso(device, &mask_root, LETTERBOX_MASK_HLSL, windows::core::s!("mask4_main"))?;
+        let mask2_pso = Self::create_cs_pso(device, &mask_root, LETTERBOX_MASK2_HLSL, windows::core::s!("mask2_main"))?;
+        let mask4_pso = Self::create_cs_pso(device, &mask_root, LETTERBOX_MASK4_HLSL, windows::core::s!("mask4_main"))?;
 
         let kind = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
         // SAFETY: shader-visible descriptor heap and committed buffer for in-flight letterbox bounds.
         unsafe {
             let views: ID3D12DescriptorHeap = device.CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
                 Type: kind,
-                NumDescriptors: LETTERBOX_SLOTS * 3,
+                NumDescriptors: LETTERBOX_SLOTS * 2,
                 Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
                 NodeMask: 0,
             })?;
@@ -2521,6 +2526,15 @@ fn letterbox_pass(host: &Host) -> Option<&'static LetterboxPass> {
     .as_ref()
 }
 
+fn letterbox_sanitizer_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        std::env::var("LARP_LETTERBOX_MV")
+            .map(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false"))
+            .unwrap_or(true)
+    })
+}
+
 /// Detects symmetric top/bottom cinematic black bars on `src` (already in a
 /// shader-resource-readable state) and zeroes motion vectors inside those bars
 /// so optical-flow generators (DLSS-G, FSR-FG) do not smear edge pixels across
@@ -2535,12 +2549,28 @@ fn sanitize_letterbox_vectors(
     vectors_state: D3D12_RESOURCE_STATES,
     vectors_size: [u32; 2],
 ) {
-    if src_size[0] < 64 || src_size[1] < 64 || vectors_size[0] == 0 || vectors_size[1] == 0 {
+    if !letterbox_sanitizer_enabled() || src_size[0] < 64 || src_size[1] < 64 || vectors_size[0] == 0 || vectors_size[1] == 0 {
         return;
     }
     // SAFETY: live D3D12 resources.
-    let v_desc = unsafe { vectors.GetDesc() };
-    if (v_desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS).0 == 0 {
+    let (s_desc, v_desc) = unsafe { (src.GetDesc(), vectors.GetDesc()) };
+    if s_desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D
+        || (s_desc.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE).0 != 0
+        || s_desc.SampleDesc.Count > 1
+    {
+        return;
+    }
+    if v_desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D
+        || v_desc.MipLevels != 1
+        || v_desc.DepthOrArraySize != 1
+        || v_desc.SampleDesc.Count > 1
+        || (v_desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS).0 == 0
+    {
+        return;
+    }
+    let actual_src_w = (s_desc.Width as u32).min(src_size[0]);
+    let actual_src_h = s_desc.Height.min(src_size[1]);
+    if actual_src_w < 64 || actual_src_h < 64 {
         return;
     }
     let Some((uav_format, channels)) = mv_typed_uav_format(v_desc.Format) else {
@@ -2550,7 +2580,7 @@ fn sanitize_letterbox_vectors(
         return;
     };
     let slot = pass.next.fetch_add(1, Relaxed) % LETTERBOX_SLOTS;
-    let base_desc = (slot * 3) as usize;
+    let base_desc = (slot * 2) as usize;
     let cpu = |offset: usize| D3D12_CPU_DESCRIPTOR_HANDLE {
         ptr: pass.cpu + (base_desc + offset) * pass.step as usize,
     };
@@ -2558,7 +2588,7 @@ fn sanitize_letterbox_vectors(
         ptr: pass.gpu + ((base_desc + offset) * pass.step as usize) as u64,
     };
     let srv_desc = D3D12_SHADER_RESOURCE_VIEW_DESC {
-        Format: color_srv_format(src_format),
+        Format: color_srv_format(s_desc.Format, src_format),
         ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
         Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
         Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
@@ -2579,19 +2609,12 @@ fn sanitize_letterbox_vectors(
         },
     };
     let bounds_slot_va = pass.bounds_va + u64::from(slot) * 64;
-    let detect_consts = [src_size[0], src_size[1], 0u32, 0u32];
+    let detect_consts = [actual_src_w, actual_src_h, 0u32, 0u32];
     let mask_consts = [vectors_size[0], vectors_size[1], 0u32, 0u32];
     // SAFETY: descriptor heap slots are ring-allocated (128 frames), resources and barriers are valid.
     unsafe {
         host.device.CreateShaderResourceView(src, Some(&srv_desc), cpu(0));
-        // Bind `vectors` to the active UAV register (`u0` for 2ch, `u1` for 4ch) and null-bind the inactive one.
-        if channels == 4 {
-            host.device.CreateUnorderedAccessView(None, None, None, cpu(1));
-            host.device.CreateUnorderedAccessView(vectors, None, Some(&uav_desc), cpu(2));
-        } else {
-            host.device.CreateUnorderedAccessView(vectors, None, Some(&uav_desc), cpu(1));
-            host.device.CreateUnorderedAccessView(None, None, None, cpu(2));
-        }
+        host.device.CreateUnorderedAccessView(vectors, None, Some(&uav_desc), cpu(1));
 
         list.ResourceBarrier(&[transition(&pass.bounds, LETTERBOX_BOUNDS_REST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)]);
         list.SetDescriptorHeaps(&[Some(pass.views.clone())]);
@@ -2661,9 +2684,10 @@ pub(crate) fn report(frames: f64) {
 #[cfg(test)]
 mod tests {
     use super::{
-        Arc, COPY_SLOTS, CopySlot, DXGI_FORMAT_R16G16_FLOAT, DXGI_FORMAT_R16G16_TYPELESS,
-        DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R8G8B8A8_UNORM, View, camera_cut, copy_slot,
-        mv_typed_uav_format, use_hudless_tag,
+        Arc, COPY_SLOTS, CopySlot, DXGI_FORMAT_R8G8B8A8_TYPELESS, DXGI_FORMAT_R8G8B8A8_UNORM,
+        DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_FORMAT_R16G16_FLOAT, DXGI_FORMAT_R16G16_TYPELESS,
+        DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_UNKNOWN, View, camera_cut, color_srv_format,
+        copy_slot, mv_typed_uav_format, use_hudless_tag,
     };
 
     fn test_view(pos: [f64; 3], forward: [f64; 3], fov: f32) -> View {
@@ -2728,5 +2752,9 @@ mod tests {
 
         assert!(!use_hudless_tag(0));
         assert!(use_hudless_tag(1));
+
+        assert_eq!(color_srv_format(DXGI_FORMAT_UNKNOWN, DXGI_FORMAT_R10G10B10A2_UNORM), DXGI_FORMAT_R10G10B10A2_UNORM);
+        assert_eq!(color_srv_format(DXGI_FORMAT_R8G8B8A8_TYPELESS, DXGI_FORMAT_R10G10B10A2_UNORM), DXGI_FORMAT_R8G8B8A8_UNORM);
+        assert_eq!(color_srv_format(DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R8G8B8A8_UNORM), DXGI_FORMAT_R16G16B16A16_FLOAT);
     }
 }
