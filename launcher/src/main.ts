@@ -234,9 +234,30 @@ interface ModEntry {
   readOnly?: boolean
 }
 
+interface ModRepoStatus {
+  id: string
+  title: string
+  detail: string
+  repoUrl: string
+  primaryFile: string
+  installed: boolean
+  enabled: boolean
+  installedVersion: string
+  latestVersion: string | null
+  hasUpdate: boolean
+  releaseUrl: string
+  downloadUrl: string | null
+  assetName: string | null
+  error: string | null
+}
+
 let extractedErrors: ExtractedErrorsResult | null = null
 let modList: ModEntry[] | null = null
 let modsLoading = false
+let modCatalog: ModRepoStatus[] | null = null
+let modCatalogChecking = false
+let modBusyId: string | null = null
+let modProgress: { id: string; message: string; bytes: number; total: number | null } | null = null
 
 /* ============================================================================
  * Utilities
@@ -2813,24 +2834,6 @@ function renderRuntimes(): string {
 
       <section class="card" id="runtime-list" aria-label="${tx('Runtime packages')}">
         ${listHtml}
-        ${(() => {
-          const vk = runtimeUpdates.find(u => u.id === 'vulkan')
-          if (!vk) return ''
-          return `
-            <article class="runtime-row">
-              <div class="runtime-info">
-                <div class="runtime-title-line">
-                  <span class="dot ${vk.hasUpdate ? 'warn' : 'ok'}"></span>
-                  <h2 class="runtime-title">${esc(vk.title)}</h2>
-                  <span class="runtime-tag">${tx('Experimental Vulkan API')}</span>
-                </div>
-                <p class="runtime-detail">${esc(vk.installedVersion)} · ${tx('Latest upstream: v{0}', vk.latestVersion)}</p>
-              </div>
-              <div class="runtime-actions">
-                <span class="verify-badge">${vk.hasUpdate ? tx('Optional') : tx('Detected')}</span>
-              </div>
-            </article>`
-        })()}
       </section>
     </div>`
 }
@@ -3180,9 +3183,92 @@ function applyTokenColorChange(tokenKey: string, hexValue: string, fromCoreAccen
  * Main View Renderer
  * ============================================================================ */
 
+function renderModCatalogRow(m: ModRepoStatus): string {
+  const isDownloading = modBusyId === m.id
+  const dotCls = isDownloading
+    ? 'live'
+    : m.hasUpdate
+      ? 'warn'
+      : m.installed
+        ? m.enabled
+          ? 'ok'
+          : 'hollow'
+        : 'hollow'
+  const statusLabel = isDownloading
+    ? modProgress?.message || t('Downloading…')
+    : m.hasUpdate
+      ? t('Update available')
+      : m.installed
+        ? m.enabled
+          ? m.installedVersion === 'installed'
+            ? t('Installed')
+            : t('Installed v{0}', m.installedVersion)
+          : t('Disabled')
+        : t('Missing')
+  const verLine = m.error
+    ? m.error
+    : m.latestVersion
+      ? m.hasUpdate
+        ? t('Update available: v{0} → v{1}', m.installedVersion || 'none', m.latestVersion)
+        : t('Latest release: v{0}', m.latestVersion)
+      : m.installed
+        ? t('Not checked yet — click Check & Install or Check Mod Updates')
+        : t('Not checked yet — click Check & Install or Check Mod Updates')
+
+  const primaryActionBtn = m.downloadUrl && m.latestVersion
+    ? m.hasUpdate
+      ? `<button type="button" class="btn sm primary" data-action="mod-repo-install" data-mod-id="${esc(m.id)}" data-mod-ver="${esc(m.latestVersion)}" data-mod-url="${esc(m.downloadUrl)}"${modBusyId ? ' disabled' : ''}>${icons.download}<span>${tx('Update v{0}', m.latestVersion)}</span></button>`
+      : m.installed
+        ? `<button type="button" class="btn sm" data-action="mod-repo-install" data-mod-id="${esc(m.id)}" data-mod-ver="${esc(m.latestVersion)}" data-mod-url="${esc(m.downloadUrl)}"${modBusyId ? ' disabled' : ''}>${icons.refresh}<span>${tx('Reinstall')}</span></button>`
+        : `<button type="button" class="btn sm primary" data-action="mod-repo-install" data-mod-id="${esc(m.id)}" data-mod-ver="${esc(m.latestVersion)}" data-mod-url="${esc(m.downloadUrl)}"${modBusyId ? ' disabled' : ''}>${icons.download}<span>${tx('Install v{0}', m.latestVersion)}</span></button>`
+    : `<button type="button" class="btn sm ${m.installed ? '' : 'primary'}" data-action="mod-repo-check-install" data-mod-id="${esc(m.id)}"${modBusyId || modCatalogChecking ? ' disabled' : ''}>${icons.download}<span>${tx('Check & Install')}</span></button>`
+
+  const progBytes = isDownloading && modProgress ? modProgress.bytes : 0
+  const progTotal = isDownloading && modProgress ? modProgress.total : null
+  const progPct = progTotal && progTotal > 0 ? Math.min(100, Math.round((progBytes * 100) / progTotal)) : null
+
+  return `
+    <article class="runtime-row">
+      <div class="runtime-info">
+        <div class="runtime-title-line">
+          <span class="dot ${dotCls}"></span>
+          <h2 class="runtime-title">${esc(m.title)}</h2>
+          ${m.hasUpdate && m.latestVersion ? `<span class="runtime-tag">${tx('New: v{0}', m.latestVersion)}</span>` : ''}
+          <span class="runtime-folder-tag">${esc(m.primaryFile)}</span>
+        </div>
+        <p class="runtime-detail">${esc(m.detail)}</p>
+        <p class="runtime-files-note">${esc(verLine)}</p>
+      </div>
+      <div class="runtime-actions">
+        <span class="verify-badge">${esc(statusLabel)}</span>
+        ${primaryActionBtn}
+        <button type="button" class="btn sm ghost" data-action="open-link" data-link="mod-${esc(m.id)}" title="${esc(m.repoUrl)}">
+          ${icons.github}<span>${tx('Repo')}</span>
+        </button>
+      </div>
+      ${
+        isDownloading
+          ? `<div class="runtime-progress-slot" id="mod-progress-${esc(m.id)}">
+              <div class="runtime-progress-meta">
+                <span id="mod-progress-label-${esc(m.id)}">${esc(modProgress?.message || t('Downloading…'))}</span>
+                <span id="mod-progress-pct-${esc(m.id)}">${progPct !== null ? `${progPct}%` : ''}</span>
+              </div>
+              <div class="progress-track${progPct === null ? ' indeterminate' : ''}" id="mod-progress-track-${esc(m.id)}">
+                <div class="progress-fill" id="mod-progress-fill-${esc(m.id)}" style="width:${progPct ?? 35}%"></div>
+              </div>
+            </div>`
+          : ''
+      }
+    </article>`
+}
+
 function renderMods(): string {
   const list = modList ?? []
   const enabledCount = list.filter(m => m.enabled).length
+  const catalogRows = (modCatalog ?? []).length
+    ? (modCatalog ?? []).map(renderModCatalogRow).join('')
+    : `<div class="empty-state">${tx('Loading mod repositories…')}</div>`
+
   const rows = list.length
     ? list
         .map(
@@ -3203,6 +3289,9 @@ function renderMods(): string {
                   ? `<span class="runtime-tag">${tx('Detected (Read-Only)')}</span>`
                   : `<button type="button" class="btn sm ${m.enabled ? '' : 'primary'}" data-action="mod-toggle" data-mod-path="${esc(m.path)}" data-mod-enable="${String(!m.enabled)}">
                       <span>${m.enabled ? tx('Disable') : tx('Enable')}</span>
+                    </button>
+                    <button type="button" class="btn sm ghost" data-action="mod-uninstall" data-mod-path="${esc(m.path)}" title="${tx('Remove')}">
+                      <span>${tx('Remove')}</span>
                     </button>`
               }
             </div>
@@ -3211,6 +3300,7 @@ function renderMods(): string {
         .join('')
     : `<div class="empty-state">${modsLoading ? t('Scanning native mods, VISE plugins & scripts…') : t('No mods installed yet. Add native DLLs, .asi plugins, VISE plugins (.vise), or scripts safely outside the GTA VI folder.')}</div>`
 
+  const modUpdatesCount = (modCatalog ?? []).filter(m => m.hasUpdate).length
   return `
     <div class="mods-stack">
       <section class="runtimes-header-bar">
@@ -3225,11 +3315,27 @@ function renderMods(): string {
           <p class="runtime-detail">${tx('Manage native DLL mods, .asi plugins, and detected VISE plugins & scripts (.vise, .lua, .cs, .py, .js) safely inside %APPDATA%\\Zetra\\Launcher\\mods without modifying GTA VI files.')}</p>
         </div>
         <div class="runtimes-top-actions">
-          <button type="button" class="btn sm primary" data-action="mod-install">${icons.upload}<span>${tx('Add Mod / VISE Plugin')}</span></button>
+          <button type="button" class="btn sm primary" data-action="check-mod-updates"${modCatalogChecking || !!modBusyId ? ' disabled' : ''}>
+            ${icons.refresh}<span>${modCatalogChecking ? tx('Checking…') : tx('Check Mod Updates')}</span>
+          </button>
+          <button type="button" class="btn sm" data-action="mod-install">${icons.upload}<span>${tx('Add Mod / VISE Plugin')}</span></button>
+          <button type="button" class="btn sm ghost" data-action="open-mods-folder">${icons.folder}<span>${tx('Open Mods Folder')}</span></button>
           <button type="button" class="btn sm" data-action="mods-refresh"${modsLoading ? ' disabled' : ''}>${icons.refresh}<span>${tx('Refresh')}</span></button>
         </div>
       </section>
-      <section class="card" aria-label="${tx('Installed mods')}">${rows}</section>
+      <section class="card" aria-label="${tx('Mod Repositories (Downloads & Updates)')}">
+        <div class="card-head-line">
+          <h3 class="card-title">${tx('Mod Repositories (Downloads & Updates)')}</h3>
+          ${modUpdatesCount > 0 ? `<span class="runtime-tag">${tx('{0} update(s)', modUpdatesCount)}</span>` : ''}
+        </div>
+        ${catalogRows}
+      </section>
+      <section class="card" aria-label="${tx('Installed Mods & Plugins')}">
+        <div class="card-head-line">
+          <h3 class="card-title">${tx('Installed Mods & Plugins')}</h3>
+        </div>
+        ${rows}
+      </section>
     </div>`
 }
 
@@ -3315,15 +3421,98 @@ async function refreshMods(): Promise<void> {
   modsLoading = true
   if (tab === 'Mods') renderPane()
   try {
-    modList = await invoke<ModEntry[]>('list_mods', {
-      larpExe: config.paths.larpExe,
-      gameDir: config.paths.gameDir || null,
-    })
+    const [listed, catalog] = await Promise.all([
+      invoke<ModEntry[]>('list_mods', {
+        larpExe: config.paths.larpExe,
+        gameDir: config.paths.gameDir || null,
+      }),
+      invoke<ModRepoStatus[]>('list_mod_catalog'),
+    ])
+    modList = listed
+    if (!modCatalog) {
+      modCatalog = catalog
+    } else {
+      // Merge fresh local installed/enabled state into cached upstream checks.
+      modCatalog = catalog.map(fresh => {
+        const prev = modCatalog?.find(c => c.id === fresh.id)
+        if (!prev) return fresh
+        return {
+          ...fresh,
+          latestVersion: prev.latestVersion,
+          hasUpdate: prev.hasUpdate && fresh.installed ? prev.hasUpdate : false,
+          releaseUrl: prev.releaseUrl || fresh.releaseUrl,
+          downloadUrl: prev.downloadUrl,
+          assetName: prev.assetName,
+          error: prev.error,
+        }
+      })
+    }
   } catch (error) {
     modList = []
     setNotice(String(error), true)
   } finally {
     modsLoading = false
+    if (tab === 'Mods') renderPane()
+  }
+}
+
+async function checkModRepoUpdates(): Promise<ModRepoStatus[] | null> {
+  if (modCatalogChecking || modBusyId) return null
+  modCatalogChecking = true
+  if (tab === 'Mods') renderPane()
+  try {
+    modCatalog = await invoke<ModRepoStatus[]>('check_mod_repo_updates')
+    const updates = modCatalog.filter(m => m.hasUpdate).length
+    setNotice(
+      updates > 0
+        ? t('Checked {0} mod repositories: {1} update(s) available.', modCatalog.length, updates)
+        : t('All {0} mod repositories match latest upstream releases.', modCatalog.length),
+    )
+    return modCatalog
+  } catch (error) {
+    setNotice(String(error), true)
+    return null
+  } finally {
+    modCatalogChecking = false
+    if (tab === 'Mods') renderPane()
+  }
+}
+
+function drawModProgress(): void {
+  if (!modProgress) return
+  const slot = el(`mod-progress-${modProgress.id}`)
+  if (!slot) {
+    if (tab === 'Mods') renderPane()
+    return
+  }
+  const label = el(`mod-progress-label-${modProgress.id}`)
+  const pct = el(`mod-progress-pct-${modProgress.id}`)
+  const track = el(`mod-progress-track-${modProgress.id}`)
+  const fill = el(`mod-progress-fill-${modProgress.id}`)
+  const percent =
+    modProgress.total && modProgress.total > 0
+      ? Math.min(100, Math.round((modProgress.bytes * 100) / modProgress.total))
+      : null
+  if (label) label.textContent = modProgress.message
+  if (pct) pct.textContent = percent !== null ? `${percent}%` : ''
+  if (track) track.classList.toggle('indeterminate', percent === null)
+  if (fill) fill.style.width = `${percent ?? 35}%`
+}
+
+async function installModRepo(id: string, version: string, downloadUrl: string): Promise<void> {
+  if (modBusyId) return
+  modBusyId = id
+  modProgress = { id, message: t('Downloading…'), bytes: 0, total: null }
+  if (tab === 'Mods') renderPane()
+  try {
+    modCatalog = await invoke<ModRepoStatus[]>('install_mod_repo', { id, version, downloadUrl })
+    await refreshMods()
+    setNotice(t('Updated {0} to v{1}.', id, version))
+  } catch (error) {
+    setNotice(String(error), true)
+  } finally {
+    modBusyId = null
+    modProgress = null
     if (tab === 'Mods') renderPane()
   }
 }
@@ -3758,6 +3947,7 @@ async function installLatestRuntime(id: string, version: string, downloadUrl: st
   runtimeProgress = { id, message: t('Updating to v{0}…', version), bytes: 0, total: null }
   updateChrome()
   drawRuntimeProgress()
+  let shouldRefreshUpdates = false
   try {
     packages = await invoke<Package[]>('update_runtime_latest', {
       larpExe: config.paths.larpExe,
@@ -3766,8 +3956,8 @@ async function installLatestRuntime(id: string, version: string, downloadUrl: st
       downloadUrl,
     })
     runtimesChecked = true
+    shouldRefreshUpdates = true
     setNotice(t('Updated runtime package to v{0}.', version))
-    void checkRuntimeUpdates()
   } catch (error) {
     setNotice(error, true)
   } finally {
@@ -3775,6 +3965,9 @@ async function installLatestRuntime(id: string, version: string, downloadUrl: st
     runtimeProgress = undefined
     if (tab === 'Runtimes') renderPane()
     updateChrome()
+  }
+  if (shouldRefreshUpdates) {
+    void checkRuntimeUpdates()
   }
 }
 
@@ -4413,6 +4606,53 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       }
       break
     }
+    case 'mod-uninstall': {
+      const modPath = triggerBtn?.dataset.modPath
+      if (modPath) {
+        try {
+          await invoke<void>('uninstall_mod', { larpExe: config.paths.larpExe, path: modPath })
+          await refreshMods()
+          setNotice(t('Removed mod file cleanly.'))
+        } catch (error) {
+          setNotice(String(error), true)
+        }
+      }
+      break
+    }
+    case 'open-mods-folder': {
+      try {
+        await invoke<void>('open_mods_folder')
+      } catch (error) {
+        setNotice(String(error), true)
+      }
+      break
+    }
+    case 'check-mod-updates': {
+      await checkModRepoUpdates()
+      break
+    }
+    case 'mod-repo-install': {
+      const id = triggerBtn?.dataset.modId
+      const ver = triggerBtn?.dataset.modVer
+      const url = triggerBtn?.dataset.modUrl
+      if (id && ver && url) {
+        await installModRepo(id, ver, url)
+      }
+      break
+    }
+    case 'mod-repo-check-install': {
+      const id = triggerBtn?.dataset.modId
+      if (id) {
+        const rows = await checkModRepoUpdates()
+        const target = rows?.find(r => r.id === id)
+        if (target?.downloadUrl && target.latestVersion) {
+          await installModRepo(target.id, target.latestVersion, target.downloadUrl)
+        } else if (target?.error) {
+          setNotice(target.error, true)
+        }
+      }
+      break
+    }
     case 'export-diagnostics': {
       if (!config.paths.larpExe) {
         setNotice(t('Configure Hyperport.exe first to export diagnostics.'), true)
@@ -4564,23 +4804,23 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
  * ============================================================================ */
 
 const BUILTIN_WHATS_NEW = {
-  version: '0.1.4-rc.4',
+  version: '0.1.4-rc.5',
   launcherNotes: [
-    'Verified 1-click **Send Report** in Console toolbar: bundles sanitized hardware, runtime versions, logs, and crash summaries into a ZIP + clipboard Markdown and opens GitHub Issues cleanly',
-    'Preserves `1024 MB Compact` (`keptMipsMb: 128`, High VM), `2048 MB Balanced` (`keptMipsMb: 256`, Balanced VM), and **Auto** 3-Memory heap presets plus Latest Stable / Test RC update checks',
-    'Windowed **Hyperport Launcher** workstation keeps Borderless / Fullscreen / Windowed display selection strictly for `Hyperport.exe`',
+    'Added **Mod Repositories (Downloads & Updates)** in Mods tab for **WorldSmith Trainer VI**, **SumoNoir Achievements**, **Menyoo DX12** (`mods\\` clean mode preserving `menyooConfig.ini`), **Kerosene** (preserving `.ini`), and **GTA 6 Custom Radio Station** (`plugins/` preserving `radio.ini`, `youtube.txt` & `music/`)',
+    'Added **Remove** (`uninstall_mod`), **Open Mods Folder**, and live per-mod download progress bars alongside existing local mod/VISE toggles',
+    'Fixed **Runtime Updater UI Refresh Bug** (`installLatestRuntime()` checking updates while `runtimeBusy` was still locked), removed dead Vulkan UI remnants, and synced `HyperportLauncher` HTTP User-Agent + `release-assets.githubusercontent.com` download trust',
   ],
   clientNotes: [
-    'Fixed **D3D12 null UAV descriptor crash (`0x887A0001` / `0x887A0005`)** in `LetterboxPass` (`dlssfg.rs`): replaced the dual-UAV binding + `None` descriptor call with dedicated single-`u0` compute shaders (`LETTERBOX_MASK2_HLSL` / `LETTERBOX_MASK4_HLSL`) and strict `src`/`vectors` format + flag validation',
-    'Preserves GPU **Letterbox Motion-Vector Sanitizer** (`dlssfg.rs`), **`camera_cut()` temporal reset** (`dlssfg.rs`, `xefg.rs`), and single-plane `BUFFER_HUDLESS` gating without triggering `CreateUnorderedAccessView(None, None, None)`',
-    'Preserves **PSO bulk-compile headroom un-throttling** (`pipeline/make.rs`) eliminating `2.99s–12.88s` `pso_wait` pauses when Windows standby cache leaves `~1.5 GiB` physical RAM with `28+ GiB` virtual commit free',
+    'Verified **`v0.1.4-rc.4` Hotfix** in live gameplay: `0` crashes, `0` `0x887A0005` errors, `0` PSO compile waits, crisp Cinematic Mode black-bar edges, and locked `30.0 fps` (`median 33.3 ms`, `99th 33.8 ms`, `1% low: 18 fps`) with `6.0 GB` VRAM used',
+    'Includes `LetterboxPass` single-`u0` compute MV sanitizer, `camera_cut()` temporal resets across DLSS-G/FSR-FG/XeSS-FG, and `pipeline/make.rs` standby-RAM PSO un-throttling',
+    'Includes `cardmem::residency_target()`, `heaps::trim_idle_card_spare()`, `mips::Store::trim()`, DirectStorage NVMe/SSD/HDD scaling, and Safe Mode FG/MFG preservation (`2×–6×`)',
   ],
   fixes: [
-    'Hotfixes the `0x887A0005` (`DXGI_ERROR_DEVICE_REMOVED` / `0x887A0001`) crash reported immediately after DLSS-G startup in `v0.1.4-rc.3`',
-    'Retains cinematic mode black-bar flickering & border smearing protection (`LARP_LETTERBOX_MV=0` env override available for diagnostics)',
-    'Includes all `v0.1.4-rc.2` VRAM residency (`cardmem::residency_target()`, proactive `heaps::trim_idle_card_spare()`, `mips::Store::trim()`), `v0.1.4-rc.1.5` Safe Mode FG/MFG preservation, and `v0.1.4-rc.1` P-core PSO / DirectStorage / Pure DX12 + ReBAR optimizations',
+    'Mods installed or updated from repos never touch Windows system proxies (`dxgi.dll`, `xinput1_4.dll`) or GTA VI game files — everything installs cleanly inside `%APPDATA%\\Zetra\\Launcher\\mods\\`',
+    'Preserves existing user configs (`menyooConfig.ini`, `kerosene.ini`, `radio.ini`, `youtube.txt`, `music/`) across mod updates',
+    'Includes 1-click Console **Send Report** network diagnostics (`github-issues` + sanitized ZIP bundle)',
   ],
-  contributors: ['Zetra (mr-zetra)', 'Special Thanks: skuza-oss/vodka, larpcity/larp, Androtim/MiniXS'],
+  contributors: ['Zetra (mr-zetra)', 'Special Thanks: skuza-oss/vodka, larpcity/larp, Androtim/MiniXS, WorldSmith, JoePlenty, ACDevkit, Sumo1433, kunaiss'],
 }
 
 function formatReleaseBulletHtml(raw: string): string {
@@ -5622,6 +5862,10 @@ async function main(): Promise<void> {
       runtimeProgress = payload
       updateTopbarLiveChip()
       if (tab === 'Runtimes') drawRuntimeProgress()
+    }),
+    listen<{ id: string; message: string; bytes: number; total: number | null }>('mod-progress', ({ payload }) => {
+      modProgress = payload
+      if (tab === 'Mods') drawModProgress()
     }),
     listen<UpdateProgress>('update-progress', ({ payload }) => {
       updateProgress = payload

@@ -572,7 +572,7 @@ pub fn install(app: &AppHandle, root: &Path, id: Option<&str>) -> Result<()> {
         .timeout(Duration::from_secs(900))
         .tcp_keepalive(Some(Duration::from_secs(30)))
         .pool_idle_timeout(Some(Duration::from_secs(30)))
-        .user_agent("HyperportLauncher/0.1.0")
+        .user_agent(concat!("HyperportLauncher/", env!("CARGO_PKG_VERSION")))
         .build()?;
     if let Some(id) = id {
         let package = lookup(id)?;
@@ -820,7 +820,7 @@ fn runtime_http_client() -> Result<Client> {
         .https_only(true)
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(30))
-        .user_agent("HyperportLauncher/0.1.3")
+        .user_agent(concat!("HyperportLauncher/", env!("CARGO_PKG_VERSION")))
         .build()?)
 }
 
@@ -972,6 +972,7 @@ pub fn check_updates(root: Option<&Path>) -> Result<Vec<RuntimeUpdateStatus>> {
 fn is_trusted_runtime_url(url: &str) -> bool {
     url.starts_with("https://github.com/")
         || url.starts_with("https://objects.githubusercontent.com/")
+        || url.starts_with("https://release-assets.githubusercontent.com/")
         || url.starts_with("https://raw.githubusercontent.com/")
         || url.starts_with("https://api.nuget.org/")
 }
@@ -1012,7 +1013,7 @@ pub fn update_latest(
         .https_only(true)
         .connect_timeout(Duration::from_secs(12))
         .timeout(Duration::from_secs(900))
-        .user_agent("HyperportLauncher/0.1.3")
+        .user_agent(concat!("HyperportLauncher/", env!("CARGO_PKG_VERSION")))
         .build()?;
     let mut file = download(
         app,

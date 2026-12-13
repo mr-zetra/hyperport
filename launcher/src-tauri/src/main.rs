@@ -4,6 +4,7 @@ mod bindings;
 mod config;
 mod discord;
 mod hardware;
+mod mods_repo;
 mod pcsetup;
 mod process;
 mod runtimes;
@@ -471,6 +472,11 @@ const COMMUNITY_LINKS: &[(&str, &str)] = &[
     ("minixs-repo", "https://github.com/Androtim/MiniXS"),
     ("minixs-launcher-repo", "https://github.com/Androtim/MiniXS-Launcher"),
     ("portwatch", "https://portwatch-vi.xyz/"),
+    ("mod-worldsmith", "https://git.gtahub.st/WorldSmith/WorldSmithTrainerVI"),
+    ("mod-achievements", "https://github.com/Sumo1433/SumoNoir-Achievements"),
+    ("mod-menyoo", "https://github.com/joeplenty/menyoo-dx12"),
+    ("mod-kerosene", "https://github.com/ACDevkit/Kerosene"),
+    ("mod-custom-radio", "https://github.com/kunaiss/GTA-6-Custom-Radio-Station"),
 ];
 
 #[derive(Serialize)]
@@ -811,6 +817,84 @@ fn install_mod_file(state: State<'_, Launcher>, source_file: PathBuf) -> Reply<S
     })())
 }
 
+#[tauri::command]
+fn list_mod_catalog(state: State<'_, Launcher>) -> Reply<Vec<mods_repo::ModRepoStatus>> {
+    reply((|| {
+        let zetra_mods = state.base.join("mods");
+        fs::create_dir_all(&zetra_mods)?;
+        Ok(mods_repo::list_catalog_local(&zetra_mods))
+    })())
+}
+
+#[tauri::command]
+async fn check_mod_repo_updates(state: State<'_, Launcher>) -> Reply<Vec<mods_repo::ModRepoStatus>> {
+    let zetra_mods = state.base.join("mods");
+    async_runtime::spawn_blocking(move || {
+        fs::create_dir_all(&zetra_mods)?;
+        mods_repo::check_updates(&zetra_mods)
+    })
+    .await
+    .map_err(|error| error.to_string())
+    .and_then(|res| res.map_err(|e| format!("{e:#}")))
+}
+
+#[tauri::command]
+async fn install_mod_repo(
+    app: AppHandle,
+    state: State<'_, Launcher>,
+    id: String,
+    version: String,
+    download_url: String,
+) -> Reply<Vec<mods_repo::ModRepoStatus>> {
+    let zetra_mods = state.base.join("mods");
+    let ops = state.operations.clone();
+    async_runtime::spawn_blocking(move || {
+        let _guard = ops.lock().unwrap_or_else(|e| e.into_inner());
+        mods_repo::install_or_update(&app, &zetra_mods, &id, &version, &download_url)?;
+        mods_repo::check_updates(&zetra_mods).or_else(|_| Ok::<_, anyhow::Error>(mods_repo::list_catalog_local(&zetra_mods)))
+    })
+    .await
+    .map_err(|error| error.to_string())
+    .and_then(|res| res.map_err(|e| format!("{e:#}")))
+}
+
+#[tauri::command]
+fn uninstall_mod(state: State<'_, Launcher>, larp_exe: PathBuf, path: PathBuf) -> Reply<()> {
+    reply((|| {
+        let canon = fs::canonicalize(&path).context("Locating mod file")?;
+        let mut allowed_roots = vec![fs::canonicalize(state.base.join("mods"))?];
+        if let Ok(rt) = process::runtime_dir(&larp_exe)
+            && rt.join("mods").is_dir()
+        {
+            allowed_roots.push(fs::canonicalize(rt.join("mods"))?);
+        }
+        ensure!(
+            allowed_roots.iter().any(|root| canon.starts_with(root)),
+            "Refusing to remove files outside Hyperport mods folders"
+        );
+        ensure!(canon.is_file(), "Selected mod path is not a file");
+        fs::remove_file(&canon).context("Removing mod file")?;
+        Ok(())
+    })())
+}
+
+#[tauri::command]
+fn open_mods_folder(state: State<'_, Launcher>) -> Reply<()> {
+    reply((|| {
+        let mods = state.base.join("mods");
+        fs::create_dir_all(&mods).context("Creating the mods folder")?;
+        let explorer = std::env::var_os("WINDIR")
+            .map(PathBuf::from)
+            .context("The Windows folder could not be located")?
+            .join("explorer.exe");
+        process::command(explorer)
+            .arg(mods)
+            .spawn()
+            .context("Opening the mods folder")?;
+        Ok(())
+    })())
+}
+
 /// The folder `vodka.exe` runs from (its runtimes, the MFG ini), or the
 /// launcher's own folder when vodka.exe is not chosen yet.
 fn runtime_root(state: &Launcher, config: &Config) -> PathBuf {
@@ -1008,6 +1092,11 @@ fn main() {
             list_mods,
             toggle_mod,
             install_mod_file,
+            list_mod_catalog,
+            check_mod_repo_updates,
+            install_mod_repo,
+            uninstall_mod,
+            open_mods_folder,
             validate_game,
             import_vodka_data,
             open_logs,
