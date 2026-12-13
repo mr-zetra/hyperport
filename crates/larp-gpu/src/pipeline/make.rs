@@ -1662,6 +1662,7 @@ impl Queue {
         p.queue_state.store(priority, Ordering::Relaxed);
         if priority == REQUESTED {
             self.requested.push_back(p.clone());
+            HAS_REQUESTED.store(true, Ordering::Relaxed);
         } else if p.computes() {
             self.compute_queued.push_back(p.clone());
         } else {
@@ -1679,6 +1680,7 @@ impl Queue {
         self.done(worker);
         let p = std::iter::from_fn(|| self.requested.pop_front())
             .find(|p| p.queue_state.load(Ordering::Relaxed) == REQUESTED)?;
+        update_has_requested(&self.requested);
         for key in p.stage_keys() {
             if self.started.insert(key) {
                 self.compiling.push((worker, key));
@@ -1693,6 +1695,7 @@ impl Queue {
         // A requested entry can have been claimed by a title thread ([`claim`]).
         let requested = std::iter::from_fn(|| self.requested.pop_front())
             .find(|p| p.queue_state.load(Ordering::Relaxed) == REQUESTED);
+        update_has_requested(&self.requested);
         // Compute pipelines ahead of graphics preloads (drawn -> rts=0 shadows
         // -> other graphics_no_depth -> async depth-tested geometry), using
         // lookahead to avoid compiling the same brand-new shader on two workers.
@@ -1741,6 +1744,12 @@ impl Queue {
 
 static QUEUE: Mutex<Queue> = Mutex::new(Queue::new());
 static AVAILABLE: Condvar = Condvar::new();
+static HAS_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+fn update_has_requested(requested: &VecDeque<Arc<Pending>>) {
+    let any = requested.iter().any(|p| p.queue_state.load(Ordering::Relaxed) == REQUESTED);
+    HAS_REQUESTED.store(any, Ordering::Relaxed);
+}
 
 /// Queues `p`, or puts it ahead of the queued for a draw that asks. Queue
 /// changes and worker claims happen under the same lock.
@@ -1924,13 +1933,25 @@ fn avail_memory_headroom() -> Option<(u64, u64)> {
     memory_status().map(|m| (m.ull_avail_page_file, m.ull_avail_phys))
 }
 
-/// The commit/physical RAM headroom under which bulk compilation is throttled to
+/// Virtual commit headroom below which bulk compilation is throttled to
 /// [`THROTTLED_WORKERS`] ([`wait_for_commit_headroom`], and offline
-/// [`effective_compile_slots`]). Raised to 3 GiB to protect 16 GB PCs against
-/// sudden pagefile stalls or Windows TDR resets during heavy shader surges.
-const COMMIT_LOW_BYTES: u64 = 3 << 30;
+/// [`effective_compile_slots`]).
+const COMMIT_LOW_BYTES: u64 = 2 << 30;
+const COMMIT_RESUME_BYTES: u64 = 3 << 30;
+/// Physical free RAM floor for bulk compilation throttling so 16 GB PCs with
+/// healthy ~2.5-3.5 GiB free RAM + abundant commit are not needlessly starved.
+const PHYS_LOW_BYTES: u64 = 1536 << 20;
+const PHYS_RESUME_BYTES: u64 = 2 << 30;
 /// The workers that keep compiling while memory headroom is low.
 const THROTTLED_WORKERS: usize = 2;
+
+pub(crate) fn headroom_is_low(commit: u64, phys: u64) -> bool {
+    commit < COMMIT_LOW_BYTES || phys < PHYS_LOW_BYTES
+}
+
+pub(crate) fn headroom_recovered(commit: u64, phys: u64) -> bool {
+    commit >= COMMIT_RESUME_BYTES && phys >= PHYS_RESUME_BYTES
+}
 
 /// How many of `max_threads` offline compile threads (`larp` `translate` /
 /// `prepare-shaders --pipelines`) may compile at once with
@@ -1946,19 +1967,17 @@ pub(crate) fn effective_compile_slots(max_threads: usize, commit_headroom: Optio
 }
 
 /// Issue #129 / #239 / PR #209: during bulk first-time pipeline compilation,
-/// cap extra workers (`worker >= 2`) if Windows commit headroom OR available
-/// physical RAM drops below 2 GiB until both recover above 3 GiB (or bulk
-/// compilation ends), preventing OOM / pagefile thrashing without deadlocking
-/// popped jobs.
+/// cap extra workers (`worker >= 2`) if Windows commit headroom drops below 2 GiB
+/// or free physical RAM drops below 1.5 GiB until they recover (or bulk
+/// compilation ends, or an urgent on-screen REQUESTED PSO needs workers).
 fn wait_for_commit_headroom(worker: usize) {
-    const RESUME_BYTES: u64 = 4 << 30;
     const SAMPLE_STRIDE: u64 = 8;
 
     static CHECKS: AtomicU64 = AtomicU64::new(0);
     static THROTTLED: AtomicBool = AtomicBool::new(false);
     static WARNED: AtomicBool = AtomicBool::new(false);
 
-    if worker < THROTTLED_WORKERS {
+    if worker < THROTTLED_WORKERS || HAS_REQUESTED.load(Ordering::Relaxed) {
         return;
     }
     let already = THROTTLED.load(Ordering::Relaxed);
@@ -1968,7 +1987,7 @@ fn wait_for_commit_headroom(worker: usize) {
     let Some((mut commit, mut phys)) = avail_memory_headroom() else {
         return;
     };
-    if !already && commit >= COMMIT_LOW_BYTES && phys >= COMMIT_LOW_BYTES {
+    if !already && !headroom_is_low(commit, phys) {
         return;
     }
     THROTTLED.store(true, Ordering::Relaxed);
@@ -1979,8 +1998,8 @@ fn wait_for_commit_headroom(worker: usize) {
             "host pipeline workers: low Windows memory headroom; throttling bulk compile to 2 workers until memory drains"
         );
     }
-    while (commit < RESUME_BYTES || phys < RESUME_BYTES) && bulk_building() {
-        std::thread::sleep(Duration::from_millis(100));
+    while !headroom_recovered(commit, phys) && bulk_building() && !HAS_REQUESTED.load(Ordering::Relaxed) {
+        std::thread::sleep(Duration::from_millis(50));
         match avail_memory_headroom() {
             Some((c, p)) => {
                 commit = c;
@@ -2373,6 +2392,14 @@ mod tests {
         assert_eq!(effective_compile_slots(1, Some(0)), 1);
         assert_eq!(effective_compile_slots(0, None), 1);
         assert_eq!(effective_compile_slots(0, Some(0)), 1);
+
+        // 16 GB PC with 3.0 GiB free RAM & 29 GiB commit must NOT throttle.
+        assert!(!headroom_is_low(29 * GIB, 3 * GIB));
+        assert!(headroom_is_low(COMMIT_LOW_BYTES - 1, 4 * GIB));
+        assert!(headroom_is_low(16 * GIB, PHYS_LOW_BYTES - 1));
+        assert!(headroom_recovered(COMMIT_RESUME_BYTES, PHYS_RESUME_BYTES));
+        assert!(!headroom_recovered(COMMIT_RESUME_BYTES - 1, PHYS_RESUME_BYTES));
+        assert!(!headroom_recovered(COMMIT_RESUME_BYTES, PHYS_RESUME_BYTES - 1));
     }
 
     #[test]

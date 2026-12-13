@@ -80,7 +80,7 @@ pub struct LaunchOptions {
     pub resizable_bar: String,
     #[serde(default = "default_true")]
     pub dstorage_nvme: bool,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub submit_ahead: bool,
     #[serde(default = "default_true")]
     pub discord_rpc: bool,
@@ -146,7 +146,7 @@ impl Default for LaunchOptions {
             shader_prep_mode: default_shader_prep_mode(),
             resizable_bar: default_resizable_bar(),
             dstorage_nvme: true,
-            submit_ahead: false,
+            submit_ahead: true,
             discord_rpc: true,
             discord_app_id: String::new(),
         }

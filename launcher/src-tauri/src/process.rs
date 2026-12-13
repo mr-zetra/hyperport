@@ -703,10 +703,17 @@ impl Runner {
         }
         let logs = base.join("logs");
         fs::create_dir_all(&logs)?;
+        let current_log = logs.join("launcher.log");
+        let prev_log = logs.join("launcher.prev.log");
+        if current_log.is_file() && fs::metadata(&current_log).is_ok_and(|m| m.len() > 0) {
+            let _ = fs::remove_file(&prev_log);
+            let _ = fs::rename(&current_log, &prev_log);
+        }
         let log = OpenOptions::new()
             .create(true)
-            .append(true)
-            .open(logs.join("launcher.log"))?;
+            .write(true)
+            .truncate(true)
+            .open(&current_log)?;
         let mut output = Output {
             app,
             log,
@@ -1606,7 +1613,14 @@ mod tests {
             .map(|(key, _)| key.to_string_lossy().to_ascii_uppercase())
             .filter(|key| key.starts_with("LARP_"))
             .collect();
-        for key in ["LARP_RESOLUTION", "LARP_NO_TEARING", "LARP_MIP_BIAS", "LARP_KEPT_MIPS_MB", "LARP_DSTORAGE_CACHE_GB"] {
+        for key in [
+            "LARP_RESOLUTION",
+            "LARP_NO_TEARING",
+            "LARP_MIP_BIAS",
+            "LARP_KEPT_MIPS_MB",
+            "LARP_DSTORAGE_CACHE_GB",
+            "LARP_SUBMIT_AHEAD",
+        ] {
             assert!(set.iter().any(|k| k == key), "{key} not set by the test launch");
         }
         for key in &set {

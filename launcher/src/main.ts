@@ -4476,22 +4476,22 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
  * ============================================================================ */
 
 const BUILTIN_WHATS_NEW = {
-  version: '0.1.3-rc.final',
+  version: '0.1.3',
   launcherNotes: [
-    'Hyperport Launcher v0.1.3-rc.final + Hyperport Client v0.1.3-rc.final (Final Test RC)',
-    'Streamlined graphics pipeline exclusively to DirectX 12 + Resizable BAR (removed experimental Vulkan/vkd3d-proton options and Vulkan runtime checks)',
-    'Added Queue Submit-Ahead (`LARP_SUBMIT_AHEAD`) option in Settings → Advanced and enabled it in 30 FPS quick setup alongside automatic Resizable BAR activation on supported GPUs',
-    'Promoted Resizable BAR (GPU Upload Heap) directly to Settings → Graphics with live DX12 · ReBAR status chip in Play and clean per-launch Console sessions',
+    'Hyperport Launcher v0.1.3 + Hyperport Client v0.1.3 (Stable Release combining RC.1–RC.Final)',
+    'Pure DirectX 12 + Resizable BAR workflow (removed experimental Vulkan/vkd3d-proton overhead, promoted ReBAR toggle to Settings → Graphics, added live DX12 · ReBAR status chip)',
+    'Enabled Queue Submit-Ahead (`LARP_SUBMIT_AHEAD=1`) by default alongside 30 FPS quick setup + automatic Resizable BAR activation on supported GPUs',
+    'Automatic per-session `launcher.log` rotation (`launcher.prev.log`) and clean Console/Extract Errors reporting so fixed errors from older builds never clutter active logs',
   ],
   clientNotes: [
-    'DirectX 12 + Agility SDK 1.620.2 runs exclusively with direct D3D12 linking and 4 KiB page-striped `LARP_HEAP_DIRECT` (Resizable BAR) tracking (~68–100% in-place VRAM writes in gameplay)',
-    'Added live `DX12 | ReBAR On/Off` status row inside the expanded F9 performance overlay and startup console report',
-    'Includes all `v0.1.3` fixes: Windowed / Borderless / Exclusive Fullscreen transitions, clean-exit `safe-mode.marker` cleanup, 6× MFG ceiling, 3 GiB PSO headroom guard, TDR 10s safety, and NVMe DirectStorage optimization',
+    'DirectX 12 + Agility SDK 1.620.2 runs natively with direct D3D12 linking and 4 KiB page-striped `LARP_HEAP_DIRECT` (Resizable BAR) writes (~75–100% in-place in gameplay)',
+    'Fixed 16 GB PC pipeline compiler worker headroom thresholds (`2 GiB commit / 1.5 GiB physical RAM`, yielding immediately to urgent draw PSOs) to eliminate multi-second `thin_wait_ms`/`pso_wait_ms` loading stalls',
+    'Includes all `v0.1.3` improvements: Windowed / Borderless / Exclusive Fullscreen modes, clean-exit `safe-mode.marker` cleanup, 2×–6× MFG + FSR/XeSS, Streamline log cleanup, TDR 10s checks, NVMe DirectStorage, and Discord Rich Presence',
   ],
   fixes: [
-    'Removes experimental Vulkan/vkd3d-proton complexity to focus stability, shaders, ray tracing, textures, and pipeline caches solely on native DirectX 12 + ReBAR',
-    'Fixes false Safe Mode lockouts, startup Agility SDK mismatches, and mixed Console session logs across back-to-back launches',
-    'Preserves existing saves, configs, shader caches, and pipeline caches cleanly across updates',
+    'Eliminates dense-scene `prep_ms` stalls and loading PSO worker starvation on 16 GB + NVIDIA RTX 20/30/40/50 + Intel i5+ systems',
+    'Fixes startup `0x887E0003` Agility SDK mismatch, false Safe Mode VRAM lockouts, Windowed/Borderless/Fullscreen mode switching, and NVIDIA profile naming (`Hyperport`)',
+    'Preserves existing saves, configurations, shader caches, and compiled pipelines across updates while preparing shaders cleanly on first launch',
   ],
   contributors: ['Zetra (mr-zetra)', 'Special Thanks: skuza-oss/vodka, larpcity/larp, Androtim/MiniXS'],
 }

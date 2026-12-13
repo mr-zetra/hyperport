@@ -535,6 +535,58 @@ fn collect_log_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+fn collect_error_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        let name = p
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_ascii_lowercase();
+        if p.is_dir() {
+            if name != "archive" {
+                collect_error_files(&p, out);
+            }
+        } else if p.is_file() && name != "launcher.prev.log" && !name.contains(".prev.") {
+            out.push(p);
+        }
+    }
+}
+
+fn collect_extracted_error_lines(files: &[PathBuf], extra_lines: &[String]) -> Vec<String> {
+    let mut extracted: Vec<String> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for file in files {
+        if let Ok(text) = fs::read_to_string(file) {
+            let tag = file.file_name().unwrap_or_default().to_string_lossy();
+            for raw in text.lines() {
+                if looks_like_error(raw) {
+                    let line = format!("[{tag}] {}", sanitize_user_paths(raw.trim()));
+                    if seen.insert(line.clone()) {
+                        extracted.push(line);
+                    }
+                }
+            }
+        }
+    }
+    for raw in extra_lines {
+        if looks_like_error(raw) {
+            let line = format!("[console] {}", sanitize_user_paths(raw.trim()));
+            if seen.insert(line.clone()) {
+                extracted.push(line);
+            }
+        }
+    }
+    if extracted.len() > 400 {
+        let start = extracted.len() - 400;
+        extracted = extracted.split_off(start);
+    }
+    extracted
+}
+
 #[tauri::command]
 fn extract_error_logs(state: State<'_, Launcher>, extra_lines: Vec<String>) -> Reply<ExtractedErrors> {
     reply((|| {
@@ -544,36 +596,10 @@ fn extract_error_logs(state: State<'_, Launcher>, extra_lines: Vec<String>) -> R
         fs::create_dir_all(&reports_dir)?;
 
         let mut files = Vec::new();
-        collect_log_files(&logs_dir, &mut files);
+        collect_error_files(&logs_dir, &mut files);
         files.sort();
 
-        let mut extracted: Vec<String> = Vec::new();
-        let mut seen = std::collections::HashSet::new();
-        for file in &files {
-            if let Ok(text) = fs::read_to_string(file) {
-                let tag = file.file_name().unwrap_or_default().to_string_lossy();
-                for raw in text.lines() {
-                    if looks_like_error(raw) {
-                        let line = format!("[{tag}] {}", sanitize_user_paths(raw.trim()));
-                        if seen.insert(line.clone()) {
-                            extracted.push(line);
-                        }
-                    }
-                }
-            }
-        }
-        for raw in extra_lines {
-            if looks_like_error(&raw) {
-                let line = format!("[console] {}", sanitize_user_paths(raw.trim()));
-                if seen.insert(line.clone()) {
-                    extracted.push(line);
-                }
-            }
-        }
-        if extracted.len() > 400 {
-            let start = extracted.len() - 400;
-            extracted = extracted.split_off(start);
-        }
+        let extracted = collect_extracted_error_lines(&files, &extra_lines);
 
         let report_path = reports_dir.join(format!("hyperport-errors-{}.txt", unix_secs()));
         let body = if extracted.is_empty() {
@@ -1010,4 +1036,17 @@ fn portable_mode_accepts_a_marker_or_an_existing_configuration() {
     assert!(!portable_directory(dir));
     fs::write(dir.join("launcher-config.json"), b"{}").unwrap();
     assert!(portable_directory(dir));
+}
+
+#[test]
+fn error_extraction_ignores_rotated_previous_logs() {
+    let temp = tempfile::tempdir().unwrap();
+    let logs = temp.path().join("logs");
+    fs::create_dir_all(&logs).unwrap();
+    fs::write(logs.join("launcher.prev.log"), "ERROR old fixed run\n").unwrap();
+    fs::write(logs.join("launcher.log"), "INFO clean run\n").unwrap();
+    let mut files = Vec::new();
+    collect_error_files(&logs, &mut files);
+    assert_eq!(files, vec![logs.join("launcher.log")]);
+    assert!(collect_extracted_error_lines(&files, &[]).is_empty());
 }

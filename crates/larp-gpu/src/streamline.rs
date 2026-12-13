@@ -581,6 +581,7 @@ unsafe extern "C" fn log_message(kind: u32, message: *const c_char) {
     let text = text.trim_end();
     match kind {
         2 => tracing::error!("Streamline: {text}"),
+        1 if text.contains("duplicate of already-loaded") => tracing::debug!("Streamline: {text}"),
         1 => tracing::warn!("Streamline: {text}"),
         _ => tracing::debug!("Streamline: {text}"),
     }
