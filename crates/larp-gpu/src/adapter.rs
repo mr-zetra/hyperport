@@ -354,6 +354,7 @@ pub struct D3d12Capabilities {
     pub wave_lane_min: u32,
     pub wave_lane_max: u32,
     pub raytracing_tier: u32,
+    pub gpu_upload_heap_supported: bool,
 }
 
 /// Probes D3D12 feature level, Shader Model 6.6, Resource Binding Tier 3,
@@ -443,6 +444,16 @@ pub fn probe_nvidia_d3d12(luid_low: u32, luid_high: i32) -> Option<D3d12Capabili
             0
         };
 
+        let mut opts16 = D3D12_FEATURE_DATA_D3D12_OPTIONS16::default();
+        let gpu_upload_heap_supported = device
+            .CheckFeatureSupport(
+                D3D12_FEATURE_D3D12_OPTIONS16,
+                (&raw mut opts16).cast(),
+                size_of_val(&opts16) as u32,
+            )
+            .is_ok()
+            && opts16.GPUUploadHeapSupported.as_bool();
+
         Some(D3d12Capabilities {
             feature_level_12_1: fl12_1,
             shader_model_6_6,
@@ -450,6 +461,7 @@ pub fn probe_nvidia_d3d12(luid_low: u32, luid_high: i32) -> Option<D3d12Capabili
             wave_lane_min,
             wave_lane_max,
             raytracing_tier,
+            gpu_upload_heap_supported,
         })
     }
 }

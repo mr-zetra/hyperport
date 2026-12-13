@@ -67,6 +67,11 @@ export interface LaunchOptions {
   mfgUnlocker: string
   virtualMemory: 'auto' | 'balanced' | 'high'
   shaderPrepMode: 'full' | 'balanced' | 'fast'
+  graphicsApi: 'dx12' | 'vulkan'
+  resizableBar: 'off' | 'on'
+  dstorageNvme: boolean
+  discordRpc: boolean
+  discordAppId: string
 }
 
 export interface Theme {
@@ -198,6 +203,27 @@ export interface RuntimeProgress {
   message: string
   bytes: number
   total: number | null
+}
+
+export interface RuntimeUpdateStatus {
+  id: string
+  title: string
+  installedVersion: string
+  latestVersion: string
+  hasUpdate: boolean
+  releaseUrl: string
+  downloadUrl?: string | null
+  assetName?: string | null
+  error?: string | null
+}
+
+export interface DiscordStatus {
+  enabled: boolean
+  connected: boolean
+  playing: boolean
+  appId: string
+  pipeName?: string | null
+  detail: string
 }
 
 export interface PathCheckState {

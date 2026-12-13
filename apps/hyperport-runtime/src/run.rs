@@ -57,11 +57,33 @@ pub fn run(
             .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
             .unwrap_or_else(|| "Hyperport.exe".to_owned());
         crate::advisor::check(&own, None);
+        let api_pref = std::env::var("HYPERPORT_GRAPHICS_API")
+            .or_else(|_| std::env::var("LARP_GRAPHICS_API"))
+            .unwrap_or_else(|_| "dx12".into());
+        let vk_ver = probe_vulkan_version();
+        if api_pref.eq_ignore_ascii_case("vulkan") {
+            match &vk_ver {
+                Some(ver) => tracing::info!(
+                    vulkan = %ver,
+                    "graphics api: Vulkan (Experimental) requested; driver supports Vulkan {ver}; bridging via primary Direct3D 12 command path"
+                ),
+                None => tracing::warn!(
+                    "graphics api: Vulkan (Experimental) requested but vulkan-1.dll not found; using Direct3D 12 (Primary)"
+                ),
+            }
+        } else {
+            tracing::info!(
+                vulkan = vk_ver.as_deref().unwrap_or("unavailable"),
+                "graphics api: Direct3D 12 (Primary) active"
+            );
+        }
         let vm_mode = std::env::var("HYPERPORT_VIRTUAL_MEMORY").unwrap_or_else(|_| "auto".into());
+        let rebar_mode = std::env::var("HYPERPORT_REBAR").unwrap_or_else(|_| "off".into());
         if let Some((total_ram, _, _, avail_commit, total_commit)) = larp_gpu::system_virtual_memory() {
             println!(
-                "virtual memory mode={}, commit_total={} MB, commit_avail={} MB, ram={} MB",
+                "memory priority: RAM + VRAM primary, Virtual Memory secondary (vm_mode={}, rebar={}, commit_total={} MB, commit_avail={} MB, ram={} MB)",
                 vm_mode,
+                rebar_mode,
                 total_commit >> 20,
                 avail_commit >> 20,
                 total_ram >> 20,
@@ -651,5 +673,40 @@ impl LoaderLock {
             self.free.notify_one();
         }
         result
+    }
+}
+
+/// Probes `vulkan-1.dll` (`vkEnumerateInstanceVersion`) if installed on the host.
+fn probe_vulkan_version() -> Option<String> {
+    #[cfg(windows)]
+    {
+        use std::ffi::c_void;
+        unsafe extern "system" {
+            fn LoadLibraryA(name: *const u8) -> *mut c_void;
+            fn GetProcAddress(module: *mut c_void, proc_name: *const u8) -> *mut c_void;
+            fn FreeLibrary(module: *mut c_void) -> i32;
+        }
+        // SAFETY: safe Win32 DLL probe of standard system ICD loader `vulkan-1.dll`.
+        unsafe {
+            let lib = LoadLibraryA(b"vulkan-1.dll\0".as_ptr());
+            if lib.is_null() {
+                return None;
+            }
+            let sym = GetProcAddress(lib, b"vkEnumerateInstanceVersion\0".as_ptr());
+            let mut raw_ver: u32 = 1 << 22;
+            if !sym.is_null() {
+                let func: extern "system" fn(*mut u32) -> i32 = std::mem::transmute(sym);
+                let _ = func(&mut raw_ver);
+            }
+            FreeLibrary(lib);
+            let major = raw_ver >> 22;
+            let minor = (raw_ver >> 12) & 0x3FF;
+            let patch = raw_ver & 0xFFF;
+            Some(format!("{major}.{minor}.{patch}"))
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        None
     }
 }

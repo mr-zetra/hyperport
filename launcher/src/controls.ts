@@ -294,13 +294,45 @@ export const launchFields: LaunchFieldMeta[] = [
   {
     key: 'virtualMemory',
     label: 'Virtual Memory Allocation',
-    description: 'Allots Windows virtual commit headroom and arena page retention to reduce 1% low hitches on 16 GB PCs.',
+    description: 'Secondary overflow memory behind primary RAM & VRAM to reduce 1% low hitches on 16 GB PCs.',
     control: 'segmented',
     choices: [
       ['auto', 'Auto'],
       ['balanced', 'Balanced'],
       ['high', 'High (Allotted)'],
     ],
+  },
+  {
+    key: 'graphicsApi',
+    label: 'Graphics API',
+    description: 'DirectX 12 is primary and best supported. Vulkan requires the Vulkan Runtime and is experimental.',
+    control: 'segmented',
+    choices: [
+      ['dx12', 'DirectX 12 (Primary)'],
+      ['vulkan', 'Vulkan (Experimental)'],
+    ],
+  },
+  {
+    key: 'resizableBar',
+    label: 'Resizable BAR (GPU Upload Heap Test)',
+    description: 'Writes host heap and object transfers directly to VRAM over PCIe BAR when GPUUploadHeapSupported is true.',
+    control: 'segmented',
+    choices: [
+      ['off', 'Off'],
+      ['on', 'Test On'],
+    ],
+  },
+  {
+    key: 'dstorageNvme',
+    label: 'DirectStorage NVMe Queue',
+    description: 'Enables multi-worker NVMe SSD decompression for faster world streaming.',
+    control: 'toggle',
+  },
+  {
+    key: 'discordRpc',
+    label: 'Discord Rich Presence',
+    description: 'Shows Grand Theft Auto VI on Discord with a Hyperport GitHub button.',
+    control: 'toggle',
   },
   {
     key: 'mfgUnlocker',
@@ -479,11 +511,14 @@ export const upscalingTabFields: string[] = [
 ]
 
 /** Game & everyday paths tab (launch preference + core user directories). */
-export const gameTabLaunchFields: string[] = ['gameLanguage', 'virtualMemory', 'autoMinimize', 'skipIntro', 'weatherFix']
+export const gameTabLaunchFields: string[] = ['gameLanguage', 'virtualMemory', 'discordRpc', 'autoMinimize', 'skipIntro', 'weatherFix']
 export const gameTabPathKeys: (keyof Paths)[] = ['gameDir', 'larpExe', 'dataDir', 'cacheDir', 'bindings']
 
 /** Advanced tuning fields moved cleanly out of everyday tabs. */
 export const advancedEngineFields: string[] = [
+  'graphicsApi',
+  'resizableBar',
+  'dstorageNvme',
   'dlssPreset',
   'dlssInt8',
   'upscaler_sharpener',
@@ -582,6 +617,8 @@ export const segmentedTitleControls: Record<string, SegmentedOption[]> = {
     { value: '2x', label: '2×' },
     { value: '3x', label: '3×' },
     { value: '4x', label: '4×' },
+    { value: '5x', label: '5×' },
+    { value: '6x', label: '6×' },
   ],
   frame_generator: [
     { value: 'default', label: 'Auto' },

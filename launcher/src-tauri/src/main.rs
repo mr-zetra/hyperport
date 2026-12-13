@@ -2,6 +2,7 @@
 
 mod bindings;
 mod config;
+mod discord;
 mod hardware;
 mod pcsetup;
 mod process;
@@ -268,6 +269,46 @@ async fn import_runtime(
     })
     .await
     .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn check_runtime_updates(larp_exe: PathBuf) -> Reply<Vec<runtimes::RuntimeUpdateStatus>> {
+    async_runtime::spawn_blocking(move || {
+        let root = process::runtime_dir(&larp_exe).ok();
+        reply(runtimes::check_updates(root.as_deref()))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn update_runtime_latest(
+    app: AppHandle,
+    state: State<'_, Launcher>,
+    larp_exe: PathBuf,
+    id: String,
+    version: String,
+    download_url: String,
+) -> Reply<Vec<runtimes::Status>> {
+    let state = state.inner().clone();
+    async_runtime::spawn_blocking(move || {
+        reply(runtime_operation(&state, &larp_exe, |root| {
+            runtimes::update_latest(&app, root, &id, &version, &download_url)
+        }))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+fn discord_status() -> discord::DiscordStatus {
+    discord::status()
+}
+
+#[tauri::command]
+fn sync_discord_presence(enabled: bool, app_id: String, playing: bool) -> discord::DiscordStatus {
+    discord::sync(enabled, &app_id, playing);
+    discord::status()
 }
 
 #[tauri::command]
@@ -885,6 +926,8 @@ fn main() {
                 zetra_appdata_root(app)?
             };
             ensure_launcher_dirs(&base)?;
+            let cfg_snap = Config::load(&base).unwrap_or_else(|_| Config::initial(&base));
+            discord::sync(cfg_snap.launch.discord_rpc, &cfg_snap.launch.discord_app_id, false);
             let webview_data = base.join("webview");
             app.manage(Launcher {
                 base,
@@ -921,6 +964,10 @@ fn main() {
             runtime_status,
             install_runtimes,
             import_runtime,
+            check_runtime_updates,
+            update_runtime_latest,
+            discord_status,
+            sync_discord_presence,
             check_update,
             install_update,
             install_previous_release,

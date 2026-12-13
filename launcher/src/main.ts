@@ -55,6 +55,7 @@ import type {
   Bootstrap,
   Config,
   Definition,
+  DiscordStatus,
   Hardware,
   LaunchOptions,
   LiveTelemetry,
@@ -70,6 +71,7 @@ import type {
   PromptStyle,
   RepairOption,
   RuntimeProgress,
+  RuntimeUpdateStatus,
   SaveSource,
   SetupCheck,
   SettingsTab,
@@ -122,6 +124,10 @@ const TITLE_CASE: Values = {
   '2x': '2×',
   '3x': '3×',
   '4x': '4×',
+  '5x': '5×',
+  '6x': '6×',
+  dx12: 'DirectX 12 (Primary)',
+  vulkan: 'Vulkan (Experimental)',
   low: 'Low',
   medium: 'Medium',
   high: 'High',
@@ -154,6 +160,9 @@ let updatePanelOpen = false
 let pendingPlayAfterShaders: string | null = null
 let packages: Package[] = []
 let runtimesChecked = false
+let runtimeUpdates: RuntimeUpdateStatus[] = []
+let runtimeUpdateChecking = false
+let discordRpcStatus: DiscordStatus | undefined
 let runtimeRequest = 0
 let settingsRequest = 0
 let configQueue: Promise<void> = Promise.resolve()
@@ -299,13 +308,29 @@ function frameGenerationOptions(): SegmentedOption[] {
   const gen = settingValue('frame_generator')
   const xessNonIntel = gen === 'xess' && !isIntelGpu()
   const fsrOnly2x = gen === 'fsr'
-  if (!xessNonIntel && !fsrOnly2x) return segmentedTitleControls.frame_generation
-  const reason = fsrOnly2x
-    ? 'FSR Frame Generation supports 2× only.'
-    : 'Intel XeSS Frame Generation runs at 2× on NVIDIA/AMD GPUs (3×/4× require Intel Arc).'
-  return segmentedTitleControls.frame_generation.map(opt =>
-    opt.value === '3x' || opt.value === '4x' ? { ...opt, disabled: true, title: reason } : opt,
-  )
+  if (fsrOnly2x) {
+    const reason = 'FSR Frame Generation supports 2× only.'
+    return segmentedTitleControls.frame_generation.map(opt =>
+      opt.value === '3x' || opt.value === '4x' || opt.value === '5x' || opt.value === '6x'
+        ? { ...opt, disabled: true, title: reason }
+        : opt,
+    )
+  }
+  if (xessNonIntel) {
+    const reason = 'Intel XeSS Frame Generation runs at 2× on NVIDIA/AMD GPUs (3×/4× require Intel Arc).'
+    return segmentedTitleControls.frame_generation.map(opt =>
+      opt.value === '3x' || opt.value === '4x' || opt.value === '5x' || opt.value === '6x'
+        ? { ...opt, disabled: true, title: reason }
+        : opt,
+    )
+  }
+  if (gen === 'xess') {
+    const reason = 'Intel XeSS Frame Generation supports up to 4× (5×/6× require DLSS / MFG-Unlocker).'
+    return segmentedTitleControls.frame_generation.map(opt =>
+      opt.value === '5x' || opt.value === '6x' ? { ...opt, disabled: true, title: reason } : opt,
+    )
+  }
+  return segmentedTitleControls.frame_generation
 }
 
 function larpRootDir(): string {
@@ -590,12 +615,18 @@ function saveTitleSetting(key: string, nextValue: string, label?: string, deboun
   else values[key] = nextValue
   pendingSettingWrites[key] = nextValue
 
-  // Clamp 3x/4x down to 2x when switching to a generator that caps this GPU at 2x.
-  if (key === 'frame_generator' && (nextValue === 'fsr' || (nextValue === 'xess' && !isIntelGpu()))) {
+  // Clamp 3x–6x down when switching to a generator that caps at 2x (FSR / non-Intel XeSS) or 4x (Intel XeSS).
+  if (key === 'frame_generator') {
     const fg = settingValue('frame_generation')
-    if (fg === '3x' || fg === '4x') {
+    if (
+      (nextValue === 'fsr' || (nextValue === 'xess' && !isIntelGpu()))
+      && (fg === '3x' || fg === '4x' || fg === '5x' || fg === '6x')
+    ) {
       values.frame_generation = '2x'
       pendingSettingWrites.frame_generation = '2x'
+    } else if (nextValue === 'xess' && isIntelGpu() && (fg === '5x' || fg === '6x')) {
+      values.frame_generation = '4x'
+      pendingSettingWrites.frame_generation = '4x'
     }
   }
 
@@ -1650,12 +1681,11 @@ function renderUpscalingCallout(): string {
         <div class="callout-body">
           <span class="callout-icon">${icons.info}</span>
           <p class="callout-text">
-            ${t('Try FSR Quality with 2× frame generation on AMD or Intel.')}
+            ${t('Stable 30 FPS baseline with FSR or XeSS Quality upscaling and 2× frame generation.')}
           </p>
         </div>
         <div class="callout-actions">
-          <button type="button" class="btn sm" data-action="apply-native-preset">${tx('Apply Native 60 FPS (No Upscaling)')}</button>
-          <button type="button" class="btn sm primary" data-action="apply-best-preset">${tx('Apply FSR 2× Setup')}</button>
+          <button type="button" class="btn sm primary" data-action="apply-best-preset">${tx('Apply 30 FPS + FSR 2× Setup')}</button>
         </div>
       </div>`
   }
@@ -1666,17 +1696,16 @@ function renderUpscalingCallout(): string {
       <div class="callout-body">
         <span class="callout-icon">${icons.spark}</span>
         <p class="callout-text">
-          ${t('Choose Native Smooth 60 FPS (zero upscaling/frame gen) or DLSS frame generation for RTX.')}
+          ${t('Stable 30 FPS baseline with DLSS, FSR, or XeSS upscaling and 2×–6× Frame Generation / MFG.')}
         </p>
       </div>
       <div class="callout-actions">
-        <button type="button" class="btn sm" data-action="apply-native-preset">${tx('Apply Native 60 FPS (No Upscaling)')}</button>
         ${
           needsInstall
             ? `<button type="button" class="btn sm primary" data-action="install-dlss-fg">${icons.download}<span>${tx('Install DLSS FG + MFG')}</span></button>`
             : ''
         }
-        <button type="button" class="btn sm ${needsInstall ? '' : 'primary'}" data-action="apply-best-preset">${tx('Apply RTX preset')}</button>
+        <button type="button" class="btn sm ${needsInstall ? '' : 'primary'}" data-action="apply-best-preset">${tx('Apply 30 FPS + RTX FG Setup')}</button>
       </div>
     </div>`
 }
@@ -2347,12 +2376,12 @@ function drawSettingsTabContent(): void {
           <div class="setting-row">
             <div class="setting-info">
               <div class="setting-label-row">
-                <span class="setting-label">${tx('Native Smooth Preset (No AI Upscaling / No FG)')}</span>
+                <span class="setting-label">${tx('Stable 30 FPS + Upscaler & FG Preset')}</span>
               </div>
-              <p class="setting-desc">${tx('Uncaps 60 FPS native rendering, disables blur/DOF/heat-haze, and trims crowd/traffic/draw CPU load for steadier 1% lows.')}</p>
+              <p class="setting-desc">${tx('Locks a smooth 30 FPS base cadence with Quality upscaling (DLSS / FSR / XeSS) and 2×–6× Frame Generation / MFG enabled.')}</p>
             </div>
             <div class="setting-control-cell">
-              <button type="button" class="btn sm primary" data-action="apply-native-preset">${icons.spark}<span>${tx('Apply Native 60 FPS')}</span></button>
+              <button type="button" class="btn sm primary" data-action="apply-best-preset">${icons.spark}<span>${tx('Apply 30 FPS + FG Preset')}</span></button>
             </div>
           </div>
         </div>
@@ -2404,6 +2433,34 @@ function drawSettingsTabContent(): void {
                   </div>
                 </div>`
           }
+        </div>
+      </div>
+      <div class="adv-section">
+        <h3 class="adv-section-title">${esc(t('Discord Rich Presence'))}</h3>
+        <div class="flat-rows">
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-label-row">
+                <span class="setting-label">${tx('Live Presence Status')}</span>
+                <span class="runtime-tag">${esc(discordRpcStatus?.connected ? t('Connected') : config.launch.discordRpc ? t('Standby') : t('Off'))}</span>
+              </div>
+              <p class="setting-desc">${tx('Displays Playing Grand Theft Auto VI • Using Hyperport Launcher with the GTA VI logo and Hyperport GitHub button.')}</p>
+            </div>
+            <div class="setting-control-cell">
+              <button type="button" class="btn sm" data-action="sync-discord-rpc">${icons.refresh}<span>${tx('Reconnect Discord')}</span></button>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-label-row">
+                <span class="setting-label">${tx('Discord Application ID')}</span>
+              </div>
+              <p class="setting-desc">${tx('Optional custom Discord App ID containing your gta6logo asset (blank uses built-in Hyperport ID).')}</p>
+            </div>
+            <div class="setting-control-cell">
+              <input type="text" class="path-input sm" data-discord-app-id value="${esc(config.launch.discordAppId ?? '')}" placeholder="${tx('Built-in ID (optional override)')}">
+            </div>
+          </div>
         </div>
       </div>
       <div class="adv-section">
@@ -2620,6 +2677,14 @@ function renderRuntimes(): string {
                   : 'hollow'
           const missingNote = pkg.missing.length ? t('Missing: {0}', pkg.missing.join(', ')) : ''
           const mismatchNote = pkg.mismatched.length ? t('SHA-256 differs: {0}', pkg.mismatched.join(', ')) : ''
+          const upd = runtimeUpdates.find(u => u.id === pkg.id)
+          const updNote = upd
+            ? upd.error
+              ? upd.error
+              : upd.hasUpdate
+                ? t('Update available: v{0} → v{1}', upd.installedVersion, upd.latestVersion)
+                : t('Latest upstream: v{0}', upd.latestVersion)
+            : ''
 
           return `
             <article class="runtime-row">
@@ -2628,14 +2693,21 @@ function renderRuntimes(): string {
                   <span class="dot ${dotCls}" id="rt-dot-${esc(pkg.id)}"></span>
                   <h2 class="runtime-title">${tx(pkg.title)}</h2>
                   ${highlight ? `<span class="runtime-tag">${tx(highlight)}</span>` : ''}
+                  ${upd?.hasUpdate ? `<span class="runtime-tag">${tx('New: v{0}', upd.latestVersion)}</span>` : ''}
                   <span class="runtime-folder-tag">${esc(folderDisp)}</span>
                 </div>
                 <p class="runtime-detail">${tx(pkg.detail)}</p>
                 ${missingNote ? `<p class="runtime-files-note">${esc(missingNote)}</p>` : ''}
                 ${mismatchNote ? `<p class="runtime-files-note">${esc(mismatchNote)}</p>` : ''}
+                ${updNote ? `<p class="runtime-files-note">${esc(updNote)}</p>` : ''}
               </div>
               <div class="runtime-actions">
                 <span class="verify-badge" id="badge-${esc(pkg.id)}" data-status="${esc(status)}">${renderRuntimeBadgeHtml(status)}</span>
+                ${
+                  upd?.hasUpdate && upd.downloadUrl
+                    ? `<button type="button" class="btn sm primary" data-update-runtime-id="${esc(pkg.id)}" data-update-runtime-ver="${esc(upd.latestVersion)}" data-update-runtime-url="${esc(upd.downloadUrl)}" data-unavailable="${!config.paths.larpExe}">${icons.download}<span>${tx('Update v{0}', upd.latestVersion)}</span></button>`
+                    : ''
+                }
                 ${
                   pkg.status !== 'Verified'
                     ? `<button type="button" class="btn sm primary" data-runtime="${esc(pkg.id)}" data-unavailable="${!config.paths.larpExe}">${icons.download}<span>${installLabel}</span></button>`
@@ -2679,6 +2751,9 @@ function renderRuntimes(): string {
           </div>
         </div>
         <div class="runtimes-top-actions">
+          <button type="button" class="btn sm" data-action="check-runtime-updates"${runtimeUpdateChecking || runtimeBusy ? ' disabled' : ''}>
+            ${icons.refresh}<span>${runtimeUpdateChecking ? tx('Checking repos…') : tx('Check Runtime Updates')}</span>
+          </button>
           <button type="button" class="btn sm" data-action="refresh-runtimes"${runtimeLoading ? ' disabled' : ''}>
             ${icons.refresh}<span>${tx('Recheck')}</span>
           </button>
@@ -2693,6 +2768,24 @@ function renderRuntimes(): string {
 
       <section class="card" id="runtime-list" aria-label="${tx('Runtime packages')}">
         ${listHtml}
+        ${(() => {
+          const vk = runtimeUpdates.find(u => u.id === 'vulkan')
+          if (!vk) return ''
+          return `
+            <article class="runtime-row">
+              <div class="runtime-info">
+                <div class="runtime-title-line">
+                  <span class="dot ${vk.hasUpdate ? 'warn' : 'ok'}"></span>
+                  <h2 class="runtime-title">${esc(vk.title)}</h2>
+                  <span class="runtime-tag">${tx('Experimental Vulkan API')}</span>
+                </div>
+                <p class="runtime-detail">${esc(vk.installedVersion)} · ${tx('Latest upstream: v{0}', vk.latestVersion)}</p>
+              </div>
+              <div class="runtime-actions">
+                <span class="verify-badge">${vk.hasUpdate ? tx('Optional') : tx('Detected')}</span>
+              </div>
+            </article>`
+        })()}
       </section>
     </div>`
 }
@@ -3561,7 +3654,67 @@ function setLaunchOptionValue(key: keyof LaunchOptions, value: string | boolean 
   const label = key === 'resolution' ? t('Resolution') : t(field?.label ?? key)
   const valStr = typeof value === 'boolean' ? (value ? t('On') : t('Off')) : value == null ? t('Default') : t(formatChoiceLabel(String(value)))
   void saveConfig(`${label}: ${valStr}`).catch(() => undefined)
+  if (key === 'discordRpc') {
+    void invoke<DiscordStatus>('sync_discord_presence', {
+      enabled: !!config.launch.discordRpc,
+      appId: config.launch.discordAppId ?? '',
+      playing: !!process?.active && process.kind === 'play',
+    })
+      .then(s => {
+        discordRpcStatus = s
+        if (tab === 'Settings' && settingsTab === 'game') drawSettingsTabContent()
+      })
+      .catch(() => undefined)
+  }
   refreshSettingsViewPreservingFocus()
+}
+
+async function checkRuntimeUpdates(): Promise<void> {
+  if (runtimeUpdateChecking || runtimeBusy) return
+  runtimeUpdateChecking = true
+  if (tab === 'Runtimes') renderPane()
+  try {
+    runtimeUpdates = await invoke<RuntimeUpdateStatus[]>('check_runtime_updates', {
+      larpExe: config.paths.larpExe || '',
+    })
+    const updates = runtimeUpdates.filter(u => u.hasUpdate).length
+    setNotice(
+      updates > 0
+        ? t('Checked {0} runtimes: {1} upstream update(s) available.', runtimeUpdates.length, updates)
+        : t('All checked runtimes match latest upstream releases.'),
+    )
+  } catch (error) {
+    setNotice(error, true)
+  } finally {
+    runtimeUpdateChecking = false
+    if (tab === 'Runtimes') renderPane()
+  }
+}
+
+async function installLatestRuntime(id: string, version: string, downloadUrl: string): Promise<void> {
+  if (runtimeBusy || !config.paths.larpExe) return
+  runtimeBusy = true
+  runtimeProgress = { id, message: t('Updating to v{0}…', version), bytes: 0, total: null }
+  updateChrome()
+  drawRuntimeProgress()
+  try {
+    packages = await invoke<Package[]>('update_runtime_latest', {
+      larpExe: config.paths.larpExe,
+      id,
+      version,
+      downloadUrl,
+    })
+    runtimesChecked = true
+    setNotice(t('Updated runtime package to v{0}.', version))
+    void checkRuntimeUpdates()
+  } catch (error) {
+    setNotice(error, true)
+  } finally {
+    runtimeBusy = false
+    runtimeProgress = undefined
+    if (tab === 'Runtimes') renderPane()
+    updateChrome()
+  }
 }
 
 function handleLaunchInput(target: HTMLInputElement | HTMLSelectElement, key: keyof LaunchOptions): void {
@@ -3582,35 +3735,6 @@ function handleLaunchInput(target: HTMLInputElement | HTMLSelectElement, key: ke
     return
   }
   setLaunchOptionValue(key, value)
-}
-
-function applyNativePreset(): void {
-  pendingSettingWrites.upscaler = 'off'
-  pendingSettingWrites.frame_generation = 'off'
-  pendingSettingWrites.frame_generator = 'default'
-  pendingSettingWrites.frame_rate = '60'
-  pendingSettingWrites.motion_blur = 'off'
-  pendingSettingWrites.depth_of_field = 'off'
-  pendingSettingWrites.heat_haze = 'off'
-  pendingSettingWrites.draw_scale = '80%'
-  pendingSettingWrites.crowd_density = '75%'
-  pendingSettingWrites.traffic_density = '75%'
-  if (isNvidiaGpu()) {
-    pendingSettingWrites.reflex = 'on'
-    values.reflex = 'on'
-  }
-  values.upscaler = 'off'
-  values.frame_generation = 'off'
-  values.frame_generator = 'default'
-  values.frame_rate = '60'
-  values.motion_blur = 'off'
-  values.depth_of_field = 'off'
-  values.heat_haze = 'off'
-  values.draw_scale = '80%'
-  values.crowd_density = '75%'
-  values.traffic_density = '75%'
-  void flushSettingWrites(t('Native 60 FPS Smooth preset applied (no AI upscaling or FG)'))
-  refreshSettingsViewPreservingFocus()
 }
 
 function applyHeapPreset(mode: 'auto' | '1024' | '2048'): void {
@@ -3641,6 +3765,8 @@ function applyHeapPreset(mode: 'auto' | '1024' | '2048'): void {
 
 function applyBestPreset(): void {
   const nvidia = isNvidiaGpu()
+  pendingSettingWrites.frame_rate = '30'
+  values.frame_rate = '30'
   if (nvidia) {
     config.launch.useMfgUnlocker = true
     void saveConfig(t('MFG-Unlocker: On')).catch(() => undefined)
@@ -3654,7 +3780,7 @@ function applyBestPreset(): void {
     values.frame_generation = '2x'
     values.frame_generator = 'dlss'
     values.reflex = 'on'
-    void flushSettingWrites(t('DLSS Quality + DLSS FG 2× + Reflex'))
+    void flushSettingWrites(t('Stable 30 FPS + DLSS Quality + FG 2× (3×–6× selectable)'))
   } else {
     pendingSettingWrites.upscaler = 'fsr'
     pendingSettingWrites.upscaler_mode = 'quality'
@@ -3664,7 +3790,7 @@ function applyBestPreset(): void {
     values.upscaler_mode = 'quality'
     values.frame_generation = '2x'
     values.frame_generator = 'fsr'
-    void flushSettingWrites(t('FSR Quality + FSR FG 2×'))
+    void flushSettingWrites(t('Stable 30 FPS + FSR Quality + FG 2×'))
   }
   refreshSettingsViewPreservingFocus()
 }
@@ -4068,9 +4194,6 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
     case 'apply-best-preset':
       applyBestPreset()
       break
-    case 'apply-native-preset':
-      applyNativePreset()
-      break
     case 'install-dlss-fg': {
       const stack = dlssFgStackState()
       const toInstall = stack.missingIds.length ? stack.missingIds : ['streamline', 'mfg']
@@ -4092,6 +4215,18 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       break
     case 'refresh-runtimes':
       await refreshRuntimes()
+      break
+    case 'check-runtime-updates':
+      await checkRuntimeUpdates()
+      break
+    case 'sync-discord-rpc':
+      discordRpcStatus = await invoke<DiscordStatus>('sync_discord_presence', {
+        enabled: !!config.launch.discordRpc,
+        appId: config.launch.discordAppId ?? '',
+        playing: !!process?.active && process.kind === 'play',
+      })
+      if (tab === 'Settings' && settingsTab === 'game') drawSettingsTabContent()
+      setNotice(discordRpcStatus.detail)
       break
     case 'copy-runtime-dir': {
       const dir = larpRootDir()
@@ -4322,26 +4457,25 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
  * ============================================================================ */
 
 const BUILTIN_WHATS_NEW = {
-  version: '0.1.3-rc1',
+  version: '0.1.3-rc2',
   launcherNotes: [
-    'Hyperport Launcher v0.1.3-rc1 + Hyperport Client v0.1.3-rc1 (Test RC1 Slim GitHub Release)',
-    'Background worker save queue logs verified write commits, checks all containers before import, ranks newest readable saves, and protects older saves during migration',
-    'Unified Mods management (native DLL mods, VISE plugins, and scripts), Previous Versions stable rollback under Game & Paths, and more specific startup repair guidance',
-    'Launcher stays windowed while Hyperport.exe supports Windowed, Borderless Fullscreen, and Exclusive Fullscreen modes plus Reflection Quality changes from F10 (applied cleanly on restart)',
-    'Added Full / Balanced / Fast shader preparation modes (keeping preparation summary visible), direct 3440x1440 ultrawide presets, and expanded M&K minigame pressure (U/O + 7/8/9/0 + Alt), aircraft (W/S, Shift/Ctrl, G), motorcycle (X/Space), and horn (N) defaults',
+    'Hyperport Launcher v0.1.3-rc2 + Hyperport Client v0.1.3-rc2 (Test RC2 Pre-Release)',
+    'Removed Native 60 FPS preset; quick setup now targets stable 30 FPS base cadence with DLSS, FSR, and XeSS upscaling plus 2× Frame Gen and 3×–6× Multi Frame Gen',
+    'Added Runtime Auto-Update Checker across all SDKs (Agility, SDL3, DLSS, DLSS-RR, INT8, FSR, XeSS, Streamline, MFG-Unlocker, and Vulkan Runtime) plus Graphics API switch (DirectX 12 Primary / Vulkan Experimental)',
+    'Added Discord Rich Presence (`Playing Grand Theft Auto VI` / `Using Hyperport Launcher`, GTA VI logo asset key, and GitHub link button)',
+    'Added GPU TDR 10s safety check, NVMe DirectStorage SSD detection, Resizable BAR live check & toggle, and explicit RAM & VRAM primary / Virtual Memory secondary allocation controls',
   ],
   clientNotes: [
-    'Fixed local ray-traced shadow grainy columns & square blocks by adding Wave32 cross-wave groupshared reductions across 64-thread shadow dispatch groups',
-    'Fixed striped Ultra GI reflections (frame-alternating checkerboard dispatch, dynamic probe-atlas stride, and negative probe index guards) and extended indirect lighting grid coverage to native 4K / 5440x1440 (SPLIT = 5)',
-    'Reworked Blackwell-heavy RT shadow trace shaders (`site0..site35` collapsed into a shared helper with native `f32tof16`/`f16tof32`), saving redundant loads and cutting DXIL size across all 3 trace shaders',
-    'Cleared stale pre-cut Ray Reconstruction view & hit-distance state on camera resets, widened SR prewarm headroom checks for 8 GB GPUs, and fast-pathed non-buffer slot frees via descriptor mirror',
-    'Added PlayStation Auto / Native / SDL3 modes with audio fallback, controller routing, archive recovery, and Series X 5440x1440 buffer sizing fixes',
+    'Embedded Hyperport icon into Hyperport.exe and rebranded game window caption from Americas | larp to Zetra PC Launcher | Hyperport',
+    'Fixed normal window-close exit clearing safe-mode.marker so Borderless Fullscreen and Frame Generation stay unlocked on the next launch; improved DXGI Exclusive Fullscreen & borderless fallback transitions',
+    'Expanded DLSS Frame Generation / MFG Unlocker cap to 6× (MOST_GENERATED = 5) alongside FSR 2× and XeSS 2×–4×',
+    'Raised PSO compiler commit headroom guard to 3 GiB to protect 16 GB RAM hosts from pagefile stalls and TDR resets',
+    'Added NVMe DirectStorage queue worker optimization (`LARP_DSTORAGE_NVME`) and Vulkan runtime driver probing',
   ],
   fixes: [
-    'Eliminates local ray-traced shadow vertical columns/blocks and striped Ultra GI reflections',
-    'Fixes indirect lighting cutoff past 2560x1440 so native 4K and 5440x1440 receive complete GI passes',
-    'Reduces shader compiler memory & CPU pressure on RTX 50-series (Blackwell) and cuts per-frame descriptor mutex locks',
-    'Prevents save migration data loss and stale Ray Reconstruction artifacts across camera cuts',
+    'Prevents false Safe Mode lockouts onto Windowed / FG-Off after normal game exits',
+    'Improves frame stability, latency consistency, and crash/reboot resistance via 3-memory prioritization and TDR safety diagnostics',
+    'Supports Windowed, Borderless Fullscreen, and Exclusive Fullscreen properly in Hyperport.exe while keeping Hyperport Launcher strictly windowed',
   ],
   contributors: ['Zetra (mr-zetra)', 'Special Thanks: skuza-oss/vodka, larpcity/larp, Androtim/MiniXS'],
 }
@@ -4674,6 +4808,12 @@ function wireEvents(): void {
         await changePath(button.dataset.clearPath as keyof Paths | 'mfgUnlocker', '')
       } else if (button.dataset.process) {
         await launchProcess(button.dataset.process as ProcessKind)
+      } else if (button.dataset.updateRuntimeId && button.dataset.updateRuntimeUrl) {
+        await installLatestRuntime(
+          button.dataset.updateRuntimeId,
+          button.dataset.updateRuntimeVer ?? '',
+          button.dataset.updateRuntimeUrl,
+        )
       } else if (button.dataset.runtime) {
         await runRuntimeAction(button.dataset.runtime, button.dataset.package)
       } else if (button.dataset.openRuntimeFolder !== undefined) {
@@ -4730,6 +4870,19 @@ function wireEvents(): void {
       refreshSettingsViewPreservingFocus()
     } else if (target.dataset.option) {
       handleLaunchInput(target, target.dataset.option as keyof LaunchOptions)
+    } else if (target.hasAttribute('data-discord-app-id')) {
+      config.launch.discordAppId = target.value.trim()
+      void saveConfig(t('Discord Application ID updated')).catch(() => undefined)
+      void invoke<DiscordStatus>('sync_discord_presence', {
+        enabled: !!config.launch.discordRpc,
+        appId: config.launch.discordAppId,
+        playing: !!process?.active && process.kind === 'play',
+      })
+        .then(s => {
+          discordRpcStatus = s
+          if (tab === 'Settings' && settingsTab === 'game') drawSettingsTabContent()
+        })
+        .catch(() => undefined)
     } else if (target.dataset.kbBool && bindingsState) {
       const key = target.dataset.kbBool as
         | 'nativeAim'
@@ -5064,11 +5217,11 @@ function mountShell(): void {
           <button type="button" class="hp-header-link" data-action="open-link" data-link="github" title="github.com/mr-zetra/hyperport">
             <span>GitHub</span>
           </button>
-          <button type="button" class="hp-header-link" data-action="whats-new" title="${tx("View What's New in v0.1.3-rc1")}">
+          <button type="button" class="hp-header-link" data-action="whats-new" title="${tx("View What's New in v0.1.3-rc2")}">
             <span>${tx("What's New")}</span>
           </button>
           <button type="button" class="hp-update-chip" id="rail-update-btn" data-action="check-update" title="${tx('Check for updates on GitHub (mr-zetra/hyperport)')}">
-            <span class="rail-update-ver">v0.1.3-rc1</span>
+            <span class="rail-update-ver">v0.1.3-rc2</span>
             <span class="rail-update-label">${tx('Check updates')}</span>
           </button>
           <div class="hp-win-controls" aria-label="${tx('Window controls')}">
@@ -5286,6 +5439,12 @@ async function main(): Promise<void> {
   }
   if (!setupSeen) selectTab('Setup')
   else void refreshSetup()
+
+  void invoke<DiscordStatus>('discord_status')
+    .then(s => {
+      discordRpcStatus = s
+    })
+    .catch(() => undefined)
 
   void invoke<Hardware>('hardware_info')
     .then(result => {

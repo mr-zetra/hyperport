@@ -263,6 +263,15 @@ pub fn format_text_report(r: &SystemReport) -> String {
             d.wave_lane_max,
             d.raytracing_tier
         );
+        let _ = writeln!(
+            out,
+            "Resizable BAR       : {}",
+            if d.gpu_upload_heap_supported {
+                "Supported (GPUUploadHeapSupported=true)"
+            } else {
+                "Unavailable (GPUUploadHeapSupported=false)"
+            }
+        );
     }
     let _ = writeln!(out, "Recommended profile : {}", r.recommended_profile);
     out
@@ -283,13 +292,14 @@ pub fn format_json_report(r: &SystemReport) -> String {
     };
     let d3d_json = match &r.d3d12 {
         Some(d) => format!(
-            "{{\"featureLevel12_1\":{},\"shaderModel6_6\":{},\"bindingTier3\":{},\"waveLaneMin\":{},\"waveLaneMax\":{},\"raytracingTier\":{}}}",
+            "{{\"featureLevel12_1\":{},\"shaderModel6_6\":{},\"bindingTier3\":{},\"waveLaneMin\":{},\"waveLaneMax\":{},\"raytracingTier\":{},\"gpuUploadHeapSupported\":{}}}",
             d.feature_level_12_1,
             d.shader_model_6_6,
             d.binding_tier_3,
             d.wave_lane_min,
             d.wave_lane_max,
-            d.raytracing_tier
+            d.raytracing_tier,
+            d.gpu_upload_heap_supported
         ),
         None => "null".to_owned(),
     };

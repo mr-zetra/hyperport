@@ -502,7 +502,11 @@ fn dstorage_workers_for(ram_gib: Option<u64>, parallelism: usize) -> usize {
 // placement and explicit worker overrides alone. Two workers on a 6C/12T
 // host kept the camera transition smooth even on the initial cache miss.
 fn streaming_workers(base: usize, parallelism: usize, ecores: usize) -> usize {
-    if ecores >= 4 {
+    let nvme_boost = std::env::var("LARP_DSTORAGE_NVME")
+        .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true"));
+    if nvme_boost && parallelism >= 8 {
+        base.min(ecores.max(4))
+    } else if ecores >= 4 {
         base.min(ecores)
     } else if parallelism <= 12 {
         base.min(2)

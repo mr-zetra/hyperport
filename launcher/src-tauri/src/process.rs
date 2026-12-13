@@ -273,9 +273,16 @@ const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_MIP_BIAS",
     "LARP_KEPT_MIPS_MB",
     "LARP_DSTORAGE_CACHE_GB",
+    "LARP_DSTORAGE_NVME",
     "LARP_PS_INPUT",
     "LARP_DS_SDL",
     "LARP_DUALSENSE",
+    "LARP_GRAPHICS_API",
+    "HYPERPORT_GRAPHICS_API",
+    "LARP_HEAP_DIRECT",
+    "LARP_OBJECT_DIRECT",
+    "HYPERPORT_REBAR",
+    "HYPERPORT_VIRTUAL_MEMORY",
 ];
 
 /// A `LARP_*` variable (its name in upper case) the launcher owns: cleared before each launch
@@ -543,6 +550,24 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     } else {
         child.env("HYPERPORT_VIRTUAL_MEMORY", "auto");
     }
+    let graphics_api = if launch.graphics_api.eq_ignore_ascii_case("vulkan") {
+        "vulkan"
+    } else {
+        "dx12"
+    };
+    child
+        .env("HYPERPORT_GRAPHICS_API", graphics_api)
+        .env("LARP_GRAPHICS_API", graphics_api);
+    let rebar = if matches!(launch.resizable_bar.to_ascii_lowercase().as_str(), "on" | "test" | "1" | "true") {
+        child
+            .env("LARP_HEAP_DIRECT", "1")
+            .env("LARP_OBJECT_DIRECT", "1");
+        "on"
+    } else {
+        "off"
+    };
+    child.env("HYPERPORT_REBAR", rebar);
+    child.env("LARP_DSTORAGE_NVME", if launch.dstorage_nvme { "1" } else { "0" });
 
     child
         .arg("run")
@@ -708,6 +733,9 @@ impl Runner {
         drop(active);
         let runner = self.clone();
         output.message(format!("Starting {}", kind.label()));
+        if kind == Kind::Play && config.launch.discord_rpc {
+            crate::discord::sync(true, &config.launch.discord_app_id, true);
+        }
         thread::spawn(move || {
             output.note(format!(
                 "{} • {}",
@@ -715,6 +743,9 @@ impl Runner {
                 config.paths.larp_exe.display()
             ));
             let result = runner.run(first, &config, &root, &mut output);
+            if kind == Kind::Play && config.launch.discord_rpc {
+                crate::discord::set_playing(false);
+            }
             if kind == Kind::Play && config.launch.auto_minimize {
                 if let Some(window) = output.app.get_webview_window("main") {
                     let _ = window.unminimize();

@@ -76,6 +76,16 @@ pub struct LaunchOptions {
     pub virtual_memory: String,
     #[serde(default = "default_shader_prep_mode")]
     pub shader_prep_mode: String,
+    #[serde(default = "default_graphics_api")]
+    pub graphics_api: String,
+    #[serde(default = "default_resizable_bar")]
+    pub resizable_bar: String,
+    #[serde(default = "default_true")]
+    pub dstorage_nvme: bool,
+    #[serde(default = "default_true")]
+    pub discord_rpc: bool,
+    #[serde(default)]
+    pub discord_app_id: String,
 }
 
 fn default_shader_prep_mode() -> String {
@@ -88,6 +98,18 @@ fn default_ps_input() -> String {
 
 fn default_virtual_memory() -> String {
     "auto".into()
+}
+
+fn default_graphics_api() -> String {
+    "dx12".into()
+}
+
+fn default_resizable_bar() -> String {
+    "off".into()
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for LaunchOptions {
@@ -126,6 +148,11 @@ impl Default for LaunchOptions {
             mfg_unlocker: PathBuf::new(),
             virtual_memory: default_virtual_memory(),
             shader_prep_mode: default_shader_prep_mode(),
+            graphics_api: default_graphics_api(),
+            resizable_bar: default_resizable_bar(),
+            dstorage_nvme: true,
+            discord_rpc: true,
+            discord_app_id: String::new(),
         }
     }
 }

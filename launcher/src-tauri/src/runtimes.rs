@@ -7,7 +7,7 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use reqwest::blocking::Client;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter};
 use tempfile::NamedTempFile;
@@ -360,16 +360,19 @@ fn verify(actual: &str, expected: &str, file: &str) -> Result<()> {
 
 fn status(root: &Path, package: &Package) -> Status {
     let dir = root.join(package.folder);
+    let saved_versions = load_version_state(root);
+    let updated_override = saved_versions.versions.contains_key(package.id);
     let mut missing = Vec::new();
     let mut mismatched = Vec::new();
     for member in package.members {
         let file = dir.join(member.name);
         if !file.is_file() {
             missing.push(member.name);
-        } else if !File::open(file)
-            .ok()
-            .and_then(|file| hash(file).ok())
-            .is_some_and(|actual| actual.eq_ignore_ascii_case(member.sha256))
+        } else if !updated_override
+            && !File::open(&file)
+                .ok()
+                .and_then(|file| hash(file).ok())
+                .is_some_and(|actual| actual.eq_ignore_ascii_case(member.sha256))
         {
             mismatched.push(member.name);
         }
@@ -628,6 +631,476 @@ pub fn import(app: &AppHandle, root: &Path, id: &str, files: &[PathBuf]) -> Resu
         }
     }
     commit(&dir, staged)
+}
+
+#[derive(Clone, Copy)]
+enum UpstreamSpec {
+    Nuget { package: &'static str, release_page: &'static str },
+    GitHubRelease { repo: &'static str, asset_prefix: &'static str },
+    GitHubTag { repo: &'static str, raw_subpath: &'static str },
+}
+
+struct PackageUpstream {
+    id: &'static str,
+    pinned_version: &'static str,
+    spec: UpstreamSpec,
+}
+
+const PACKAGE_UPSTREAMS: &[PackageUpstream] = &[
+    PackageUpstream {
+        id: "agility",
+        pinned_version: "1.620.2",
+        spec: UpstreamSpec::Nuget {
+            package: "microsoft.direct3d.d3d12",
+            release_page: "https://www.nuget.org/packages/Microsoft.Direct3D.D3D12",
+        },
+    },
+    PackageUpstream {
+        id: "sdl",
+        pinned_version: "3.4.20",
+        spec: UpstreamSpec::GitHubRelease {
+            repo: "libsdl-org/SDL",
+            asset_prefix: "SDL3-",
+        },
+    },
+    PackageUpstream {
+        id: "dlss",
+        pinned_version: "310.9.16",
+        spec: UpstreamSpec::GitHubTag {
+            repo: "NVIDIA/DLSS",
+            raw_subpath: "lib/Windows_x86_64/rel",
+        },
+    },
+    PackageUpstream {
+        id: "dlss-rr",
+        pinned_version: "310.9.16",
+        spec: UpstreamSpec::GitHubTag {
+            repo: "NVIDIA/DLSS",
+            raw_subpath: "lib/Windows_x86_64/rel",
+        },
+    },
+    PackageUpstream {
+        id: "dlss-int8",
+        pinned_version: "0.4.3-bugfix2",
+        spec: UpstreamSpec::GitHubRelease {
+            repo: "sdli1995/dlssg_for_sm86",
+            asset_prefix: "dlssg-release-",
+        },
+    },
+    PackageUpstream {
+        id: "fsr",
+        pinned_version: "2.4.0",
+        spec: UpstreamSpec::GitHubRelease {
+            repo: "GPUOpen-LibrariesAndSDKs/FidelityFX-SDK",
+            asset_prefix: "",
+        },
+    },
+    PackageUpstream {
+        id: "xess",
+        pinned_version: "3.0.2",
+        spec: UpstreamSpec::GitHubRelease {
+            repo: "intel/xess",
+            asset_prefix: "XeSS_SDK_",
+        },
+    },
+    PackageUpstream {
+        id: "streamline",
+        pinned_version: "2.14.16",
+        spec: UpstreamSpec::GitHubRelease {
+            repo: "NVIDIA-RTX/Streamline",
+            asset_prefix: "streamline-sdk-",
+        },
+    },
+    PackageUpstream {
+        id: "mfg",
+        pinned_version: "1.7.3",
+        spec: UpstreamSpec::GitHubRelease {
+            repo: "dashdogy/MFG-Unlocker",
+            asset_prefix: "MFGUnlocker-",
+        },
+    },
+];
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeUpdateStatus {
+    pub id: String,
+    pub title: String,
+    pub installed_version: String,
+    pub latest_version: String,
+    pub has_update: bool,
+    pub release_url: String,
+    pub download_url: Option<String>,
+    pub asset_name: Option<String>,
+    pub error: Option<String>,
+}
+
+const VERSION_STATE_FILE: &str = ".hyperport-runtime-versions.json";
+
+#[derive(Default, Deserialize, Serialize)]
+struct VersionState {
+    versions: std::collections::BTreeMap<String, String>,
+}
+
+fn load_version_state(root: &Path) -> VersionState {
+    let path = root.join(VERSION_STATE_FILE);
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save_version_state(root: &Path, state: &VersionState) -> Result<()> {
+    let path = root.join(VERSION_STATE_FILE);
+    let body = serde_json::to_string_pretty(state)?;
+    fs::write(path, body)?;
+    Ok(())
+}
+
+fn normalize_version_str(raw: &str) -> String {
+    raw.trim()
+        .trim_start_matches("release-")
+        .trim_start_matches(['v', 'V'])
+        .to_owned()
+}
+
+fn version_key(raw: &str) -> Vec<u64> {
+    raw.split(|c: char| !c.is_ascii_digit())
+        .filter(|part| !part.is_empty())
+        .filter_map(|part| part.parse::<u64>().ok())
+        .collect()
+}
+
+fn is_newer_version(latest: &str, current: &str) -> bool {
+    let l = version_key(latest);
+    let c = version_key(current);
+    if l.is_empty() || c.is_empty() {
+        return normalize_version_str(latest) != normalize_version_str(current);
+    }
+    l > c
+}
+
+#[derive(Deserialize)]
+struct GitHubReleaseResp {
+    tag_name: Option<String>,
+    html_url: Option<String>,
+    #[serde(default)]
+    assets: Vec<GitHubAssetResp>,
+}
+
+#[derive(Deserialize)]
+struct GitHubAssetResp {
+    name: String,
+    browser_download_url: String,
+}
+
+#[derive(Deserialize)]
+struct GitHubTagResp {
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct NugetIndexResp {
+    versions: Vec<String>,
+}
+
+fn runtime_http_client() -> Result<Client> {
+    Ok(Client::builder()
+        .https_only(true)
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(30))
+        .user_agent("HyperportLauncher/0.1.3")
+        .build()?)
+}
+
+fn check_single_upstream(
+    client: &Client,
+    pkg: &Package,
+    upstream: &PackageUpstream,
+    installed_ver: &str,
+) -> RuntimeUpdateStatus {
+    let base = |err: String| RuntimeUpdateStatus {
+        id: pkg.id.to_owned(),
+        title: pkg.title.to_owned(),
+        installed_version: installed_ver.to_owned(),
+        latest_version: installed_ver.to_owned(),
+        has_update: false,
+        release_url: String::new(),
+        download_url: None,
+        asset_name: None,
+        error: Some(err),
+    };
+
+    match upstream.spec {
+        UpstreamSpec::Nuget { package, release_page } => {
+            let url = format!("https://api.nuget.org/v3-flatcontainer/{package}/index.json");
+            let body = match client.get(&url).send().and_then(|r| r.error_for_status()).and_then(|r| r.text()) {
+                Ok(t) => t,
+                Err(e) => return base(format!("NuGet query failed: {e}")),
+            };
+            let idx: NugetIndexResp = match serde_json::from_str(&body) {
+                Ok(v) => v,
+                Err(e) => return base(format!("NuGet parse failed: {e}")),
+            };
+            let Some(latest_raw) = idx
+                .versions
+                .iter()
+                .rev()
+                .find(|v| !v.contains('-'))
+                .or_else(|| idx.versions.last())
+                .cloned()
+            else {
+                return base("No NuGet versions found".into());
+            };
+            let latest = normalize_version_str(&latest_raw);
+            RuntimeUpdateStatus {
+                id: pkg.id.to_owned(),
+                title: pkg.title.to_owned(),
+                installed_version: installed_ver.to_owned(),
+                latest_version: latest.clone(),
+                has_update: is_newer_version(&latest, installed_ver),
+                release_url: format!("{release_page}/{latest_raw}"),
+                download_url: Some(format!(
+                    "https://api.nuget.org/v3-flatcontainer/{package}/{latest_raw}/{package}.{latest_raw}.nupkg"
+                )),
+                asset_name: Some(format!("{package}.{latest_raw}.nupkg")),
+                error: None,
+            }
+        }
+        UpstreamSpec::GitHubRelease { repo, asset_prefix } => {
+            let url = format!("https://api.github.com/repos/{repo}/releases/latest");
+            let body = match client.get(&url).send().and_then(|r| r.error_for_status()).and_then(|r| r.text()) {
+                Ok(t) => t,
+                Err(e) => return base(format!("GitHub check failed: {e}")),
+            };
+            let rel: GitHubReleaseResp = match serde_json::from_str(&body) {
+                Ok(v) => v,
+                Err(e) => return base(format!("GitHub parse failed: {e}")),
+            };
+            let tag = rel.tag_name.unwrap_or_else(|| upstream.pinned_version.to_owned());
+            let latest = normalize_version_str(&tag);
+            let asset = rel
+                .assets
+                .iter()
+                .find(|a| {
+                    let lower = a.name.to_ascii_lowercase();
+                    lower.ends_with(".zip")
+                        && !lower.contains("arm64")
+                        && !lower.contains("linux")
+                        && (asset_prefix.is_empty() || a.name.starts_with(asset_prefix))
+                        && (pkg.id != "sdl" || lower.contains("win32-x64"))
+                })
+                .or_else(|| {
+                    rel.assets
+                        .iter()
+                        .find(|a| a.name.to_ascii_lowercase().ends_with(".zip"))
+                });
+            RuntimeUpdateStatus {
+                id: pkg.id.to_owned(),
+                title: pkg.title.to_owned(),
+                installed_version: installed_ver.to_owned(),
+                latest_version: latest.clone(),
+                has_update: is_newer_version(&latest, installed_ver),
+                release_url: rel
+                    .html_url
+                    .unwrap_or_else(|| format!("https://github.com/{repo}/releases")),
+                download_url: asset.map(|a| a.browser_download_url.clone()),
+                asset_name: asset.map(|a| a.name.clone()),
+                error: None,
+            }
+        }
+        UpstreamSpec::GitHubTag { repo, raw_subpath } => {
+            let url = format!("https://api.github.com/repos/{repo}/tags?per_page=8");
+            let body = match client.get(&url).send().and_then(|r| r.error_for_status()).and_then(|r| r.text()) {
+                Ok(t) => t,
+                Err(e) => return base(format!("GitHub tag check failed: {e}")),
+            };
+            let tags: Vec<GitHubTagResp> = match serde_json::from_str(&body) {
+                Ok(v) => v,
+                Err(e) => return base(format!("GitHub tag parse failed: {e}")),
+            };
+            let Some(best) = tags
+                .into_iter()
+                .map(|t| t.name)
+                .max_by_key(|t| version_key(t))
+            else {
+                return base("No GitHub tags found".into());
+            };
+            let latest = normalize_version_str(&best);
+            let primary_file = pkg.members.first().map(|m| m.name).unwrap_or("");
+            let dl = if !primary_file.is_empty() {
+                Some(format!("https://github.com/{repo}/raw/{best}/{raw_subpath}/{primary_file}"))
+            } else {
+                None
+            };
+            RuntimeUpdateStatus {
+                id: pkg.id.to_owned(),
+                title: pkg.title.to_owned(),
+                installed_version: installed_ver.to_owned(),
+                latest_version: latest.clone(),
+                has_update: is_newer_version(&latest, installed_ver),
+                release_url: format!("https://github.com/{repo}/releases"),
+                download_url: dl,
+                asset_name: Some(primary_file.to_owned()),
+                error: None,
+            }
+        }
+    }
+}
+
+fn check_vulkan_upstream(client: &Client) -> RuntimeUpdateStatus {
+    let windir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into());
+    let dll = PathBuf::from(windir).join("System32").join("vulkan-1.dll");
+    let installed_version = if dll.is_file() {
+        format!("System32 ({} KB)", fs::metadata(&dll).map_or(0, |m| m.len() / 1024))
+    } else {
+        "Not installed".to_owned()
+    };
+    let sdk_ver = client
+        .get("https://vulkan.lunarg.com/sdk/latest/windows.txt")
+        .send()
+        .and_then(|r| r.error_for_status())
+        .and_then(|r| r.text())
+        .map(|s| normalize_version_str(&s))
+        .ok()
+        .filter(|s| !s.is_empty());
+    let latest_version = sdk_ver.clone().unwrap_or_else(|| "1.4.304.0".to_owned());
+    let has_update = !dll.is_file();
+    RuntimeUpdateStatus {
+        id: "vulkan".to_owned(),
+        title: "Khronos / LunarG Vulkan Runtime (Experimental API)".to_owned(),
+        installed_version,
+        latest_version: latest_version.clone(),
+        has_update,
+        release_url: "https://vulkan.lunarg.com/sdk/home#windows".to_owned(),
+        download_url: Some(format!(
+            "https://sdk.lunarg.com/sdk/download/{latest_version}/windows/VulkanRT-{latest_version}-Installer.exe"
+        )),
+        asset_name: Some(format!("VulkanRT-{latest_version}-Installer.exe")),
+        error: if sdk_ver.is_none() {
+            Some("Using fallback LunarG check metadata; click Download to open LunarG SDK.".into())
+        } else {
+            None
+        },
+    }
+}
+
+pub fn check_updates(root: Option<&Path>) -> Result<Vec<RuntimeUpdateStatus>> {
+    let client = runtime_http_client()?;
+    let saved = root.map(load_version_state).unwrap_or_default();
+    let mut results = Vec::with_capacity(PACKAGES.len() + 1);
+    for pkg in PACKAGES {
+        let Some(upstream) = PACKAGE_UPSTREAMS.iter().find(|u| u.id == pkg.id) else {
+            continue;
+        };
+        let installed_ver = saved
+            .versions
+            .get(pkg.id)
+            .cloned()
+            .unwrap_or_else(|| upstream.pinned_version.to_owned());
+        results.push(check_single_upstream(&client, pkg, upstream, &installed_ver));
+    }
+    results.push(check_vulkan_upstream(&client));
+    Ok(results)
+}
+
+fn is_trusted_runtime_url(url: &str) -> bool {
+    url.starts_with("https://github.com/")
+        || url.starts_with("https://objects.githubusercontent.com/")
+        || url.starts_with("https://raw.githubusercontent.com/")
+        || url.starts_with("https://api.nuget.org/")
+        || url.starts_with("https://sdk.lunarg.com/")
+}
+
+pub fn update_latest(
+    app: &AppHandle,
+    root: &Path,
+    id: &str,
+    version: &str,
+    download_url: &str,
+) -> Result<()> {
+    ensure!(
+        is_trusted_runtime_url(download_url),
+        "Refused untrusted runtime download URL: {download_url}"
+    );
+    let package = lookup(id)?;
+    let dir = root.join(package.folder);
+    fs::create_dir_all(&dir)?;
+    let client = Client::builder()
+        .https_only(true)
+        .connect_timeout(Duration::from_secs(12))
+        .timeout(Duration::from_secs(900))
+        .user_agent("HyperportLauncher/0.1.3")
+        .build()?;
+    let mut file = download(
+        app,
+        &client,
+        package,
+        &dir,
+        download_url,
+        &format!("Updating {} to {}", package.title, version),
+    )?;
+    let mut staged = Vec::new();
+    let lower_url = download_url.to_ascii_lowercase();
+    if lower_url.ends_with(".zip") || lower_url.ends_with(".nupkg") {
+        let mut archive = ZipArchive::new(file).context("Opening downloaded runtime archive")?;
+        for member in package.members {
+            let needle = Path::new(if member.in_archive.is_empty() {
+                member.name
+            } else {
+                member.in_archive
+            })
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(member.name);
+            let mut matched_idx = None;
+            for i in 0..archive.len() {
+                if let Ok(entry) = archive.by_index(i)
+                    && !entry.is_dir()
+                {
+                    let name = entry.name().replace('\\', "/");
+                    let tail = name.rsplit('/').next().unwrap_or(&name);
+                    if tail.eq_ignore_ascii_case(needle)
+                        && (member.in_archive.is_empty()
+                            || name.ends_with(&member.in_archive.replace('\\', "/"))
+                            || !name.contains("x86/") && !name.contains("arm64/"))
+                    {
+                        matched_idx = Some(i);
+                        break;
+                    }
+                }
+            }
+            if let Some(idx) = matched_idx {
+                let mut entry = archive.by_index(idx)?;
+                let mut out = NamedTempFile::new_in(&dir)?;
+                let copied = std::io::copy(&mut entry.by_ref().take(MAX_MEMBER + 1), &mut out)?;
+                ensure!(copied <= MAX_MEMBER, "{} exceeds max member size", member.name);
+                out.as_file().sync_all()?;
+                staged.push((member, out));
+            }
+        }
+        ensure!(
+            !staged.is_empty(),
+            "Archive did not contain expected files for {}",
+            package.title
+        );
+    } else {
+        let Some(member) = package.members.first() else {
+            bail!("Package {} has no file entries", package.title);
+        };
+        let mut out = NamedTempFile::new_in(&dir)?;
+        file.seek(SeekFrom::Start(0))?;
+        let copied = std::io::copy(&mut file.take(MAX_MEMBER + 1), &mut out)?;
+        ensure!(copied <= MAX_MEMBER, "{} exceeds max member size", member.name);
+        out.as_file().sync_all()?;
+        staged.push((member, out));
+    }
+    progress(app, package, "Installing updated runtime files", 0, None);
+    commit(&dir, staged)?;
+    let mut state = load_version_state(root);
+    state.versions.insert(id.to_owned(), normalize_version_str(version));
+    save_version_state(root, &state)?;
+    Ok(())
 }
 
 #[cfg(test)]

@@ -1926,8 +1926,9 @@ fn avail_memory_headroom() -> Option<(u64, u64)> {
 
 /// The commit/physical RAM headroom under which bulk compilation is throttled to
 /// [`THROTTLED_WORKERS`] ([`wait_for_commit_headroom`], and offline
-/// [`effective_compile_slots`]).
-const COMMIT_LOW_BYTES: u64 = 2 << 30;
+/// [`effective_compile_slots`]). Raised to 3 GiB to protect 16 GB PCs against
+/// sudden pagefile stalls or Windows TDR resets during heavy shader surges.
+const COMMIT_LOW_BYTES: u64 = 3 << 30;
 /// The workers that keep compiling while memory headroom is low.
 const THROTTLED_WORKERS: usize = 2;
 
@@ -1950,7 +1951,7 @@ pub(crate) fn effective_compile_slots(max_threads: usize, commit_headroom: Optio
 /// compilation ends), preventing OOM / pagefile thrashing without deadlocking
 /// popped jobs.
 fn wait_for_commit_headroom(worker: usize) {
-    const RESUME_BYTES: u64 = 3 << 30;
+    const RESUME_BYTES: u64 = 4 << 30;
     const SAMPLE_STRIDE: u64 = 8;
 
     static CHECKS: AtomicU64 = AtomicU64::new(0);

@@ -31,9 +31,70 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         println!("cargo:rustc-link-arg-bins=/EXPORT:D3D12SDKVersion,DATA");
         println!("cargo:rustc-link-arg-bins=/EXPORT:D3D12SDKPath,DATA");
+        embed_app_icon();
     }
     replacements();
     build_id();
+}
+
+/// Compiles `launcher/src-tauri/icons/icon.ico` into a Win32 resource object
+/// (`ICON` ID `1`) so `Hyperport.exe` carries the Hyperport branding icon in
+/// Explorer, taskbar, and its game window.
+fn embed_app_icon() {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let icon = manifest_dir
+        .join("..")
+        .join("..")
+        .join("launcher")
+        .join("src-tauri")
+        .join("icons")
+        .join("icon.ico");
+    println!("cargo:rerun-if-changed={}", icon.display());
+    if !icon.is_file() {
+        return;
+    }
+    let Some(rc_exe) = find_windows_kit_tool("rc.exe") else {
+        println!("cargo:warning=rc.exe not found; Hyperport.exe built without embedded icon");
+        return;
+    };
+    let Some(out_dir) = std::env::var_os("OUT_DIR").map(PathBuf::from) else {
+        return;
+    };
+    let rc_file = out_dir.join("hyperport_icon.rc");
+    let res_file = out_dir.join("hyperport_icon.res");
+    let icon_escaped = icon.to_string_lossy().replace('\\', "/");
+    let rc_body = format!("1 ICON \"{icon_escaped}\"\n");
+    if std::fs::write(&rc_file, rc_body).is_ok() {
+        let status = Command::new(&rc_exe)
+            .args(["/nologo", "/fo"])
+            .arg(&res_file)
+            .arg(&rc_file)
+            .status();
+        if status.is_ok_and(|s| s.success()) && res_file.is_file() {
+            println!("cargo:rustc-link-arg-bins={}", res_file.display());
+        } else {
+            println!("cargo:warning=rc.exe failed to compile hyperport_icon.rc");
+        }
+    }
+}
+
+fn find_windows_kit_tool(tool: &str) -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        let kits = Path::new(r"C:\Program Files (x86)\Windows Kits\10\bin");
+        let mut found: Vec<PathBuf> = std::fs::read_dir(kits)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|version| version.path().join("x64").join(tool))
+            .filter(|exe| exe.is_file())
+            .collect();
+        found.sort();
+        if let Some(newest) = found.pop() {
+            return Some(newest);
+        }
+    }
+    None
 }
 
 /// Embeds `HYPERPORT_BUILD_ID` (set by release scripts to the commit
@@ -81,20 +142,8 @@ fn dxc() -> PathBuf {
     if let Some(named) = std::env::var_os("DXC").filter(|d| !d.is_empty()) {
         return named.into();
     }
-    #[cfg(windows)]
-    {
-        let kits = Path::new(r"C:\Program Files (x86)\Windows Kits\10\bin");
-        let mut found: Vec<PathBuf> = std::fs::read_dir(kits)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|version| version.path().join("x64").join("dxc.exe"))
-            .filter(|exe| exe.is_file())
-            .collect();
-        found.sort();
-        if let Some(newest) = found.pop() {
-            return newest;
-        }
+    if let Some(newest) = find_windows_kit_tool("dxc.exe") {
+        return newest;
     }
     "dxc".into()
 }

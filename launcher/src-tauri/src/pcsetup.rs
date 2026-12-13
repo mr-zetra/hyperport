@@ -846,15 +846,131 @@ fn check_vulkan_runtime() -> Check {
             "vulkan",
             title,
             Status::Ok,
-            format!("System vulkan-1.dll detected ({kb} KB); primary GPU engine runs Direct3D 12."),
+            format!("System vulkan-1.dll detected ({kb} KB); DirectX 12 primary, Vulkan experimental available."),
         )
     } else {
         Check::new(
             "vulkan",
             title,
             Status::Info,
-            "vulkan-1.dll not found in System32 (optional for external Vulkan layers; Hyperport uses Direct3D 12).",
+            "vulkan-1.dll not found in System32. Install Vulkan Runtime in Runtimes to enable Experimental Vulkan API testing; DirectX 12 runs natively.",
         )
+    }
+}
+
+fn check_rebar(facts: &Facts, exe: &Path, root: &Path) -> Option<Check> {
+    if !exe.is_file() {
+        return None;
+    }
+    let out = command(exe)
+        .current_dir(root)
+        .args(["hardware-report", "--json"])
+        .output()
+        .ok()?;
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
+    let supported = json
+        .get("d3d12")
+        .and_then(|d| d.get("gpuUploadHeapSupported"))
+        .and_then(|v| v.as_bool())?;
+    let gpu = if facts.gpu.is_empty() { "GPU" } else { &facts.gpu };
+    Some(if supported {
+        Check::new(
+            "rebar",
+            "Resizable BAR (GPU Upload Heap)",
+            Status::Ok,
+            format!("Supported on {gpu} (D3D12 GPUUploadHeapSupported=true). Toggle Resizable BAR Test in Settings -> Graphics & Runtimes."),
+        )
+    } else {
+        Check::new(
+            "rebar",
+            "Resizable BAR (GPU Upload Heap)",
+            Status::Info,
+            format!("Unavailable on {gpu} (Above 4G Decoding / ReBAR disabled in BIOS or driver). Hyperport uses shared staging copies automatically."),
+        )
+    })
+}
+
+fn check_tdr() -> Check {
+    const KEY: &str = r"HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers";
+    let level = reg_value(KEY, "TdrLevel").and_then(|v| parse_dword(&v));
+    let delay = reg_value(KEY, "TdrDelay").and_then(|v| parse_dword(&v));
+    match (level, delay) {
+        (Some(0 | 1), _) => Check::new(
+            "tdr",
+            "GPU TDR Timeout Safety",
+            Status::Bad,
+            "TdrLevel is 0 or 1: heavy shaders or RT timeouts can freeze or reboot Windows instead of recovering.",
+        )
+        .fix("Set Safe TDR Delay (10s)", true, true),
+        (_, Some(d)) if d >= 10 => Check::new(
+            "tdr",
+            "GPU TDR Timeout Safety",
+            Status::Ok,
+            format!("TdrDelay is {d}s (protects against driver resets and PC restarts on heavy frames)."),
+        ),
+        _ => Check::new(
+            "tdr",
+            "GPU TDR Timeout Safety",
+            Status::Warn,
+            "Windows uses the 2s default GPU timeout (TdrDelay). Raising TdrDelay to 10s reduces device-removed crashes and reboot loops.",
+        )
+        .fix("Set Safe TDR Delay (10s)", true, true),
+    }
+}
+
+#[cfg(windows)]
+fn check_nvme_storage(game_dir: &Path, cache_dir: &Path) -> Check {
+    let target = if !cache_dir.as_os_str().is_empty() && cache_dir.exists() {
+        cache_dir
+    } else {
+        game_dir
+    };
+    let Some(drive_comp) = target.components().next() else {
+        return Check::new("nvme", "DirectStorage NVMe SSD", Status::Info, "Select a Game or Cache folder to inspect NVMe storage.");
+    };
+    let letter = drive_comp.as_os_str().to_string_lossy().chars().next().unwrap_or('C');
+    let script = format!(
+        "$p = Get-Partition -DriveLetter '{letter}' -ErrorAction SilentlyContinue; if ($p) {{ $d = Get-Disk -Number $p.DiskNumber -ErrorAction SilentlyContinue; $pd = Get-PhysicalDisk -DeviceNumber $p.DiskNumber -ErrorAction SilentlyContinue; if ($d -or $pd) {{ \"$($pd.MediaType)|$($d.BusType)\" }} }}"
+    );
+    let info = run("powershell.exe", &["-NoProfile", "-NonInteractive", "-Command", &script])
+        .unwrap_or_default()
+        .trim()
+        .to_owned();
+    if info.contains("NVMe") {
+        Check::new(
+            "nvme",
+            "DirectStorage NVMe SSD",
+            Status::Ok,
+            format!("Drive {letter}: is an NVMe SSD ({info}). NVMe DirectStorage async decompression queue is ready."),
+        )
+    } else if !info.is_empty() {
+        Check::new(
+            "nvme",
+            "DirectStorage NVMe SSD",
+            Status::Info,
+            format!("Drive {letter}: reports {info}. Move game/cache to an NVMe SSD for fastest DirectStorage streaming."),
+        )
+    } else {
+        Check::new(
+            "nvme",
+            "DirectStorage NVMe SSD",
+            Status::Info,
+            format!("DirectStorage queue ready for drive {letter}:."),
+        )
+    }
+}
+
+#[cfg(not(windows))]
+fn check_nvme_storage(_game_dir: &Path, _cache_dir: &Path) -> Check {
+    Check::new("nvme", "DirectStorage NVMe SSD", Status::Info, "NVMe check is Windows-only.")
+}
+
+fn parse_dword(raw: &str) -> Option<u32> {
+    let trimmed = raw.trim();
+    if let Some(hex) = trimmed.strip_prefix("0x").or_else(|| trimmed.strip_prefix("0X")) {
+        u32::from_str_radix(hex, 16).ok()
+    } else {
+        trimmed.parse::<u32>().ok()
     }
 }
 
@@ -910,8 +1026,13 @@ pub fn run_checks(config: &Config, root: &Path, console: &str, texture: &str) ->
     checks.extend(check_driver(&facts));
     checks.extend(check_preset(&facts, console, texture));
     checks.push(check_pagefile(&facts));
+    checks.push(check_tdr());
     checks.push(check_vcredist());
     checks.push(check_vulkan_runtime());
+    if let Some(rebar) = check_rebar(&facts, exe, root) {
+        checks.push(rebar);
+    }
+    checks.push(check_nvme_storage(&config.paths.game_dir, &config.paths.cache_dir));
     checks.extend(check_nvprofile(&facts, exe, root));
     checks.extend(check_gpu_preference(&facts, exe));
     checks.extend(check_hags(&facts));
@@ -933,6 +1054,12 @@ pub fn apply(id: &str, config: &Config, root: &Path) -> Result<String> {
                 "Set-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management' -Name PagingFiles -Type MultiString -Value '{drive}\\pagefile.sys 0 0'"
             ))?;
             Ok("Pagefile set to System Managed. Restart Windows to apply it.".into())
+        }
+        "tdr" => {
+            elevated_powershell(
+                "Set-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\GraphicsDrivers' -Name TdrLevel -Type DWord -Value 3; Set-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\GraphicsDrivers' -Name TdrDelay -Type DWord -Value 10; Set-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\GraphicsDrivers' -Name TdrDdiDelay -Type DWord -Value 10",
+            )?;
+            Ok("GPU TDR timeout set to 10s (TdrLevel=3). Restart Windows to apply it.".into())
         }
         "hags" => {
             elevated_powershell(

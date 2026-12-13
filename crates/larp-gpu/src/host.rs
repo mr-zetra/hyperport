@@ -14639,10 +14639,19 @@ impl Meter {
             // SAFETY: a window handle and a buffer of that length.
             let n = unsafe { InternalGetWindowText(hwnd, &mut buffer) };
             buffer.truncate(n.max(0) as usize);
-            self.caption = Some(buffer);
+            let title_text = String::from_utf16_lossy(&buffer);
+            let branded = if title_text.trim().is_empty()
+                || title_text.trim().eq_ignore_ascii_case("Americas")
+                || title_text.trim().eq_ignore_ascii_case("larp")
+            {
+                "Zetra PC Launcher".encode_utf16().collect()
+            } else {
+                buffer
+            };
+            self.caption = Some(branded);
         }
         let Some(caption) = &self.caption else { return };
-        let text = format!(" | larp {fps:.0} fps {ms:.1} ms/frame {draws:.0} draws/frame");
+        let text = format!(" | Hyperport {fps:.0} fps {ms:.1} ms/frame {draws:.0} draws/frame");
         let mut text: Vec<u16> = caption.iter().copied().chain(text.encode_utf16()).collect();
         text.push(0);
         // Setting the text waits for the window's thread (a title thread,
@@ -14780,6 +14789,17 @@ impl Host {
                         Err(e) => {
                             tracing::warn!(error = %e, "display mode: exclusive fullscreen unavailable; falling back to borderless fullscreen");
                             ask_display_mode_kind(DisplayMode::Borderless);
+                            if shown != 0 {
+                                // SAFETY: immediately promote back to borderless fullscreen after exclusive transition fails.
+                                let _ = unsafe {
+                                    PostMessageW(
+                                        Some(HWND(shown as *mut std::ffi::c_void)),
+                                        WM_APP_BORDERLESS,
+                                        WPARAM(usize::from(ASKED_BORDERLESS)),
+                                        LPARAM(0),
+                                    )
+                                };
+                            }
                         }
                     }
                 } else {
@@ -15074,8 +15094,12 @@ impl Host {
                     false
                 }
             };
+            let asked_disp = DISPLAY_ASKED.load(Ordering::Acquire);
+            let env_mode = std::env::var("LARP_DISPLAY_MODE").ok();
+            let resolved = resolve_display_mode(asked_disp, env_mode.as_deref());
+            DISPLAY_ASKED.store(resolved, Ordering::Release);
             TEARING.store(
-                !no_tearing && !oversized && asked.is_ok() && tearing.as_bool(),
+                !no_tearing && !oversized && resolved != ASKED_FULLSCREEN && asked.is_ok() && tearing.as_bool(),
                 Ordering::Relaxed,
             );
             let desc = DXGI_SWAP_CHAIN_DESC1 {
@@ -15119,14 +15143,11 @@ impl Host {
                 Ordering::Release,
             );
             SHOWN_IN.store(hwnd.0 as usize, Ordering::Release);
+            apply_window_icon(hwnd);
             // Apply startup window mode asynchronously via PostMessageW to the
             // window thread so we never deadlock the Win32 message loop from
             // the render thread. Defaults to borderless fullscreen unless
-            // windowed was requested via settings or LARP_DISPLAY_MODE.
-            let asked = DISPLAY_ASKED.load(Ordering::Acquire);
-            let env_mode = std::env::var("LARP_DISPLAY_MODE").ok();
-            let resolved = resolve_display_mode(asked, env_mode.as_deref());
-            DISPLAY_ASKED.store(resolved, Ordering::Release);
+            // windowed or exclusive fullscreen was requested via settings or LARP_DISPLAY_MODE.
             match resolved {
                 ASKED_FULLSCREEN => {
                     tracing::info!("display mode: exclusive fullscreen queued");
@@ -16556,16 +16577,31 @@ fn fit_borderless(hwnd: HWND) -> Option<Fit> {
     }
 }
 
+fn apply_window_icon(hwnd: HWND) {
+    // SAFETY: posts our embedded EXE icon resource (`#1`) without blocking the render thread.
+    unsafe {
+        if let Ok(instance) = GetModuleHandleW(None)
+            && let Ok(icon) = LoadIconW(Some(instance.into()), PCWSTR(1usize as *const u16))
+        {
+            let _ = PostMessageW(Some(hwnd), WM_SETICON, WPARAM(1), LPARAM(icon.0 as isize));
+            let _ = PostMessageW(Some(hwnd), WM_SETICON, WPARAM(0), LPARAM(icon.0 as isize));
+        }
+    }
+}
+
 fn make_window(width: u32, height: u32) -> windows::core::Result<HWND> {
     const CLASS: PCWSTR = w!("larp");
     // SAFETY: registers our class once and creates a window of it.
     unsafe {
         let instance = GetModuleHandleW(None)?;
+        let h_icon = LoadIconW(Some(instance.into()), PCWSTR(1usize as *const u16)).unwrap_or_default();
         let class = WNDCLASSEXW {
             cbSize: size_of::<WNDCLASSEXW>() as u32,
             lpfnWndProc: Some(window_proc),
             hInstance: instance.into(),
             lpszClassName: CLASS,
+            hIcon: h_icon,
+            hIconSm: h_icon,
             hCursor: LoadCursorW(None, IDC_ARROW)?,
             ..Default::default()
         };
@@ -16580,7 +16616,7 @@ fn make_window(width: u32, height: u32) -> windows::core::Result<HWND> {
         CreateWindowExW(
             WINDOW_EX_STYLE(0),
             CLASS,
-            w!("larp"),
+            w!("Zetra PC Launcher"),
             WS_OVERLAPPEDWINDOW | WS_VISIBLE,
             CW_USEDEFAULT,
             CW_USEDEFAULT,

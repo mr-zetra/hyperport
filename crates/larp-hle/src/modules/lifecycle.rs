@@ -59,6 +59,39 @@ pub extern "system" fn UnregisterAppStateChangeNotification(registration: usize)
 /// The window procedure a title window had before ours.
 const TITLE_PROC: PCWSTR = w!("larp.wndproc");
 
+fn rewrite_title_wide(name: PCWSTR) -> Option<Vec<u16>> {
+    if name.is_null() {
+        return None;
+    }
+    // SAFETY: valid NUL-terminated UTF-16 string passed by title CreateWindowExW.
+    let len = unsafe {
+        let mut n = 0usize;
+        while n < 256 && *name.add(n) != 0 {
+            n += 1;
+        }
+        n
+    };
+    let text = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(name, len) });
+    if text.trim().eq_ignore_ascii_case("Americas") {
+        Some("Zetra PC Launcher\0".encode_utf16().collect())
+    } else {
+        None
+    }
+}
+
+fn rewrite_title_ansi(name: PCSTR) -> Option<&'static [u8]> {
+    if name.is_null() {
+        return None;
+    }
+    // SAFETY: valid NUL-terminated ANSI string passed by title CreateWindowExA.
+    let text = unsafe { std::ffi::CStr::from_ptr(name.cast()).to_string_lossy() };
+    if text.trim().eq_ignore_ascii_case("Americas") {
+        Some(b"Zetra PC Launcher\0")
+    } else {
+        None
+    }
+}
+
 pub extern "system" fn CreateWindowExW(
     ex_style: u32,
     class: PCWSTR,
@@ -74,10 +107,12 @@ pub extern "system" fn CreateWindowExW(
     param: *const c_void,
 ) -> HWND {
     let (x, y, width, height) = fit(parent, x, y, width, height);
-    // SAFETY: the title's own arguments, forwarded (the size fitted).
+    let custom = if parent.is_null() { rewrite_title_wide(name) } else { None };
+    let title_ptr = custom.as_ref().map_or(name, |v| v.as_ptr());
+    // SAFETY: the title's own arguments, forwarded (the size fitted and title branded).
     let hwnd = unsafe {
         wm::CreateWindowExW(
-            ex_style, class, name, style, x, y, width, height, parent, menu, instance, param,
+            ex_style, class, title_ptr, style, x, y, width, height, parent, menu, instance, param,
         )
     };
     hook(hwnd);
@@ -100,10 +135,12 @@ pub extern "system" fn CreateWindowExA(
     param: *const c_void,
 ) -> HWND {
     let (x, y, width, height) = fit(parent, x, y, width, height);
-    // SAFETY: the title's own arguments, forwarded (the size fitted).
+    let custom = if parent.is_null() { rewrite_title_ansi(name) } else { None };
+    let title_ptr = custom.map_or(name, |v| v.as_ptr());
+    // SAFETY: the title's own arguments, forwarded (the size fitted and title branded).
     let hwnd = unsafe {
         wm::CreateWindowExA(
-            ex_style, class, name, style, x, y, width, height, parent, menu, instance, param,
+            ex_style, class, title_ptr, style, x, y, width, height, parent, menu, instance, param,
         )
     };
     hook(hwnd);
@@ -148,7 +185,7 @@ fn fit_into(area: &RECT, width: i32, height: i32) -> (i32, i32) {
     )
 }
 
-/// Puts our procedure in front of the title's.
+/// Puts our procedure in front of the title's and attaches the Hyperport icon.
 fn hook(hwnd: HWND) {
     if hwnd.is_null() {
         return;
@@ -159,6 +196,15 @@ fn hook(hwnd: HWND) {
         let title = wm::GetWindowLongPtrW(hwnd, wm::GWLP_WNDPROC);
         wm::SetPropW(hwnd, TITLE_PROC, title as *mut c_void);
         wm::SetWindowLongPtrW(hwnd, wm::GWLP_WNDPROC, window_proc as *const () as isize);
+
+        let module = windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(std::ptr::null());
+        if !module.is_null() {
+            let icon = wm::LoadIconW(module, 1usize as PCWSTR);
+            if !icon.is_null() {
+                wm::SendMessageW(hwnd, wm::WM_SETICON, 1, icon as isize);
+                wm::SendMessageW(hwnd, wm::WM_SETICON, 0, icon as isize);
+            }
+        }
     }
 }
 
@@ -297,11 +343,23 @@ pub fn wait_for_previous() {
     }
 }
 
+fn clear_clean_exit_marker() {
+    if let Ok(cache_dir) = std::env::var("LARP_CACHE_DIR")
+        && !cache_dir.trim().is_empty()
+    {
+        let marker = std::path::Path::new(&cache_dir).join("safe-mode.marker");
+        let _ = std::fs::remove_file(marker);
+    }
+}
+
 fn end() {
     // Release stiff DualSense triggers and stop pad rumble before ending.
     super::gameinput::shutdown();
     // Compiled host pipelines kept for the next run.
     larp_gpu::pipeline::save_pipeline_cache();
+    // Clean window/app termination must clear the crash-recovery marker so the
+    // following launch does not falsely drop into Safe Mode.
+    clear_clean_exit_marker();
     // SAFETY: ends this process, as the console ends a suspended title.
     unsafe { TerminateProcess(GetCurrentProcess(), 0) };
 }
