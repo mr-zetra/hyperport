@@ -98,6 +98,7 @@ fn title_output() -> String {
 
 /// Installs the handlers; call once before running title code.
 pub fn report_crashes() {
+    crate::console_insn::configure();
     unsafe extern "system" fn filter(info: *const EXCEPTION_POINTERS) -> i32 {
         // SAFETY: the system passes the exception being dispatched.
         unsafe { report_unhandled(info) };
@@ -347,9 +348,16 @@ unsafe fn sse4a(code: *const u8, xmm: &mut [M128A; 16]) -> Option<usize> {
 }
 
 pub(crate) unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i32 {
-    // an instruction of the console's CPU this one lacks: emulated, the title goes on
     // SAFETY: the system passes valid exception pointers.
-    if unsafe { (*(*info).ExceptionRecord).ExceptionCode } == EXCEPTION_ILLEGAL_INSTRUCTION {
+    let fault = unsafe { &*(*info).ExceptionRecord };
+    if fault.ExceptionCode == EXCEPTION_ACCESS_VIOLATION
+        // SAFETY: the faulting thread's context for this exception.
+        && crate::parachute_guard::recover(fault, unsafe { &mut *(*info).ContextRecord })
+    {
+        return -1; // EXCEPTION_CONTINUE_EXECUTION
+    }
+    // an instruction of the console's CPU this one lacks: emulated, the title goes on
+    if fault.ExceptionCode == EXCEPTION_ILLEGAL_INSTRUCTION {
         // SAFETY: the faulting thread's context, for the exception being dispatched.
         let r = unsafe { crate::console_insn::emulate(&mut *(*info).ContextRecord) };
         if r != 0 {
@@ -360,8 +368,7 @@ pub(crate) unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i
     if unsafe { emulate_amd_only(info) } {
         return -1; // EXCEPTION_CONTINUE_EXECUTION
     }
-    // SAFETY: as above.
-    if FATAL.contains(&unsafe { (*(*info).ExceptionRecord).ExceptionCode }) {
+    if FATAL.contains(&fault.ExceptionCode) {
         // SAFETY: as above.
         unsafe { report("first-chance exception", info, false) };
     }

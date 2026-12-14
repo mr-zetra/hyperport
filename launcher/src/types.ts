@@ -302,3 +302,13 @@ export interface SaveSource {
   slots: number
   newest: number
 }
+
+export interface GithubCommunityStats {
+  stargazersCount: number
+  forksCount: number
+  totalDownloads: number
+  releaseCount: number
+  latestTag: string | null
+  fetchedAtEpoch: number
+  online: boolean
+}

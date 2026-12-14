@@ -1404,7 +1404,9 @@ impl Module {
                             && matches!(self.types[inst.ty.0 as usize], TypeDef::Float)
                             && matches!(op, Bin::Add | Bin::Sub | Bin::Mul | Bin::SDiv)
                         {
-                            w.record(2, &[rel(*a), rel(*b), *op as u64, 0x1f]);
+                            // Keep nnan/ninf/nsz (0x19) without unsafe arcp on RDNA 1–3, while using full 0x1f elsewhere.
+                            let fmf = if super::amd_strict_fp() { 0x19 } else { 0x1f };
+                            w.record(2, &[rel(*a), rel(*b), *op as u64, fmf]);
                         } else {
                             w.record(2, &[rel(*a), rel(*b), *op as u64]);
                         }

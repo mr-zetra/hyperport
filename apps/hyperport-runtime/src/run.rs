@@ -345,6 +345,12 @@ pub fn run(
     crate::hooks::population(&hash, image.base());
     crate::hooks::aim_vignette(&hash, image.base());
     crate::hooks::rain_height_range(&hash, image.base());
+    crate::hooks::spatial_audio_init(&hash, image.base());
+    // SAFETY: image matches `hash` and no title thread runs yet.
+    unsafe { larp_hle::joinwake::install(&hash, image.base()) };
+    if larp_loader::enable_parachute_guard(&hash, image.base()) {
+        tracing::debug!("parachute guard active for Series X 1.0.2.1");
+    }
     crate::weather::install(&hash, image.base());
     crate::copyback::install(&hash, image.base()).map_err(anyhow::Error::msg)?;
     #[cfg(feature = "diagnostics")]

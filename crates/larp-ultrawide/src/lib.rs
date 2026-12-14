@@ -1,7 +1,6 @@
 //! Ultrawide and any-resolution support, built into VODKA.
 //!
-//! This is VI-Ultrawide v0.1.9 by outcome (<https://github.com/outcome/VI-Ultrawide>,
-//! commit 2368fc4), vendored as a library instead of a drop-in `dxgi.dll`:
+//! This is VI-Ultrawide v0.1.11 (based on VI-Ultrawide by outcome / PicaroDL), vendored as a library instead of a drop-in `dxgi.dll`:
 //! `options`, `patches`, `tiles` and `window` are its code, unchanged apart
 //! from where `uw-options.ini` lives ([`sys::dll_dir`] now returns the folder
 //! given to [`start`]) and the patcher skipping `vodka.exe`'s own image, and [`start_at`] taking VODKA's Resolution option. Its `dxgi.dll` proxy, Wine check and test pad are left

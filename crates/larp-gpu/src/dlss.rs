@@ -280,7 +280,11 @@ fn taken() -> u64 {
 pub fn render_frame_begins() {
     let request = RESET_REQUEST.load(Relaxed);
     let taken = TAKEN.load(Relaxed);
-    if request != 0 && taken != NOT_TAKEN && taken != asked_for() {
+    let asked = asked_for();
+    if request != 0 && taken != NOT_TAKEN && taken != asked {
+        if upscaler_of(taken) == OWN && upscaler_of(asked) == OWN {
+            return;
+        }
         // SAFETY: the title's global in its mapped image, a byte its own
         // code sets to 1 (`frame_reset_request`) and reads on its update
         // and render threads.
@@ -964,18 +968,58 @@ impl Drop for Feature {
     }
 }
 
-/// A context the title made.
+/// A context the title made. Holds lazy per-backend sub-contexts so live
+/// switches between DLSS, FSR, and XeSS (or render-scale increases) work
+/// immediately without requiring the title to destroy/recreate its FFX handle.
 struct Context {
     flags: u32,
     max_render: [u32; 2],
     max_upscale: [u32; 2],
+    version: Option<u32>,
     feature: Mutex<FeatureSlot>,
     rr_feature: Mutex<FeatureSlot>,
     dispatches: AtomicU64,
-    /// Made for FSR: the runtime's side ([`crate::fsr`]); none, for DLSS.
-    fsr: Option<crate::fsr::Context>,
-    /// Made for XeSS: the runtime's side ([`crate::xess`]).
-    xess: Option<crate::xess::Context>,
+    /// Made for FSR: the runtime's side and its capacity (`max_render`, `max_upscale`).
+    fsr: Mutex<Option<(crate::fsr::Context, [u32; 2], [u32; 2])>>,
+    /// Made for XeSS: the runtime's side and its capacity (`max_render`, `output`).
+    xess: Mutex<Option<(crate::xess::Context, [u32; 2], [u32; 2])>>,
+    /// Last active upscaler backend (`DLSS`, `FSR`, `XESS`), for switch resets & VRAM release.
+    last_backend: AtomicU32,
+}
+
+fn active_backend() -> u32 {
+    match upscaler_of(taken()) {
+        u @ (DLSS | FSR | XESS) if ready(u) => u,
+        _ => [DLSS, FSR, XESS].into_iter().find(|&u| ready(u)).unwrap_or(DLSS),
+    }
+}
+
+fn ensure_fsr_context(ctx: &Context, render: [u32; 2], upscale: [u32; 2]) -> crate::fsr::Context {
+    let mut slot = ctx.fsr.lock().unwrap_or_else(|e| e.into_inner());
+    let fits = slot.as_ref().is_some_and(|(_, mr, mo)| {
+        render[0] <= mr[0] && render[1] <= mr[1] && *mo == upscale
+    });
+    if !fits {
+        let want_render = [render[0].max(ctx.max_render[0]), render[1].max(ctx.max_render[1])];
+        let want_upscale = if upscale != [0, 0] { upscale } else { ctx.max_upscale };
+        let (fsr_ctx, _) = crate::fsr::create_with_params(ctx.flags, want_render, want_upscale, ctx.version);
+        *slot = Some((fsr_ctx, want_render, want_upscale));
+    }
+    slot.as_ref().expect("fsr populated").0.clone()
+}
+
+fn ensure_xess_context(ctx: &Context, render: [u32; 2], upscale: [u32; 2]) -> crate::xess::Context {
+    let mut slot = ctx.xess.lock().unwrap_or_else(|e| e.into_inner());
+    let fits = slot.as_ref().is_some_and(|(_, mr, mo)| {
+        render[0] <= mr[0] && render[1] <= mr[1] && *mo == upscale
+    });
+    if !fits {
+        let want_render = [render[0].max(ctx.max_render[0]), render[1].max(ctx.max_render[1])];
+        let want_upscale = if upscale != [0, 0] { upscale } else { ctx.max_upscale };
+        let (xess_ctx, _) = crate::xess::create_with_params(ctx.flags, want_render, want_upscale);
+        *slot = Some((xess_ctx, want_render, want_upscale));
+    }
+    slot.as_ref().expect("xess populated").0.clone()
 }
 
 /// Since the start: features made and released, the detour's answers that
@@ -1102,30 +1146,33 @@ pub extern "system" fn create_context(context: *mut *mut c_void, desc: *const u8
         once_unknown("create", header_type(desc));
         return FFX_UNKNOWN_DESCTYPE;
     }
-    let upscaler = match upscaler_of(taken()) {
-        OWN => [DLSS, FSR].into_iter().find(|&u| ready(u)).unwrap_or(DLSS),
-        u => u,
-    };
+    let upscaler = active_backend();
+    let max_render = [read(desc, 0x14), read(desc, 0x18)];
+    let max_upscale = [read(desc, 0x1C), read(desc, 0x20)];
+    let flags = read(desc, 0x10);
+    let version = crate::fsr::title_version(desc);
     let (fsr, xess, code) = match upscaler {
         FSR => {
             let (fsr, code) = crate::fsr::create(desc);
-            (Some(fsr), None, code)
+            (Some((fsr, max_render, max_upscale)), None, code)
         }
         XESS => {
             let (xess, code) = crate::xess::create(desc);
-            (None, Some(xess), code)
+            (None, Some((xess, max_render, max_upscale)), code)
         }
         _ => (None, None, FFX_OK),
     };
     let ctx = Context {
-        flags: read(desc, 0x10),
-        max_render: [read(desc, 0x14), read(desc, 0x18)],
-        max_upscale: [read(desc, 0x1C), read(desc, 0x20)],
+        flags,
+        max_render,
+        max_upscale,
+        version,
         feature: Mutex::default(),
         rr_feature: Mutex::default(),
         dispatches: AtomicU64::new(0),
-        fsr,
-        xess,
+        fsr: Mutex::new(fsr),
+        xess: Mutex::new(xess),
+        last_backend: AtomicU32::new(upscaler),
     };
     tracing::info!(
         upscaler = name(upscaler),
@@ -1180,13 +1227,12 @@ pub extern "system" fn query(context: *mut *mut c_void, desc: *mut u8) -> u32 {
     }
     // SAFETY: the title's slot, holding what `create_context` wrote.
     let ctx = if context.is_null() { std::ptr::null_mut() } else { unsafe { context.read() } };
-    if !ctx.is_null() {
+    if !ctx.is_null() && active_backend() == FSR {
         // SAFETY: made by `create_context`, alive until the title destroys
         // it.
         let ctx = unsafe { &*ctx.cast::<Context>() };
-        if let Some(fsr) = &ctx.fsr
-            && let Some(code) = crate::fsr::query(fsr, desc)
-        {
+        let fsr = ensure_fsr_context(ctx, ctx.max_render, ctx.max_upscale);
+        if let Some(code) = crate::fsr::query(&fsr, desc) {
             let i = match header_type(desc) {
                 QUERY_PHASE_COUNT => 0,
                 QUERY_JITTER_OFFSET => 1,
@@ -1646,9 +1692,29 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
     let resource = |offset: usize| read::<usize>(desc, offset) as This;
     let (color, depth, vectors, exposure, out) =
         (resource(0x18), resource(0x48), resource(0x78), resource(0xA8), resource(0x138));
+    let active = active_backend();
+    let prev_backend = ctx.last_backend.swap(active, Relaxed);
+    let backend_switched = prev_backend != 0 && prev_backend != active;
+    if backend_switched {
+        tracing::info!(
+            from = name(prev_backend),
+            to = name(active),
+            "upscaler: switched live backend"
+        );
+        if active != DLSS {
+            release_idle(&ctx.feature);
+            release_idle(&ctx.rr_feature);
+        }
+        if active != FSR {
+            *ctx.fsr.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+        if active != XESS {
+            *ctx.xess.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+    }
     let reactive = resource(0xD8);
     let mut jitter: [f32; 2] = [read(desc, 0x168), read(desc, 0x16C)];
-    if ctx.fsr.is_none() && NGX.get().is_some_and(|ngx| ngx.negate_jitter) {
+    if active != FSR && NGX.get().is_some_and(|ngx| ngx.negate_jitter) {
         jitter = [-jitter[0], -jitter[1]];
     }
     let scale: [f32; 2] = [read(desc, 0x170), read(desc, 0x174)];
@@ -1656,9 +1722,9 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
     let upscale: [u32; 2] = [read(desc, 0x180), read(desc, 0x184)];
     let frame_ms: f32 = read(desc, 0x190);
     let pre_exposure: f32 = read(desc, 0x194);
-    let reset = read::<u8>(desc, 0x198) != 0;
+    let reset = (read::<u8>(desc, 0x198) != 0) || backend_switched;
     let dispatch_flags: u32 = read(desc, 0x1AC);
-    if dispatch_flags != 0 && ctx.fsr.is_none() && ctx.xess.is_none() {
+    if dispatch_flags != 0 && active == DLSS {
         static SAID: AtomicBool = AtomicBool::new(false);
         if !SAID.swap(true, Relaxed) {
             tracing::warn!(flags = format_args!("{dispatch_flags:#x}"), "DLSS: a dispatch has FidelityFX flags DLSS has no input for (said once)");
@@ -1685,13 +1751,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
                 pre_exposure,
                 reset,
                 exposure_given = !exposure.is_null(),
-                upscaler = if ctx.fsr.is_some() {
-                    "FSR"
-                } else if ctx.xess.is_some() {
-                    "XeSS"
-                } else {
-                    "DLSS"
-                },
+                upscaler = name(active),
                 "upscaler: the title's first upscaler dispatch"
             );
         }
@@ -1707,20 +1767,29 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
         pre_exposure,
         frame_ms,
     );
-    if let Some(fsr) = &ctx.fsr {
-        return crate::fsr::dispatch(fsr, ctx.flags, desc, title_list);
+    if active == FSR {
+        let fsr = ensure_fsr_context(ctx, render, upscale);
+        return crate::fsr::dispatch_with_reset(&fsr, ctx.flags, desc, title_list, backend_switched);
     }
-    if let Some(xess) = &ctx.xess {
+    if active == XESS {
+        let xess = ensure_xess_context(ctx, render, upscale);
         let mut code = FFX_ERROR;
         let mut ran = false;
+        let hdr = ctx.flags & FFX_HDR != 0;
         crate::list::with_state(title_list, |list, state| {
             ran = true;
+            let host_out = output(list, out);
+            let sharpen_src = host_out.and_then(|o| crate::sharpen::prepare_dlss_target(o, hdr));
+            if let Some((ref src, _, _)) = sharpen_src {
+                list.keep(src);
+            }
             let asked = crate::xess::Dispatch {
                 color,
                 depth,
                 vectors,
                 exposure,
                 output: out,
+                output_override: sharpen_src.as_ref().map(|(src, _, _)| src.as_raw()),
                 jitter,
                 vectors_scale: scale,
                 render,
@@ -1728,8 +1797,11 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
                 pre_exposure,
                 reset,
             };
-            if crate::xess::dispatch(xess, list, state, &asked).is_err() {
+            if crate::xess::dispatch(&xess, list, state, &asked).is_err() {
                 return;
+            }
+            if let (Some(out_raw), Some((src, strength, mode))) = (host_out, sharpen_src) {
+                crate::sharpen::record_from(list, state, &src, out_raw, hdr, strength, mode);
             }
             code = FFX_OK;
             crate::dlssfg::dispatched(

@@ -4,9 +4,10 @@
 
 ## Upstream Compatibility Projects
 
-- **VODKA** (`skuza-oss/vodka`, snapshot `vodka-0.6.3` / `vodka-main` `b4193766`): GPL-3.0-or-later.
-- **MiniXS & MiniXS-Launcher** (`Androtim/MiniXS`, `Androtim/MiniXS-Launcher`, snapshots `2.2.0-rc.2` / `main` `b42c54b2`, `8a58d63b`, `0.2.19`): GPL-3.0-or-later.
-- **Larp** (`larpcity/larp`, snapshots `1.3.1` / `main` `01a59134`, `83dd1af6`): GPL-3.0-or-later.
+- **VODKA & VODKA RDNA** (`skuza-oss/vodka`): GPL-3.0-or-later.
+- **MiniXS & MiniXS-Launcher** (`Androtim/MiniXS`, `Androtim/MiniXS-Launcher`): GPL-3.0-or-later.
+- **Larp & Larp-AMD** (`larpcity/larp`): GPL-3.0-or-later.
+- **Revive, Tequila, OceanDrive & MFG-Unlocker**: Integrated compatibility thunks, DSP/audio improvements, and optional frame-generation runtime support.
 
 ## Bundled Third-Party Components & Licenses
 

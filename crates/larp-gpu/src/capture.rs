@@ -452,6 +452,406 @@ pub(crate) fn save_read_back(
     }
 }
 
+static SCREENSHOT_NOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static SCREENSHOT_POOL: std::sync::Mutex<Option<(u64, ID3D12Resource)>> =
+    std::sync::Mutex::new(None);
+static TOAST_HIDE_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static TOAST_START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+fn monotonic_ms() -> u64 {
+    let base = TOAST_START.get_or_init(std::time::Instant::now);
+    base.elapsed().as_millis() as u64
+}
+
+/// Queues a full-resolution lossless PNG screenshot of the very next presented frame.
+pub fn request_screenshot() {
+    SCREENSHOT_NOW.store(true, std::sync::atomic::Ordering::Release);
+}
+
+/// Consumes a pending screenshot request at `Host::present`.
+pub(crate) fn take_screenshot_request() -> bool {
+    SCREENSHOT_NOW.swap(false, std::sync::atomic::Ordering::AcqRel)
+}
+
+/// Hides the brief screenshot confirmation toast once its 2-second window elapses.
+pub(crate) fn tick_toast() {
+    let deadline = TOAST_HIDE_MS.load(std::sync::atomic::Ordering::Relaxed);
+    if deadline != 0
+        && monotonic_ms() >= deadline
+        && TOAST_HIDE_MS
+            .compare_exchange(
+                deadline,
+                0,
+                std::sync::atomic::Ordering::AcqRel,
+                std::sync::atomic::Ordering::Relaxed,
+            )
+            .is_ok()
+        && crate::pipeline::making() == 0
+    {
+        crate::overlay::hide_top();
+    }
+}
+
+fn show_screenshot_toast(name: &str) {
+    if crate::pipeline::making() > 0 {
+        return;
+    }
+    let panel = crate::overlay::Panel {
+        columns: 62,
+        rows: vec![crate::overlay::Row {
+            band: crate::overlay::Band::Title,
+            spans: vec![crate::overlay::Span {
+                column: 1,
+                text: format!("Screenshot saved: {name}"),
+                tone: crate::overlay::Tone::Now,
+            }],
+        }],
+    };
+    TOAST_HIDE_MS.store(
+        monotonic_ms().saturating_add(2200),
+        std::sync::atomic::Ordering::Release,
+    );
+    crate::overlay::show_at_top(panel);
+}
+
+/// Directory where user screenshots (`F3` / bound hotkey) are written.
+pub(crate) fn screenshot_dir() -> PathBuf {
+    for var in ["HYPERPORT_SCREENSHOT_DIR", "LARP_SCREENSHOT_DIR"] {
+        if let Some(p) = std::env::var_os(var).filter(|v| !v.is_empty()) {
+            return PathBuf::from(p);
+        }
+    }
+    for var in ["HYPERPORT_DATA_DIR", "LARP_DATA_DIR"] {
+        if let Some(p) = std::env::var_os(var).filter(|v| !v.is_empty()) {
+            return PathBuf::from(p).join("screenshots");
+        }
+    }
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("screenshots")))
+        .unwrap_or_else(|| PathBuf::from("screenshots"))
+}
+
+/// Records a copy of `texture` into a pooled reusable readback buffer for full-resolution screenshots.
+pub(crate) fn read_back_screenshot(
+    device: &ID3D12Device,
+    list: &ID3D12GraphicsCommandList,
+    texture: &ID3D12Resource,
+) -> Option<(u64, ID3D12Resource, D3D12_PLACED_SUBRESOURCE_FOOTPRINT)> {
+    let mut footprint = D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default();
+    let mut total = 0u64;
+    // SAFETY: `texture` is live during command recording.
+    unsafe {
+        let desc = texture.GetDesc();
+        device.GetCopyableFootprints(
+            &desc,
+            0,
+            1,
+            0,
+            Some(&mut footprint),
+            None,
+            None,
+            Some(&mut total),
+        );
+    }
+    if total == 0 {
+        return None;
+    }
+    let reused = {
+        let mut pool = SCREENSHOT_POOL.lock().unwrap_or_else(|e| e.into_inner());
+        pool.take().and_then(|(cap, res)| (cap >= total).then_some((cap, res)))
+    };
+    let (cap, buffer) = if let Some(pair) = reused {
+        pair
+    } else {
+        let heap = D3D12_HEAP_PROPERTIES {
+            Type: D3D12_HEAP_TYPE_READBACK,
+            ..Default::default()
+        };
+        let desc = D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+            Width: total,
+            Height: 1,
+            DepthOrArraySize: 1,
+            MipLevels: 1,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+            ..Default::default()
+        };
+        let mut res: Option<ID3D12Resource> = None;
+        // SAFETY: creating a plain readback staging buffer on live `device`.
+        unsafe {
+            device
+                .CreateCommittedResource(
+                    &heap,
+                    D3D12_HEAP_FLAG_NONE,
+                    &desc,
+                    D3D12_RESOURCE_STATE_COPY_DEST,
+                    None,
+                    &mut res,
+                )
+                .ok()?;
+        }
+        (total, res?)
+    };
+    // SAFETY: `buffer` is large enough for `footprint` and `list` is open.
+    unsafe {
+        let to = D3D12_TEXTURE_COPY_LOCATION {
+            pResource: std::mem::transmute_copy(&buffer),
+            Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: footprint },
+        };
+        let from = D3D12_TEXTURE_COPY_LOCATION {
+            pResource: std::mem::transmute_copy(texture),
+            Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
+        };
+        list.CopyTextureRegion(&to, 0, 0, 0, &from, None);
+    }
+    Some((cap, buffer, footprint))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PixelEncoding {
+    Rgba8,
+    Bgra8,
+    Rgb10A2Sdr,
+    Rgb10A2Pq,
+    Rgba16Float,
+}
+
+fn pixel_encoding(format: DXGI_FORMAT, hdr_active: bool) -> Option<(PixelEncoding, usize)> {
+    match format {
+        DXGI_FORMAT_R8G8B8A8_UNORM | DXGI_FORMAT_R8G8B8A8_UNORM_SRGB => {
+            Some((PixelEncoding::Rgba8, 4))
+        }
+        DXGI_FORMAT_B8G8R8A8_UNORM | DXGI_FORMAT_B8G8R8A8_UNORM_SRGB => {
+            Some((PixelEncoding::Bgra8, 4))
+        }
+        DXGI_FORMAT_R10G10B10A2_UNORM => Some((
+            if hdr_active { PixelEncoding::Rgb10A2Pq } else { PixelEncoding::Rgb10A2Sdr },
+            4,
+        )),
+        DXGI_FORMAT_R16G16B16A16_FLOAT => Some((PixelEncoding::Rgba16Float, 8)),
+        _ => None,
+    }
+}
+
+fn f16_to_f32(bits: u16) -> f32 {
+    let sign = u32::from(bits >> 15) << 31;
+    let exp = u32::from((bits >> 10) & 0x1F);
+    let mant = u32::from(bits & 0x3FF);
+    let out = if exp == 0 {
+        if mant == 0 {
+            sign
+        } else {
+            let mut e = 127u32 - 14;
+            let mut m = mant;
+            while (m & 0x400) == 0 {
+                m <<= 1;
+                e -= 1;
+            }
+            m &= 0x3FF;
+            sign | (e << 23) | (m << 13)
+        }
+    } else if exp == 0x1F {
+        sign | 0x7F80_0000 | (mant << 13)
+    } else {
+        sign | ((exp + 112) << 23) | (mant << 13)
+    };
+    f32::from_bits(out)
+}
+
+fn pq_eotf(v: f32) -> f32 {
+    let v = v.clamp(0.0, 1.0);
+    let pow = v.powf(1.0 / (2523.0 / 4096.0 * 128.0));
+    let num = (pow - (3424.0 / 4096.0)).max(0.0);
+    let den = ((2413.0 / 4096.0 * 32.0) - (2392.0 / 4096.0 * 32.0) * pow).max(1e-6);
+    let nits = (num / den).powf(1.0 / (2610.0 / 16384.0)) * 10_000.0;
+    (nits / 203.0).max(0.0)
+}
+
+fn linear_to_srgb_u8(v: f32) -> u8 {
+    let c = v.clamp(0.0, 1.0);
+    let s = if c <= 0.003_130_8 {
+        c * 12.92
+    } else {
+        1.055 * c.powf(1.0 / 2.4) - 0.055
+    };
+    (s * 255.0 + 0.5).clamp(0.0, 255.0) as u8
+}
+
+fn reinhard_srgb_rgb(r: f32, g: f32, b: f32) -> [u8; 3] {
+    let tone = |x: f32| {
+        let pos = x.max(0.0);
+        let mapped = pos / (1.0 + pos);
+        linear_to_srgb_u8(mapped)
+    };
+    [tone(r), tone(g), tone(b)]
+}
+
+fn build_full_png_bytes(
+    width: u32,
+    height: u32,
+    bpp: usize,
+    encoding: PixelEncoding,
+    tight_rows: &[u8],
+) -> Vec<u8> {
+    let w = width as usize;
+    let h = height as usize;
+    let mut raw = Vec::with_capacity((w * 3 + 1) * h);
+    let stride = w * bpp;
+    for y in 0..h {
+        raw.push(0);
+        let row = &tight_rows[y * stride..(y + 1) * stride];
+        match encoding {
+            PixelEncoding::Rgba8 => {
+                for px in row.chunks_exact(4) {
+                    raw.extend_from_slice(&px[..3]);
+                }
+            }
+            PixelEncoding::Bgra8 => {
+                for px in row.chunks_exact(4) {
+                    raw.extend_from_slice(&[px[2], px[1], px[0]]);
+                }
+            }
+            PixelEncoding::Rgb10A2Sdr => {
+                for px in row.chunks_exact(4) {
+                    let v = u32::from_le_bytes([px[0], px[1], px[2], px[3]]);
+                    let r = (((v & 0x3FF) * 255 + 511) / 1023) as u8;
+                    let g = ((((v >> 10) & 0x3FF) * 255 + 511) / 1023) as u8;
+                    let b = ((((v >> 20) & 0x3FF) * 255 + 511) / 1023) as u8;
+                    raw.extend_from_slice(&[r, g, b]);
+                }
+            }
+            PixelEncoding::Rgb10A2Pq => {
+                for px in row.chunks_exact(4) {
+                    let v = u32::from_le_bytes([px[0], px[1], px[2], px[3]]);
+                    let lr = pq_eotf((v & 0x3FF) as f32 / 1023.0);
+                    let lg = pq_eotf(((v >> 10) & 0x3FF) as f32 / 1023.0);
+                    let lb = pq_eotf(((v >> 20) & 0x3FF) as f32 / 1023.0);
+                    // Linear BT.2020 -> BT.709 sRGB primaries before Reinhard tone mapping.
+                    let sr = 1.660_491 * lr - 0.587_641_1 * lg - 0.072_849_9 * lb;
+                    let sg = -0.124_550_5 * lr + 1.132_899_9 * lg - 0.008_349_4 * lb;
+                    let sb = -0.018_150_8 * lr - 0.100_578_9 * lg + 1.118_729_7 * lb;
+                    raw.extend_from_slice(&reinhard_srgb_rgb(sr, sg, sb));
+                }
+            }
+            PixelEncoding::Rgba16Float => {
+                for px in row.chunks_exact(8) {
+                    let r = f16_to_f32(u16::from_le_bytes([px[0], px[1]]));
+                    let g = f16_to_f32(u16::from_le_bytes([px[2], px[3]]));
+                    let b = f16_to_f32(u16::from_le_bytes([px[4], px[5]]));
+                    raw.extend_from_slice(&reinhard_srgb_rgb(r, g, b));
+                }
+            }
+        }
+    }
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut header = Vec::with_capacity(13);
+    header.extend(width.to_be_bytes());
+    header.extend(height.to_be_bytes());
+    header.extend([8, 2, 0, 0, 0]);
+    chunk(&mut png, b"IHDR", &header);
+    let mut compressed = vec![0u8; zlib_rs::compress_bound(raw.len())];
+    let (idat, rc) =
+        zlib_rs::compress_slice(&mut compressed, &raw, zlib_rs::DeflateConfig::new(2));
+    debug_assert_eq!(rc, zlib_rs::ReturnCode::Ok);
+    chunk(&mut png, b"IDAT", idat);
+    chunk(&mut png, b"IEND", &[]);
+    png
+}
+
+fn screenshot_timestamp_name(seq: u64) -> String {
+    use windows_sys::Win32::Foundation::SYSTEMTIME;
+    use windows_sys::Win32::System::SystemInformation::GetLocalTime;
+    let mut st = SYSTEMTIME {
+        wYear: 0,
+        wMonth: 0,
+        wDayOfWeek: 0,
+        wDay: 0,
+        wHour: 0,
+        wMinute: 0,
+        wSecond: 0,
+        wMilliseconds: 0,
+    };
+    // SAFETY: plain local-time query into valid stack struct.
+    unsafe { GetLocalTime(&raw mut st) };
+    format!(
+        "Hyperport-{:04}{:02}{:02}-{:02}{:02}{:02}-{:03}-{seq}.png",
+        st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, st.wMilliseconds
+    )
+}
+
+/// Saves a full-resolution lossless PNG screenshot from the pooled readback buffer on a background thread.
+pub(crate) fn save_screenshot_read_back(
+    cap: u64,
+    buffer: ID3D12Resource,
+    footprint: &D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
+) {
+    let f = footprint.Footprint;
+    let Some((encoding, bpp)) = pixel_encoding(f.Format, crate::hdr::hdr_active()) else {
+        tracing::warn!(format = f.Format.0, "screenshot: unsupported swapchain format");
+        let mut pool = SCREENSHOT_POOL.lock().unwrap_or_else(|e| e.into_inner());
+        *pool = Some((cap, buffer));
+        return;
+    };
+    let w = f.Width as usize;
+    let h = f.Height as usize;
+    let pitch = f.RowPitch as usize;
+    let row_bytes = w * bpp;
+    let mut tight = Vec::with_capacity(row_bytes * h);
+    let mut data = std::ptr::null_mut();
+    // SAFETY: copy submission finished before readback; `buffer` covers `pitch * h` bytes.
+    let mapped = unsafe { buffer.Map(0, None, Some(&mut data)).is_ok() && !data.is_null() };
+    if mapped {
+        // SAFETY: valid mapped slice matching `pitch * h`.
+        let src = unsafe { std::slice::from_raw_parts(data.cast::<u8>(), pitch * h) };
+        for y in 0..h {
+            let off = y * pitch;
+            tight.extend_from_slice(&src[off..off + row_bytes]);
+        }
+        // SAFETY: matched with `Map` above.
+        unsafe { buffer.Unmap(0, None) };
+    }
+    // Return staging buffer to pool before encoding PNG on worker thread.
+    {
+        let mut pool = SCREENSHOT_POOL.lock().unwrap_or_else(|e| e.into_inner());
+        *pool = Some((cap, buffer));
+    }
+    if !mapped {
+        tracing::warn!("screenshot: could not map readback staging buffer");
+        return;
+    }
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let filename = screenshot_timestamp_name(seq);
+    let dir = screenshot_dir();
+    let width = f.Width;
+    let height = f.Height;
+    let _ = std::thread::Builder::new().name("screenshot".into()).spawn(move || {
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            tracing::warn!(error = %e, dir = %dir.display(), "screenshot: could not create folder");
+            return;
+        }
+        let png = build_full_png_bytes(width, height, bpp, encoding, &tight);
+        let target = dir.join(&filename);
+        let tmp = dir.join(format!("{filename}.tmp"));
+        if let Err(e) = std::fs::write(&tmp, &png) {
+            let _ = std::fs::remove_file(&tmp);
+            tracing::warn!(error = %e, path = %target.display(), "screenshot: failed writing temp file");
+            return;
+        }
+        if let Err(e) = std::fs::rename(&tmp, &target) {
+            let _ = std::fs::remove_file(&tmp);
+            tracing::warn!(error = %e, path = %target.display(), "screenshot: failed finalizing file");
+            return;
+        }
+        tracing::info!(path = %target.display(), width, height, bytes = png.len(), "screenshot saved");
+        show_screenshot_toast(&filename);
+    });
+}
+
 #[cfg(feature = "diagnostics")]
 /// Title textures a dumped frame ([`dumped`]) renders to or writes, in
 /// first-use order, saved
@@ -1619,4 +2019,32 @@ static LEVELS: std::sync::Mutex<std::collections::VecDeque<u8>> =
 pub(crate) fn recent_levels() -> Vec<u8> {
     let levels = LEVELS.lock().unwrap_or_else(|e| e.into_inner());
     levels.iter().copied().collect()
+}
+
+#[cfg(test)]
+mod screenshot_tests {
+    use super::{PixelEncoding, build_full_png_bytes, pixel_encoding};
+    use windows::Win32::Graphics::Dxgi::Common::{
+        DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT,
+        DXGI_FORMAT_R8G8B8A8_UNORM,
+    };
+
+    #[test]
+    fn full_res_png_encoder_supports_sdr_bgra_hdr10_and_scrgb() {
+        let (enc_bgra, bpp_bgra) = pixel_encoding(DXGI_FORMAT_B8G8R8A8_UNORM, false).unwrap();
+        assert_eq!(bpp_bgra, 4);
+        let png = build_full_png_bytes(2, 2, bpp_bgra, enc_bgra, &[0u8; 16]);
+        assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+
+        let (enc_rgba, _) = pixel_encoding(DXGI_FORMAT_R8G8B8A8_UNORM, false).unwrap();
+        assert_eq!(&build_full_png_bytes(1, 1, 4, enc_rgba, &[12, 34, 56, 255])[..8], b"\x89PNG\r\n\x1a\n");
+
+        let (enc_pq, bpp_pq) = pixel_encoding(DXGI_FORMAT_R10G10B10A2_UNORM, true).unwrap();
+        assert!(matches!(enc_pq, PixelEncoding::Rgb10A2Pq));
+        assert_eq!(&build_full_png_bytes(1, 1, bpp_pq, enc_pq, &[0xFF, 0x03, 0x00, 0xC0])[..8], b"\x89PNG\r\n\x1a\n");
+
+        let (enc_f16, bpp_f16) = pixel_encoding(DXGI_FORMAT_R16G16B16A16_FLOAT, true).unwrap();
+        assert_eq!(bpp_f16, 8);
+        assert_eq!(&build_full_png_bytes(1, 1, bpp_f16, enc_f16, &[0u8; 8])[..8], b"\x89PNG\r\n\x1a\n");
+    }
 }

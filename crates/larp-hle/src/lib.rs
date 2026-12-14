@@ -14,6 +14,7 @@
 pub mod crashguard;
 pub mod firstperson;
 mod host;
+pub mod joinwake;
 pub mod modules;
 pub mod mouselook;
 pub mod native_actions;
@@ -22,6 +23,7 @@ mod registry;
 pub mod rainrange;
 pub mod runtime;
 pub mod settings;
+pub mod spatial_fallback;
 pub mod vehicle;
 
 pub use host::HostPolicy;

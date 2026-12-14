@@ -159,6 +159,7 @@ impl Drop for Runtime {
 }
 
 /// The FSR side of a context the title made: the runtime's, if it made one.
+#[derive(Clone)]
 pub(crate) struct Context {
     runtime: Option<Arc<Runtime>>,
 }
@@ -192,7 +193,7 @@ unsafe extern "C" fn message(kind: u32, text: *const u16) {
 
 /// The version description in the chain of the title's creation, if it has
 /// one.
-fn title_version(desc: *const u8) -> Option<u32> {
+pub(crate) fn title_version(desc: *const u8) -> Option<u32> {
     // SAFETY: the title's description, its header first.
     let mut next = unsafe { desc.cast::<Header>().read_unaligned() }.next;
     // (The title chains two: its console backend's and the version.)
@@ -217,9 +218,20 @@ fn title_version(desc: *const u8) -> Option<u32> {
 /// none). Returns the context and the runtime's result; a refused context
 /// has no runtime, and its dispatches record nothing.
 pub(crate) fn create(desc: *const u8) -> (Context, u32) {
-    let _zone = larp_tracy::zone!("upscaler: FSR context");
     // SAFETY: the title's description of this type.
     let title = unsafe { desc.cast::<CreateUpscale>().read_unaligned() };
+    create_with_params(title.flags, title.max_render, title.max_upscale, title_version(desc))
+}
+
+/// Creates (or recreates on live backend/scale switch) an FSR upscaler context
+/// directly from resolved `CreateUpscale` parameters.
+pub(crate) fn create_with_params(
+    flags: u32,
+    max_render: [u32; 2],
+    max_upscale: [u32; 2],
+    version: Option<u32>,
+) -> (Context, u32) {
+    let _zone = larp_tracy::zone!("upscaler: FSR context");
     let refused = |why: &str, result: u32| {
         REFUSED.fetch_add(1, Relaxed);
         tracing::error!(
@@ -231,16 +243,15 @@ pub(crate) fn create(desc: *const u8) -> (Context, u32) {
     };
     let Some(api) = ffx::api() else { return refused("no FidelityFX runtime", ffx::ERROR) };
     let Some(mut backend) = ffx::backend() else { return refused("no host device", ffx::ERROR) };
-    let version = title_version(desc);
     let mut version_desc = UpscaleVersion { header: Header::new(ffx::CREATE_UPSCALE_VERSION), version: version.unwrap_or(0) };
     if version.is_some() {
         backend.header.next = &mut version_desc.header;
     }
     let mut create = CreateUpscale {
         header: Header { kind: ffx::CREATE_UPSCALE, next: &mut backend.header },
-        flags: title.flags,
-        max_render: title.max_render,
-        max_upscale: title.max_upscale,
+        flags,
+        max_render,
+        max_upscale,
         message: Some(message as Message),
     };
     let mut context: ffx::Context = std::ptr::null_mut();
@@ -262,9 +273,9 @@ pub(crate) fn create(desc: *const u8) -> (Context, u32) {
     CREATED.fetch_add(1, Relaxed);
     let running = ffx::provider(&mut context);
     tracing::info!(
-        flags = format_args!("{:#x}", title.flags),
-        max_render = format_args!("{}x{}", title.max_render[0], title.max_render[1]),
-        max_upscale = format_args!("{}x{}", title.max_upscale[0], title.max_upscale[1]),
+        flags = format_args!("{flags:#x}"),
+        max_render = format_args!("{}x{}", max_render[0], max_render[1]),
+        max_upscale = format_args!("{}x{}", max_upscale[0], max_upscale[1]),
         headers = version.map_or("none".to_owned(), |v| format!("{}.{}.{}", v >> 22, (v >> 12) & 0x3FF, v & 0xFFF)),
         runs = running.as_deref().unwrap_or("?"),
         "FSR: the title's upscaler context made"
@@ -332,7 +343,13 @@ fn once_failed(what: &str, result: u32) {
 /// host list and host resources in place of the title's (each described as
 /// the host texture is, the runtime's views being made of it), and the
 /// layer's sharpening ([`crate::sharpen`]; the title asks none).
-pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_list: This) -> u32 {
+pub(crate) fn dispatch_with_reset(
+    ctx: &Context,
+    ctx_flags: u32,
+    desc: *const u8,
+    title_list: This,
+    force_reset: bool,
+) -> u32 {
     let _zone = larp_tracy::zone!("upscaler: FSR dispatch");
     // SAFETY: the title's description of this type.
     let title = unsafe { desc.cast::<DispatchUpscale>().read_unaligned() };
@@ -379,6 +396,9 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
             let sharpness = crate::sharpen::strength();
             d.sharpen = u8::from(sharpness > 0.0);
             d.sharpness = sharpness;
+            if force_reset {
+                d.reset = 1;
+            }
             let mut context = runtime.context.lock().unwrap_or_else(|e| e.into_inner());
             // SAFETY: the runtime's context, an open host list and live
             // host resources.
@@ -420,7 +440,7 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
                 upscale: title.upscale,
                 vectors_scale: title.vectors_scale,
                 jitter: title.jitter,
-                reset: title.reset != 0,
+                reset: title.reset != 0 || force_reset,
                 planes: title.planes,
                 fov: title.fov,
                 depth_inverted: ctx_flags & DEPTH_INVERTED != 0,

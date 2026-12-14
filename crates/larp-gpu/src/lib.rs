@@ -16,6 +16,10 @@
 //! `present` (swap chain).
 
 pub mod adapter;
+mod amdgen;
+pub mod antilag;
+mod cacheprune;
+mod fgcadence;
 mod submitzones;
 mod submitahead;
 mod tdr;

@@ -49,6 +49,25 @@ pub fn fence_wait(blake3_hex: &str, base: usize) {
     }
 }
 
+/// Detours `aud_spatial_init_q` for COM diagnostics and virtual mixer endpoint fallback.
+pub fn spatial_audio_init(blake3_hex: &str, base: usize) {
+    let Some(spec) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.spatial_audio_init.as_ref()) else {
+        tracing::debug!("hook: none for this build (spatial audio fallback)");
+        return;
+    };
+    // SAFETY: `spec` matches this image's BLAKE3 hash and no title thread runs yet.
+    match unsafe { larp_hle::spatial_fallback::install(base, spec) } {
+        Ok(()) => tracing::info!(
+            "hook: spatial audio initializer at title+{:#x} hooked for endpoint fallback",
+            spec.init.rva
+        ),
+        Err(e) => tracing::warn!(
+            "hook: spatial audio initializer at title+{:#x} not hooked: {e}",
+            spec.init.rva
+        ),
+    }
+}
+
 #[repr(C)]
 struct FenceDesc {
     context: usize,
@@ -2966,10 +2985,10 @@ mod backbuffer_budget_tests {
 
     #[test]
     fn budgets_at_16_10_hold_the_larger_ui_plane() {
-        // The output's two buffers and the UI plane's two at 3840x2400 (30x19 tiles of 64 KiB).
+        // The output's two buffers and the UI plane's two at 3840x2400 (with VI-Ultrawide 0.1.11's 1.01 HUD scaling = 3878x2424).
         assert_eq!(backbuffer_budget_for(2560, 1600), Some(0x0680_0000));
         assert_eq!(backbuffer_budget_for(1920, 1200), Some(0x05A0_0000));
-        assert_eq!(backbuffer_budget_for(3840, 2400), Some(0x0900_0000));
+        assert_eq!(backbuffer_budget_for(3840, 2400), Some(0x0920_0000));
         // Ultrawide 3440x1440 and 5440x1440 also size cleanly above stock 4K budgets.
         assert!(backbuffer_budget_for(3440, 1440).unwrap() > 0x0600_0000);
         assert_eq!(backbuffer_budget_for(5440, 1440), Some(0x0CA0_0000));

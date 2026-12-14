@@ -875,6 +875,12 @@ struct Structure {
     geom_sig: u64,
     /// A top level: the bottom levels alive when it was built (what its instances may name).
     holds: Option<Arc<Holds>>,
+    /// Previous top-level `holds` kept alive until an in-place rebuild finishes on the GPU.
+    prev_holds: Option<Arc<Holds>>,
+    /// Previous top-level `span` kept alive until an in-place rebuild finishes on the GPU.
+    prev_span: Option<Arc<Span>>,
+    /// Monotonic generation of the build that last updated this record.
+    build_gen: u64,
     /// A bottom level's copy of its positions, a top level's instance
     /// array (none for a bottom level whose copy was refused, or with no triangles).
     range: Option<Arc<Range>>,
@@ -946,6 +952,8 @@ unsafe impl Send for Structure {}
 /// title allocates, a title address of streamed memory for a prebuilt one (the two never meet:
 /// [`structure_buffer`]). A range of streamed memory taken back finds the prebuilt structures
 /// named in it ([`released`]); a block released, the structures in it ([`freed`]).
+static BUILD_GEN: AtomicU64 = AtomicU64::new(1);
+
 static MAP: std::sync::RwLock<Option<BTreeMap<u64, Structure>>> = std::sync::RwLock::new(None);
 
 /// The last answer of each post-build slot of the title's staging buffer (its
@@ -1395,8 +1403,12 @@ pub(crate) fn structure(list: &HostList, title: Option<u64>, hash: &str, view: u
     {
         list.keep(&s.resource);
         keep_span(list, &s.span);
+        keep_span(list, &s.prev_span);
         if let Some(holds) = &s.holds {
             keep_holds(list, holds);
+        }
+        if let Some(prev) = &s.prev_holds {
+            keep_holds(list, prev);
         }
         if let Some(r) = &s.ranges {
             list.hold(Box::new(r.clone()));
@@ -1948,10 +1960,8 @@ pub(crate) fn show(handle: u64, title: u64, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> 
     Some(resource)
 }
 
-/// The top level at `dest` was built on `l` into `gpu` (its name), its bytes' span `span`: if
-/// the slots of `dest` do not show it yet (its first build), they show it once `l`'s
-/// submission has finished ([`Remake`]), the empty top level until then; else they keep what
-/// it holds now.
+/// The top level at `dest` was built on `l` into `gpu`: defer in-place BLAS hold/span swaps
+/// via `SwapShown` so earlier in-flight command lists still keep the previous TLAS alive.
 fn shown_built(
     l: &HostList,
     dest: u64,
@@ -1959,46 +1969,102 @@ fn shown_built(
     gpu: u64,
     span: &Option<Arc<Span>>,
     holds: &Option<Arc<Holds>>,
+    build_gen: u64,
 ) {
-    {
-        let mut s = heap_slots();
-        if let Some(s) = s.as_mut()
-            && s.built.get(&dest).is_some_and(|b| b.gpu == gpu)
-        {
-            // Built in place: the slots show this buffer already, and keep what it holds now
-            // (the bottom levels of before go once the submissions running now have finished;
-            // a list that binds the slots keeps them too, `heap_structures`).
-            let shown = s.built.get_mut(&dest).into_iter().chain(
-                s.by_handle.values_mut().filter(|(t, _)| *t == dest).filter_map(|(_, now)| now.as_mut()),
-            );
-            for now in shown.filter(|n| n.gpu == gpu) {
-                if let Some(old) = std::mem::replace(&mut now.holds, holds.clone()) {
-                    crate::host::retire(old);
-                }
-                if let Some(old) = std::mem::replace(&mut now.span, span.clone()) {
-                    crate::host::retire(old);
-                }
-            }
-            return;
-        }
+    let in_place = heap_slots()
+        .as_ref()
+        .is_some_and(|s| s.built.get(&dest).is_some_and(|b| b.gpu == gpu));
+    if in_place {
+        let span = span.clone();
+        let holds = holds.clone();
+        l.defer_host(move || {
+            crate::host::retire(SwapShown {
+                dest,
+                gpu,
+                span: span.clone(),
+                holds: holds.clone(),
+                build_gen,
+            });
+        });
+        return;
     }
     let shown = Shown { resource: resource.clone(), gpu, span: span.clone(), holds: holds.clone() };
     l.defer_host(move || {
         H[H_RETIRED].fetch_add(1, Ordering::Relaxed);
-        crate::host::retire(Remake { dest, shown: Some(shown.clone()) });
+        crate::host::retire(Remake { dest, shown: Some(shown.clone()), build_gen });
     });
+}
+
+struct SwapShown {
+    dest: u64,
+    gpu: u64,
+    span: Option<Arc<Span>>,
+    holds: Option<Arc<Holds>>,
+    build_gen: u64,
+}
+
+impl Drop for SwapShown {
+    fn drop(&mut self) {
+        let mut retired_holds = Vec::new();
+        let mut retired_spans = Vec::new();
+        if let Some(s) = heap_slots().as_mut()
+            && s.built.get(&self.dest).is_some_and(|b| b.gpu == self.gpu)
+        {
+            let shown = s.built.get_mut(&self.dest).into_iter().chain(
+                s.by_handle
+                    .values_mut()
+                    .filter(|(t, _)| *t == self.dest)
+                    .filter_map(|(_, now)| now.as_mut()),
+            );
+            for now in shown.filter(|n| n.gpu == self.gpu) {
+                if let Some(old) = std::mem::replace(&mut now.holds, self.holds.clone()) {
+                    retired_holds.push(old);
+                }
+                if let Some(old) = std::mem::replace(&mut now.span, self.span.clone()) {
+                    retired_spans.push(old);
+                }
+            }
+        }
+        let prev = map().as_mut().and_then(|m| {
+            let entry = m.get_mut(&self.dest)?;
+            (entry.build_gen == self.build_gen)
+                .then(|| (entry.prev_holds.take(), entry.prev_span.take()))
+        });
+        for old in retired_holds {
+            crate::host::retire(old);
+        }
+        for old in retired_spans {
+            crate::host::retire(old);
+        }
+        if let Some((Some(old), span)) = prev {
+            crate::host::retire((old, span));
+        } else if let Some((None, Some(span))) = prev {
+            crate::host::retire(span);
+        }
+    }
 }
 
 /// Dropped when the submission that builds a top level has finished: the slots of `dest` show it.
 struct Remake {
     dest: u64,
     shown: Option<Shown>,
+    build_gen: u64,
 }
 
 impl Drop for Remake {
     fn drop(&mut self) {
         let Some(shown) = self.shown.take() else { return };
         H[H_RUN].fetch_add(1, Ordering::Relaxed);
+        let prev = map().as_mut().and_then(|m| {
+            let entry = m.get_mut(&self.dest)?;
+            (entry.build_gen == self.build_gen)
+                .then(|| (entry.prev_holds.take(), entry.prev_span.take()))
+        });
+        if let Some((old_h, old_s)) = prev
+            && (old_h.is_some() || old_s.is_some())
+        {
+            crate::host::retire((old_h, old_s));
+        }
         let handles: Vec<u64> = {
             let mut s = heap_slots();
             let s = s.get_or_insert_with(Slots::default);
@@ -2650,6 +2716,9 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
                 compactable,
                 compacted,
                 updated,
+                prev_holds: None,
+                prev_span: None,
+                build_gen: BUILD_GEN.fetch_add(1, Ordering::Relaxed),
             },
         );
         C[C_COPIES].fetch_add(1, Ordering::Relaxed);
@@ -3558,10 +3627,10 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
         (compactable > 0).then(|| post_build(compactable)).flatten()
     };
     let mut slots = 0u32;
-    // The top levels built (dest, buffer, address, span, holds): the heap slots that show them
-    // ([`shown_built`]), once the builds are recorded.
+    // The top levels built (dest, buffer, address, span, holds, build_gen): the heap slots that
+    // show them ([`shown_built`]), once the builds are recorded.
     #[allow(clippy::type_complexity)]
-    let mut tops: Vec<(u64, ID3D12Resource, u64, Option<Arc<Span>>, Option<Arc<Holds>>)> = Vec::new();
+    let mut tops: Vec<(u64, ID3D12Resource, u64, Option<Arc<Span>>, Option<Arc<Holds>>, u64)> = Vec::new();
     {
         let mut table_cursor = 0;
         for (k, job) in jobs.iter_mut().enumerate() {
@@ -3729,8 +3798,16 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                 (p.clone(), slots - 1)
             });
             let at = slot.as_ref().map(|s| s.1);
+            let build_gen = BUILD_GEN.fetch_add(1, Ordering::Relaxed);
+            let (prev_holds, prev_span) = if job.top {
+                m.get(&job.dest)
+                    .filter(|s| s.top && s.gpu == gpu)
+                    .map_or((None, None), |s| (s.holds.clone(), s.span.clone()))
+            } else {
+                (None, None)
+            };
             if job.top {
-                tops.push((job.dest, resource.clone(), gpu, span.clone(), holds.clone()));
+                tops.push((job.dest, resource.clone(), gpu, span.clone(), holds.clone(), build_gen));
             }
             // (an update keeps the full build's qword of the structure it updates, and its own
             // is its newest update's, [`Structure::compacted_size`])
@@ -3758,6 +3835,9 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                     build_flags: flags & !0x20,
                     geom_sig,
                     holds,
+                    prev_holds,
+                    prev_span,
+                    build_gen,
                     range,
                     ranges,
                     compactable: stored_compactable,
@@ -3915,8 +3995,8 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
         }
         l4.ResourceBarrier(&after);
     }
-    for (dest, resource, gpu, span, holds) in &tops {
-        shown_built(l, *dest, resource, *gpu, span, holds);
+    for (dest, resource, gpu, span, holds, build_gen) in &tops {
+        shown_built(l, *dest, resource, *gpu, span, holds, *build_gen);
     }
     give_sizes(l, post.as_ref(), &jobs, &descs);
     if let Some(scratch) = &scratch {

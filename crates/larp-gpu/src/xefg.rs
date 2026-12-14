@@ -141,11 +141,11 @@ struct Api {
 static API: OnceLock<Result<Api, String>> = OnceLock::new();
 static VERSION: OnceLock<String> = OnceLock::new();
 
-/// The multiplier asked for (`LARP_XESS_FG` or `settings.ini` `frame_generator = xess`:
-/// 2 to 4; anything else: off).
-fn asked() -> u32 {
-    static ASKED: OnceLock<u32> = OnceLock::new();
-    *ASKED.get_or_init(|| match std::env::var("LARP_XESS_FG") {
+/// The startup multiplier from `LARP_XESS_FG` (used before `settings::load`),
+/// plus live multiplier updates from `settings.ini` / F10 (`dlssfg`).
+fn env_multiplier() -> u32 {
+    static ENV_ASKED: OnceLock<u32> = OnceLock::new();
+    *ENV_ASKED.get_or_init(|| match std::env::var("LARP_XESS_FG") {
         Ok(v) if !v.trim().is_empty() => v
             .trim()
             .trim_end_matches(['x', 'X'])
@@ -153,8 +153,19 @@ fn asked() -> u32 {
             .ok()
             .filter(|n| (2..=4).contains(n))
             .unwrap_or(0),
-        _ => crate::dlssfg::asked_xess_multiplier(),
+        _ => 0,
     })
+}
+
+/// Live target multiplier (`2..=4` when active, `0` when off or when switched
+/// away from XeSS). Before `settings::load` runs, honors `LARP_XESS_FG`.
+fn asked() -> u32 {
+    if crate::dlssfg::settings_seen() {
+        crate::dlssfg::asked_xess_multiplier()
+    } else {
+        let env = env_multiplier();
+        if env > 0 { env } else { crate::dlssfg::asked_xess_multiplier() }
+    }
 }
 
 /// XeSS frame generation is asked for in this run (the upscaler dispatch then gathers its inputs).
@@ -188,7 +199,8 @@ pub(crate) fn status() -> Option<(String, u32)> {
 /// GPUs at 2x), returns `(requested, active)`.
 pub(crate) fn capped() -> Option<(u32, u32)> {
     let cap = CAPPED_TO.load(Relaxed);
-    (cap > 0 && asked() > cap).then(|| (asked(), cap))
+    let req = asked();
+    (cap > 0 && req > cap).then(|| (req, cap))
 }
 
 fn resolve_xess_dir() -> Result<std::path::PathBuf, String> {
@@ -293,6 +305,9 @@ struct Running {
     flags: u32,
     enabled: bool,
     tagged: bool,
+    interpolated: u32,
+    most_interpolated: u32,
+    last_asked: u32,
     /// The frame id last given to `xellSleep`.
     slept: Option<u32>,
     meter: Meter,
@@ -433,16 +448,18 @@ pub(crate) fn swap_chain(
     let mut props = Properties::default();
     // SAFETY: a made context and room for the answer.
     unsafe { (api.properties)(fg, &mut props) };
-    let interpolated = (asked() - 1).min(props.max_supported_interpolations.max(1));
+    let initial_asked = asked().max(2);
+    let most_interpolated = props.max_supported_interpolations.max(1);
+    let interpolated = (initial_asked - 1).min(most_interpolated);
     let most = props.max_supported_interpolations.saturating_add(1);
     let actual = interpolated.saturating_add(1);
-    if asked() > most {
+    if initial_asked > most {
         CAPPED_TO.store(actual, Relaxed);
         tracing::warn!(
-            asked = asked(),
+            asked = initial_asked,
             most,
             "XeSS frame generation: requested {}x, but Intel libxess_fg caps non-Intel GPUs at {}x (3x/4x require Intel Arc); running at {}x",
-            asked(),
+            initial_asked,
             most,
             actual,
         );
@@ -461,12 +478,24 @@ pub(crate) fn swap_chain(
     };
     tracing::info!(
         version = VERSION.get().map_or("?", String::as_str),
-        asked = asked(),
+        asked = initial_asked,
         most = props.max_supported_interpolations.saturating_add(1),
         multiplier = interpolated.saturating_add(1),
         "XeSS frame generation: its swap chain presents"
     );
-    *held() = Some(Running { fg, xell, id: 0, flags, enabled: false, tagged: false, slept: None, meter: Meter::new() });
+    *held() = Some(Running {
+        fg,
+        xell,
+        id: 0,
+        flags,
+        enabled: false,
+        tagged: false,
+        interpolated,
+        most_interpolated,
+        last_asked: initial_asked,
+        slept: None,
+        meter: Meter::new(),
+    });
     SHOWN_EACH.store(0, Relaxed);
     PRESENTS.store(true, Release);
     Some(swap_chain)
@@ -510,6 +539,29 @@ pub(crate) fn tag(
         }
     }
     r.tagged = false;
+    let req_mult = asked();
+    if req_mult == 0 {
+        set_enabled(api, r, false);
+        return None;
+    }
+    let mut mult_changed = false;
+    if req_mult != r.last_asked {
+        r.last_asked = req_mult;
+        let next_interp = (req_mult - 1).min(r.most_interpolated);
+        let actual = next_interp.saturating_add(1);
+        if req_mult > r.most_interpolated.saturating_add(1) {
+            CAPPED_TO.store(actual, Relaxed);
+        } else {
+            CAPPED_TO.store(0, Relaxed);
+        }
+        if next_interp != r.interpolated {
+            r.interpolated = next_interp;
+            // SAFETY: live XeSS FG swap chain context.
+            unsafe { (api.set_interpolated)(r.fg, next_interp) };
+            mult_changed = true;
+            tracing::info!(requested = req_mult, active = actual, "XeSS frame generation: multiplier updated live");
+        }
+    }
     let Some(input) = crate::dlssfg::take_for_xefg() else {
         r.meter.untagged += 1;
         set_enabled(api, r, false);
@@ -541,7 +593,7 @@ pub(crate) fn tag(
         projection,
         jitter: input.jitter,
         motion_scale: input.vectors_scale,
-        reset_history: u32::from(input.reset || !r.enabled),
+        reset_history: u32::from(input.reset || !r.enabled || mult_changed),
         frame_render_time: 0.0,
     };
     let raw = list.as_raw();

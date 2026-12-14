@@ -380,8 +380,9 @@ fn with_keys(pad: PadState, keys: &PadState) -> PadState {
     }
 }
 
-/// The performance panel's key, F9 (`larp_gpu::overlay::perf`): each
-/// press shows or hides the panel. The title is not given the key.
+/// The performance panel's key, F9 (`larp_gpu::overlay::perf`), and the user-bound
+/// full-resolution screenshot hotkey (`Screenshot`, `F3` by default): the title is
+/// not given either key.
 fn perf_key(mut keys: Vec<KeyState>) -> Vec<KeyState> {
     const F9: u8 = 0x78;
     static HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -390,6 +391,18 @@ fn perf_key(mut keys: Vec<KeyState>) -> Vec<KeyState> {
         larp_gpu::overlay::perf::toggle();
     }
     keys.retain(|k| k.virtual_key != F9);
+
+    if !mnk::capturing_rebind() {
+        let shot_keys = mnk::screenshot_vks();
+        static SHOT_HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        let shot_down = !shot_keys.is_empty() && keys.iter().any(|k| shot_keys.contains(&k.virtual_key));
+        if SHOT_HELD.swap(shot_down, Ordering::Relaxed) != shot_down && shot_down {
+            larp_gpu::capture::request_screenshot();
+        }
+        if !shot_keys.is_empty() {
+            keys.retain(|k| !shot_keys.contains(&k.virtual_key));
+        }
+    }
     keys
 }
 

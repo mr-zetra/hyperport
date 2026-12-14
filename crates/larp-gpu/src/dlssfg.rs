@@ -142,6 +142,8 @@ static ASKED: AtomicU32 = AtomicU32::new(0);
 /// The generator last given to [`ask_generator`]: 1 DLSS, 2 FSR, 3 XeSS,
 /// 0 the default.
 static ASKED_GENERATOR: AtomicU32 = AtomicU32::new(0);
+/// Set once `ask` or `ask_generator` has been called from loaded/live settings.
+static SETTINGS_SEEN: AtomicBool = AtomicBool::new(false);
 
 /// [`prepare`]'s findings by generator: the most frames it generates to one
 /// of the title's, or why it is not there.
@@ -246,6 +248,7 @@ pub fn offered() -> Result<(Generator, u32), String> {
 /// any thread at any time; taken at the title's next present. What will be
 /// generated: `count` within what [`offered`] says, 0 where it offers none.
 pub fn ask(count: u32) -> u32 {
+    SETTINGS_SEEN.store(true, Relaxed);
     ASKED.store(count.min(MOST_GENERATED), Relaxed);
     wanted().1
 }
@@ -254,6 +257,7 @@ pub fn ask(count: u32) -> u32 {
 /// where it can generate, else FSR), from any thread at any time; taken at the
 /// title's next present (XeSS is picked up at startup by [`crate::xefg`]).
 pub fn ask_generator(which: Option<u32>) {
+    SETTINGS_SEEN.store(true, Relaxed);
     ASKED_GENERATOR.store(
         match which {
             Some(n @ (1..=3)) => n,
@@ -264,33 +268,47 @@ pub fn ask_generator(which: Option<u32>) {
 }
 
 /// Multiplier (`2..=4`) requested via `settings.ini` when `frame_generator = xess`
-/// (`3`) and `frame_generation` is non-zero (`1..=3` generated frames), else `0`.
+/// (`3`) and `frame_generation` is non-zero (`1..=5` generated frames -> clamped to 4x), else `0`.
 pub(crate) fn asked_xess_multiplier() -> u32 {
     if ASKED_GENERATOR.load(Relaxed) != 3 {
         return 0;
     }
     let generated = ASKED.load(Relaxed);
-    if (1..=3).contains(&generated) { generated + 1 } else { 0 }
+    if generated == 0 { 0 } else { (generated + 1).min(4) }
+}
+
+pub(crate) fn settings_seen() -> bool {
+    SETTINGS_SEEN.load(Relaxed)
 }
 
 /// For the settings menu: how frame generation stands against what was
 /// asked for, and which generator generates; empty while none is asked for.
 pub fn status() -> String {
+    let asked = asked();
+    let gen_raw = ASKED_GENERATOR.load(Relaxed);
     if crate::xefg::presents() {
+        if asked == 0 {
+            return "Intel XeSS frame generation is off (XeSS swap chain paused).".to_owned();
+        }
+        if matches!(gen_raw, 1 | 2) {
+            return "XeSS swap chain active this run; restart to switch generator to DLSS or FSR (XeSS paused).".to_owned();
+        }
         let cap_note = match crate::xefg::capped() {
             Some((req, cap)) => format!(" ({req}x requested; Intel caps XeSS FG at {cap}x on non-Intel GPUs — 3x/4x require Intel Arc)"),
             None => String::new(),
         };
         return match crate::xefg::status() {
             Some((version, shown)) => {
-                format!("Intel XeSS {version} {shown}x generates (chosen at startup){cap_note}; these entries count in a run without it.")
+                format!("Intel XeSS {version} {shown}x generates{cap_note}.")
             }
-            None => format!("Intel XeSS frame generation is on (chosen at startup){cap_note}, waiting for the upscaler's frames; these entries count in a run without it."),
+            None => format!("Intel XeSS frame generation is on{cap_note}, waiting for the upscaler's frames."),
         };
     }
-    let asked = asked();
     if asked == 0 {
         return String::new();
+    }
+    if gen_raw == 3 {
+        return "XeSS Frame Generation is selected; restart the game to activate the Intel XeSS swap chain.".to_owned();
     }
     let (generator, most) = match offered() {
         Ok(found) => found,
@@ -299,7 +317,7 @@ pub fn status() -> String {
     // The layer's upscaler, whose dispatch gives the inputs: as the title
     // was last told, without fixing what it is told first.
     if !crate::dlss::on() {
-        return "Needs the layer's upscaler (DLSS or FSR) on.".to_owned();
+        return "Needs DLSS, FSR, or XeSS upscaling active (not Game Default TAAU).".to_owned();
     }
     let count = asked.min(most);
     let mut said = if (running(), generated_each()) != (Some(generator), count) {
@@ -332,6 +350,9 @@ fn asked() -> u32 {
 
 /// The generator asked for, and the count asked for within what it offers.
 fn wanted() -> (Generator, u32) {
+    if crate::xefg::presents() || ASKED_GENERATOR.load(Relaxed) == 3 {
+        return (Generator::Dlss, 0);
+    }
     let generator = chosen();
     match OFFERED[generator.index()].get() {
         Some(Ok(most)) if can(generator) => (generator, asked().min(most_now(generator, *most))),
@@ -989,6 +1010,7 @@ struct Presenting {
     /// The time between the title's last two presents.
     step: Duration,
     failures: u32,
+    cadence: crate::fgcadence::Cadence,
 }
 
 // SAFETY: host objects that are free-threaded (a swap chain, a fence, lists
@@ -1021,6 +1043,7 @@ impl Presenting {
             anew: true,
             step: Duration::from_micros(33_333),
             failures: 0,
+            cadence: crate::fgcadence::Cadence::default(),
         })
     }
 
@@ -1094,6 +1117,7 @@ impl Presenting {
     /// Shows one of our pictures: put into the swap chain's buffer on a
     /// list of ours, with the planes over it, then presented.
     fn show(&mut self, host: &Host, shown: Shown) {
+        crate::antilag::frame_type(matches!(shown, Shown::Generated(_)));
         let Some(pictures) = self.pictures.clone() else { return };
         let source = match shown {
             Shown::Kept => &pictures.kept,
@@ -1414,6 +1438,7 @@ pub(crate) fn present(
     let Some(p) = presenting.as_mut() else { return false };
     if p.swap_chain != *swap_chain {
         p.swap_chain = swap_chain.clone();
+        p.cadence = crate::fgcadence::Cadence::default();
     }
     // What still waits is shown in the window as it was when it was made.
     p.catch_up(host);
@@ -1422,13 +1447,19 @@ pub(crate) fn present(
     p.window = (window, format);
     TITLE_FRAMES.fetch_add(1, Relaxed);
     let now = Instant::now();
-    if let Some(last) = p.last.replace(now) {
-        p.step = now.duration_since(last);
-        // Half the last step and half the one before: one long frame does
-        // not double the next frame's steps.
-        let step = p.step.clamp(Duration::from_millis(4), Duration::from_millis(100));
-        p.interval = (p.interval + step) / 2;
-    }
+    let steady = match p.last.replace(now) {
+        Some(last) => {
+            p.step = now.duration_since(last);
+            match p.cadence.observe(p.step) {
+                Some(interval) => {
+                    p.interval = crate::fgcadence::clamp_step(interval);
+                    true
+                }
+                None => false,
+            }
+        }
+        None => true,
+    };
     let inputs = held(&SUBMITTED).take();
     // Why this frame is presented as it is, if it is.
     let aside = |p: &mut Presenting, counter: &AtomicU64| {
@@ -1437,7 +1468,7 @@ pub(crate) fn present(
         p.earlier = None;
         false
     };
-    if plain {
+    if plain || !steady {
         return aside(p, &STEPPED_ASIDE);
     }
     let Some(inputs) = inputs else { return aside(p, &NO_INPUTS) };
@@ -1698,7 +1729,9 @@ fn streamline_frame(
     count: u32,
 ) -> bool {
     let _zone = larp_tracy::zone!("frame generation: Streamline's inputs");
-    if count != SL_EACH.load(Relaxed) {
+    let prev_sl_each = SL_EACH.load(Relaxed);
+    let count_switched = prev_sl_each != 0 && prev_sl_each != count;
+    if count != prev_sl_each {
         if count == 0 {
             streamline_off();
             return false;
@@ -1759,12 +1792,23 @@ fn streamline_frame(
         })
     };
     static WAS_FOCUSED: AtomicBool = AtomicBool::new(true);
+    static UNFOCUSED_AT: Mutex<Option<std::time::Instant>> = Mutex::new(None);
     let focus_regained = focused && !WAS_FOCUSED.swap(true, Relaxed);
     if !focused {
         WAS_FOCUSED.store(false, Relaxed);
-    }
-    if focus_regained {
-        *earlier = None;
+        let mut at = UNFOCUSED_AT.lock().unwrap_or_else(|e| e.into_inner());
+        if at.is_none() {
+            *at = Some(std::time::Instant::now());
+        }
+    } else if focus_regained {
+        let long_away = UNFOCUSED_AT
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+            .is_some_and(|t| t.elapsed() >= std::time::Duration::from_millis(1500));
+        if long_away {
+            *earlier = None;
+        }
     }
     let reset = inputs.reset || earlier.is_none_or(|b| camera_cut(&b, &view));
     let before = earlier.unwrap_or(view);
@@ -1945,21 +1989,20 @@ fn streamline_frame(
         REARM_GRACE.store(if result.is_some() { grace } else { 0 }, Relaxed);
         result
     };
-    let active_count = if focus_regained {
+    let active_count = if focus_regained || (count_switched && SL_WAS_ON.load(Relaxed)) {
         let Some(rearmed) = rearm(count, POST_REARM_GRACE) else {
-            // Focus recovery already cleared the previous view and tried Off.
-            // Do not send a second slDLSSGSetOptions on this frame (#227).
             FAILED[Generator::Dlss.index()].fetch_add(1, Relaxed);
             SL_WAS_ON.store(false, Relaxed);
             tracing::warn!(
                 requested = count,
-                "DLSS frame generation: window focus regained; re-arm failed, will retry on the next eligible present"
+                "DLSS frame generation: re-arm failed, will retry on the next eligible present"
             );
             return false;
         };
         tracing::info!(
             generated_each = rearmed,
-            "DLSS frame generation: window focus regained; DLSS-G re-enable scheduled"
+            reason = if focus_regained { "focus_regained" } else { "multiplier_changed" },
+            "DLSS frame generation: DLSS-G re-arm scheduled"
         );
         rearmed
     } else {

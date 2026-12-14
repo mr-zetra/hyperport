@@ -1871,16 +1871,32 @@ fn create() -> windows::core::Result<Host> {
         let adapter = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))
             .and_then(|factory| factory.EnumAdapterByLuid::<IDXGIAdapter3>(device.GetAdapterLuid()))
             .ok();
-        let nvidia = adapter
-            .as_ref()
-            .and_then(|a| a.GetDesc1().ok())
-            .is_some_and(|d| d.VendorId == 0x10de);
+        let desc = adapter.as_ref().and_then(|a| a.GetDesc1().ok());
+        let vendor = desc.as_ref().map(|d| d.VendorId);
+        let device_id = desc.as_ref().map(|d| d.DeviceId).unwrap_or(0);
+        let nvidia = vendor == Some(0x10de);
+        let is_amd = vendor == Some(0x1002);
+        let is_intel = vendor == Some(0x8086);
+        let amd_gen = is_amd.then(|| crate::amdgen::generation(device_id)).flatten();
+        let rdna4 = amd_gen == Some(crate::amdgen::AmdGen::Rdna4);
         larp_shader::emit::set_host_nvidia(nvidia);
+        larp_shader::emit::set_host_amd(is_amd);
+        larp_shader::emit::set_host_intel(is_intel);
+        larp_shader::emit::set_host_rdna4(rdna4);
         if nvidia && larp_shader::emit::host_float_bits() != 0 {
             tracing::info!(
                 bits = larp_shader::emit::host_float_bits(),
                 "NVIDIA float forms enabled (LARP_HOST_FLOAT: FMax/FMin, med3 clamp, legacy_mul)"
             );
+        } else if is_amd {
+            tracing::info!(
+                generation = amd_gen.map_or("other AMD", |g| g.name()),
+                rdna4,
+                strict_fp = !rdna4,
+                "AMD Radeon adapter detected; Anti-Lag 2 and RDNA generation rules active"
+            );
+        } else if is_intel {
+            tracing::info!("Intel adapter detected; Xe/Arc Ubfe bitfield shader optimization active");
         }
         tracing::info!("host device: D3D12 device made");
         // Before anything else has a static sampler (larpcity/larp #1858 + #3431).
@@ -6002,7 +6018,7 @@ fn avrt_fns() -> Option<&'static AvrtFns> {
 
 /// RAII guard reverting dynamic `"Games"` MMCSS thread registration on drop.
 #[must_use]
-struct MmcssGuard {
+pub(crate) struct MmcssGuard {
     task_handle: Option<*mut std::ffi::c_void>,
 }
 
@@ -6022,7 +6038,7 @@ impl Drop for MmcssGuard {
 /// real-time priority inversions (especially on hybrid P+E CPUs; credit:
 /// Xmarc / @recompdev). Set `LARP_MMCSS_RELAY=1` to opt into `avrt.dll`
 /// MMCSS `"Games"` registration.
-fn boost_mmcss_games() -> MmcssGuard {
+pub(crate) fn boost_mmcss_games() -> MmcssGuard {
     static USE_MMCSS: OnceLock<bool> = OnceLock::new();
     let use_mmcss = *USE_MMCSS.get_or_init(|| match std::env::var("LARP_MMCSS_RELAY").ok().as_deref().map(str::trim) {
         Some("1" | "on" | "true" | "ON" | "TRUE") => true,
@@ -14049,7 +14065,7 @@ fn swap_format(format: DXGI_FORMAT) -> Option<DXGI_FORMAT> {
     })
 }
 
-const BUFFERS: u32 = 2;
+const BUFFERS: u32 = 3;
 
 fn buffers() -> u32 {
     if !crate::xefg::on() && crate::streamline::active() {
@@ -14704,6 +14720,14 @@ impl Host {
         frame: u64,
     ) -> Option<bool> {
         let _zone = larp_tracy::zone!("present: copy and Present");
+        thread_local! {
+            static PRESENT_THROTTLE_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        }
+        if !PRESENT_THROTTLE_OFF.get() {
+            disable_thread_power_throttling();
+            PRESENT_THROTTLE_OFF.set(true);
+        }
+        crate::capture::tick_toast();
         let texture = &shown.texture;
         // SAFETY: a live resource.
         let desc = unsafe { texture.GetDesc() };
@@ -14764,9 +14788,22 @@ impl Host {
             }
         }
         let want_exclusive = DISPLAY_ASKED.load(Ordering::Acquire) == ASKED_FULLSCREEN;
+        let iconic = !p.hwnd.0.is_null()
+            && unsafe { windows::Win32::UI::WindowsAndMessaging::IsIconic(p.hwnd).as_bool() };
+        let mut actual_fs = windows::core::BOOL(0);
+        // SAFETY: query current DXGI fullscreen state; Alt-Tab/task switches may clear it externally.
+        if unsafe { p.swap_chain.GetFullscreenState(Some(&mut actual_fs), None) }.is_ok() {
+            EXCLUSIVE_FULLSCREEN.store(actual_fs.as_bool(), Ordering::Release);
+        }
         let is_exclusive = EXCLUSIVE_FULLSCREEN.load(Ordering::Acquire);
         let size_or_fmt_changed = (p.width, p.height, p.format) != (width, height, format);
-        if want_exclusive != is_exclusive || size_or_fmt_changed {
+        if iconic && (size_or_fmt_changed || want_exclusive) {
+            return None;
+        }
+        let is_foreground = p.hwnd.0.is_null()
+            || unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() } == p.hwnd;
+        let toggle_exclusive = want_exclusive != is_exclusive && (!want_exclusive || is_foreground);
+        if toggle_exclusive || size_or_fmt_changed {
             // Presents sent ahead hold back buffers until they have run.
             settle_now(WHY_SYNC);
             // Advance the target-view epoch strictly before `ResizeBuffers`
@@ -14774,7 +14811,7 @@ impl Host {
             invalidate_target_views();
             crate::dlssfg::before_resize();
             crate::framewarp::before_resize();
-            if want_exclusive != is_exclusive {
+            if toggle_exclusive {
                 if want_exclusive {
                     // Restore windowed frame/backdrop before DXGI exclusive transition.
                     let shown = SHOWN_IN.load(Ordering::Acquire);
@@ -14869,7 +14906,9 @@ impl Host {
         }
         // Frame generation shows the frame itself, behind the frames it
         // generates before it, unless the frame is read back at once.
-        let read_now = crate::capture::wanted(frame) || crate::capture::listed(frame);
+        let take_screenshot = crate::capture::take_screenshot_request();
+        let diag_capture = crate::capture::wanted(frame) || crate::capture::listed(frame);
+        let read_now = take_screenshot || diag_capture;
         let laid: Vec<crate::dlssfg::Over> = over.iter().map(|plane| (plane.0, plane.1)).collect();
         let xefg = crate::xefg::presents();
         let dlssfg_t0 = std::time::Instant::now();
@@ -14971,11 +15010,21 @@ impl Host {
             let capture = crate::capture::wanted(frame)
                 .then(|| {
                     if drawn && !crate::capture::scene_only() {
-                        to(&mut state, D3D12_RESOURCE_STATE_COPY_SOURCE);
+                        if state != D3D12_RESOURCE_STATE_COPY_SOURCE {
+                            to(&mut state, D3D12_RESOURCE_STATE_COPY_SOURCE);
+                        }
                         crate::capture::read_back(&self.device, list, &back)
                     } else {
                         crate::capture::read_back(&self.device, list, texture)
                     }
+                })
+                .flatten();
+            let screenshot = take_screenshot
+                .then(|| {
+                    if state != D3D12_RESOURCE_STATE_COPY_SOURCE {
+                        to(&mut state, D3D12_RESOURCE_STATE_COPY_SOURCE);
+                    }
+                    crate::capture::read_back_screenshot(&self.device, list, &back)
                 })
                 .flatten();
             // The layer's panel over the frame, if one shows (expects and leaves `back` in COPY_DEST).
@@ -15020,6 +15069,9 @@ impl Host {
             if let Some((buffer, footprint)) = capture {
                 crate::capture::save_read_back(frame, &buffer, &footprint);
             }
+            if let Some((cap, buffer, footprint)) = screenshot {
+                crate::capture::save_screenshot_read_back(cap, buffer, &footprint);
+            }
             {
                 let _zone = larp_tracy::zone!("swap chain Present");
                 let called = std::time::Instant::now();
@@ -15028,13 +15080,18 @@ impl Host {
                 }
                 let (sync_interval, flags) = present_params();
                 let present_t0 = std::time::Instant::now();
-                presented(p.swap_chain.Present(sync_interval, flags));
+                let present_hr = p.swap_chain.Present(sync_interval, flags);
+                presented(present_hr);
                 note_hitch_us(HITCH_PRESENT, present_t0.elapsed().as_micros() as u64);
                 if xefg {
                     crate::xefg::after_present();
                 }
                 if flown != 0 {
                     present_ahead(flown, air, called.elapsed());
+                }
+                // Yield briefly when completely occluded/minimized so background multitasking never spin-saturates GPU/DWM.
+                if present_hr.0 == 0x087A_0001_u32 as i32 {
+                    std::thread::sleep(std::time::Duration::from_millis(8));
                 }
             }
             p.meter.frame(p.hwnd);
@@ -16091,7 +16148,7 @@ pub fn alt_enter(hwnd: *mut std::ffi::c_void, message: u32, wparam: usize, lpara
     };
     if let Some((topmost, letterboxed, monitor)) = borderless {
         let window = HWND(hwnd);
-        let z_only = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+        let z_only = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS;
         // SAFETY: the shown window and the backdrop, on the shown window's
         // thread; Z-order, visibility and plain queries only.
         unsafe {

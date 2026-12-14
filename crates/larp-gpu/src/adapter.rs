@@ -346,6 +346,24 @@ pub fn select_geforce() -> Option<Listed> {
         .max_by_key(|a| a.dedicated)
 }
 
+/// Selects the highest-VRAM non-software GPU (preferring discrete NVIDIA, AMD Radeon, or Intel Arc).
+pub fn select_best_gpu() -> Option<Listed> {
+    let adapters = enumerate_adapters();
+    let discrete = |a: &Listed| !a.software && a.integrated != Some(true);
+    adapters
+        .iter()
+        .filter(|a| discrete(a) && a.vendor == 0x10de)
+        .max_by_key(|a| a.dedicated)
+        .or_else(|| {
+            adapters
+                .iter()
+                .filter(|a| discrete(a) && matches!(a.vendor, 0x1002 | 0x8086))
+                .max_by_key(|a| a.dedicated)
+        })
+        .or_else(|| adapters.iter().filter(|a| !a.software).max_by_key(|a| a.dedicated))
+        .cloned()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct D3d12Capabilities {
     pub feature_level_12_1: bool,

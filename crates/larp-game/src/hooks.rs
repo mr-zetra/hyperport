@@ -1139,6 +1139,13 @@ pub struct Speech {
     pub prepare_with_dsp: Function,
 }
 
+/// The title's spatial audio endpoint initializer (`aud_spatial_init_q`).
+#[derive(Debug, Clone, Copy)]
+pub struct SpatialAudioInit {
+    pub init: Function,
+    pub force_stereo_rva: usize,
+}
+
 /// The title's fence wait and its default comparison helper (`larpcity/larp#4477`).
 #[derive(Debug, Clone, Copy)]
 pub struct FenceWait {
@@ -1229,6 +1236,7 @@ pub struct Hooks {
     pub heap_events: Option<HeapEvents>,
     pub rain_height_range: Option<RainHeightRange>,
     pub speech: Option<Speech>,
+    pub spatial_audio_init: Option<SpatialAudioInit>,
     pub first_person: Option<FirstPerson>,
     /// From SAS CNF LARP LAUNCHER 1.4.2 (SASKOMANDO, GPL-3.0, 3c3ed03; via larpcity/larp #3362):
     /// the jump to where the title turns the last frame's camera towards
@@ -1956,6 +1964,14 @@ const HOOKS: &[Hooks] = &[Hooks {
         line_play: Function { rva: 0x1AA_9BB0, entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55], rip_relative: &[] },
         prepare_sound: Function { rva: 0x2A9_B810, entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x54], rip_relative: &[] },
         prepare_with_dsp: Function { rva: 0x2A9_C100, entry: &[0x41, 0x56, 0x56, 0x57, 0x55, 0x53], rip_relative: &[] },
+    }),
+    spatial_audio_init: Some(SpatialAudioInit {
+        init: Function {
+            rva: 0x1E7_F580,
+            entry: &[0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53],
+            rip_relative: &[],
+        },
+        force_stereo_rva: 0x9AE_A534,
     }),
     first_person: Some(FirstPerson {
         // push r15, r14, rsi, rdi, rbx.

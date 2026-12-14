@@ -297,6 +297,13 @@ impl Config {
                     config.launch.rt = "hardware".into();
                     dirty = true;
                 }
+                if config.launch.weather_fix
+                    && !env::var_os("HYPERPORT_FORCE_WEATHER_FIX")
+                        .is_some_and(|v| matches!(v.to_string_lossy().trim(), "1" | "true" | "yes" | "on"))
+                {
+                    config.launch.weather_fix = false;
+                    dirty = true;
+                }
                 if !SUPPORTED_LANGUAGES.contains(&config.language.as_str()) {
                     config.language = default_language();
                     dirty = true;

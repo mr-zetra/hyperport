@@ -41,11 +41,40 @@ fn main() {
     println!("cargo:rerun-if-changed=icons/icon.ico");
     println!("cargo:rerun-if-env-changed=HYPERPORT_BUILD_ID");
     println!("cargo:rerun-if-env-changed=VODKA_BUILD_ID");
+    println!("cargo:rerun-if-env-changed=PROFILE");
     let id = env::var("HYPERPORT_BUILD_ID")
         .ok()
         .filter(|v| !v.is_empty())
         .or_else(|| env::var("VODKA_BUILD_ID").ok().filter(|v| !v.is_empty()));
     println!("cargo:rustc-env=HYPERPORT_BUILD_ID={}", id.as_deref().unwrap_or("dev"));
     emit_shipped_shaders();
-    tauri_build::build();
+    let mut windows = tauri_build::WindowsAttributes::new();
+    // Only require elevation in release builds so `cargo test` can run non-elevated.
+    if env::var("PROFILE").as_deref() == Ok("release") {
+        windows = windows.app_manifest(
+            r#"<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <dependency>
+    <dependentAssembly>
+      <assemblyIdentity
+        type="win32"
+        name="Microsoft.Windows.Common-Controls"
+        version="6.0.0.0"
+        processorArchitecture="*"
+        publicKeyToken="6595b64144ccf1df"
+        language="*"
+      />
+    </dependentAssembly>
+  </dependency>
+  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
+    <security>
+      <requestedPrivileges>
+        <requestedExecutionLevel level="requireAdministrator" uiAccess="false" />
+      </requestedPrivileges>
+    </security>
+  </trustInfo>
+</assembly>"#,
+        );
+    }
+    let attrs = tauri_build::Attributes::new().windows_attributes(windows);
+    tauri_build::try_build(attrs).expect("failed to run build script");
 }

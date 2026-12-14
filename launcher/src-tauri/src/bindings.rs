@@ -47,6 +47,7 @@ pub const ACTION_KEYS: &[&str] = &[
     "LookDown",
     "LookLeft",
     "LookRight",
+    "Screenshot",
 ];
 
 /// Newer native/vehicle/minigame action keys whose defaults are filled in when
@@ -64,6 +65,7 @@ const BACKFILL_ACTIONS: &[&str] = &[
     "AircraftYawRight",
     "Focus",
     "RightStickMouse",
+    "Screenshot",
 ];
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -136,6 +138,7 @@ impl Default for Bindings {
             ("LookDown", &["K"][..]),
             ("LookLeft", &["J"][..]),
             ("LookRight", &["L"][..]),
+            ("Screenshot", &["F3"][..]),
         ] {
             keys.insert(
                 action.to_owned(),
@@ -277,6 +280,7 @@ pub fn normalize_key(token: &str) -> Result<String> {
         "HOME" => "Home",
         "INSERT" | "INS" => "Insert",
         "DELETE" | "DEL" => "Delete",
+        "PRINTSCREEN" | "PRTSC" => "PrintScreen",
         "LEFT" | "ARROW_LEFT" => "Left",
         "UP" | "ARROW_UP" => "Up",
         "RIGHT" | "ARROW_RIGHT" => "Right",
@@ -314,6 +318,7 @@ const ACTION_ALIASES: &[(&str, &str)] = &[
     ("aircraft_yaw_right", "AircraftYawRight"),
     ("YawRight", "AircraftYawRight"),
     ("right_stick_mouse", "RightStickMouse"),
+    ("screenshot", "Screenshot"),
 ];
 
 fn canonical_action(name: &str) -> Option<&'static str> {
@@ -449,7 +454,7 @@ fn parse_with_extras(text: &str, mut keep: impl FnMut(&str)) -> Result<Bindings>
         let entry = b.keys.entry(action.to_owned()).or_default();
         // The game uses the last assignment for single-key actions. Combining
         // an alias with its replacement would produce an unreadable key list.
-        if BACKFILL_ACTIONS.contains(&action) && action != "Focus" {
+        if BACKFILL_ACTIONS.contains(&action) && !matches!(action, "Focus" | "Screenshot") {
             entry.clear();
         }
         if is_unbound(val) {
@@ -599,6 +604,7 @@ pub fn format_ini(b: &Bindings) -> String {
     ] {
         write_action(&mut out, action, false);
     }
+    write_action(&mut out, "Screenshot", true);
     out
 }
 

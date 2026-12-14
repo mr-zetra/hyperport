@@ -385,9 +385,11 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
             .context("Key bindings file (Settings -> Keybinds)")?;
     }
     let data = config::data_dir(&paths.data_dir)?;
+    let screenshots = paths.data_dir.join("screenshots");
     child
         .env("LARP_DATA_DIR", &data)
         .env("HYPERPORT_DATA_DIR", &data)
+        .env("HYPERPORT_SCREENSHOT_DIR", &screenshots)
         .env("HYPERPORT_GAME_DIR", &paths.game_dir)
         .env("HYPERPORT_CACHE_DIR", &paths.cache_dir);
     let dlss_dir = resolve_runtime_dir(root, &paths.game_dir, "dlss", "nvngx_dlss.dll")
@@ -663,7 +665,14 @@ impl Output {
         for line in lines {
             let _ = writeln!(self.log, "[{}] {}", line.source, line.text);
         }
-        let _ = self.app.emit("process-log", lines);
+        // Keep 100% of output on disk, while bounding per-tick WebView IPC batches so log bursts cannot stall the runtime pipe.
+        const MAX_UI_LOG_BATCH: usize = 160;
+        let slice = if lines.len() > MAX_UI_LOG_BATCH {
+            &lines[lines.len() - MAX_UI_LOG_BATCH..]
+        } else {
+            lines
+        };
+        let _ = self.app.emit("process-log", slice);
     }
 
     fn note(&mut self, text: impl Into<String>) {
@@ -703,11 +712,11 @@ impl Runner {
         let mut active = self.active.lock().unwrap();
         ensure!(active.kind.is_none(), "An operation is already running");
         config.validate()?;
-        let root = runtime_dir(&config.paths.larp_exe)?;
-        let first = prepare_command(&config, &root, kind)?;
         if kind == Kind::Play {
             settings::save(&config.paths.data_dir, &changes)?;
         }
+        let root = runtime_dir(&config.paths.larp_exe)?;
+        let first = prepare_command(&config, &root, kind)?;
         let logs = base.join("logs");
         fs::create_dir_all(&logs)?;
         let current_log = logs.join("launcher.log");

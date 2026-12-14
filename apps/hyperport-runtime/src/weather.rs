@@ -1096,7 +1096,17 @@ fn parse_enabled(value: Option<&str>) -> bool {
 
 fn env_enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| parse_enabled(std::env::var("LARP_WEATHER_FIX").ok().as_deref()))
+    *ON.get_or_init(|| {
+        let asked = parse_enabled(std::env::var("LARP_WEATHER_FIX").ok().as_deref());
+        let forced = parse_enabled(std::env::var("HYPERPORT_FORCE_WEATHER_FIX").ok().as_deref());
+        if asked && !forced {
+            tracing::warn!(
+                "weather: LARP_WEATHER_FIX=1 ignored to prevent 0x887A0006 GPU TDR crashes (set HYPERPORT_FORCE_WEATHER_FIX=1 only for debugging)"
+            );
+            return false;
+        }
+        asked && forced
+    })
 }
 
 /// Atomically places the 1 byte patch + 10 detours; if ANY site fails to patch

@@ -103,7 +103,7 @@ pub fn detect_cpu() -> CpuReport {
         let bmi1 = std::is_x86_feature_detected!("bmi1");
         let bmi2 = std::is_x86_feature_detected!("bmi2");
         let is_intel = vendor == "GenuineIntel";
-        let meets_baseline = is_intel && logical_cores >= 4 && sse42;
+        let meets_baseline = (is_intel || vendor == "AuthenticAMD") && logical_cores >= 4 && sse42;
 
         CpuReport {
             vendor,
@@ -202,7 +202,7 @@ pub fn collect_system_report() -> SystemReport {
     let cpu = detect_cpu();
     let memory = detect_memory();
     let adapters = larp_gpu::adapter::enumerate_adapters();
-    let selected_nvidia = larp_gpu::adapter::select_geforce();
+    let selected_nvidia = larp_gpu::adapter::select_best_gpu();
     let d3d12 = selected_nvidia
         .as_ref()
         .and_then(|a| probe_nvidia_d3d12(a.luid_low, a.luid_high));
@@ -232,8 +232,8 @@ pub fn format_text_report(r: &SystemReport) -> String {
     );
     let _ = writeln!(
         out,
-        "Intel CPU baseline  : {}",
-        if r.cpu.meets_baseline { "PASS" } else { "FAIL (Intel 4+ cores required)" }
+        "CPU baseline        : {}",
+        if r.cpu.meets_baseline { "PASS" } else { "FAIL (Intel or AMD 4+ cores with SSE4.2 required)" }
     );
     let _ = writeln!(
         out,
@@ -242,14 +242,14 @@ pub fn format_text_report(r: &SystemReport) -> String {
         r.memory.avail_ram_bytes >> 20
     );
     match &r.selected_nvidia {
-        Some(nv) => {
-            let _ = writeln!(out, "NVIDIA GeForce GPU  : {}", nv.name);
-            let _ = writeln!(out, "PCI vendor / device : {:#06x} / {:#06x}", nv.vendor, nv.device_id);
-            let _ = writeln!(out, "Dedicated VRAM      : {} MiB ({} bytes)", nv.dedicated >> 20, nv.dedicated);
-            let _ = writeln!(out, "Adapter LUID        : {:#010x}:{:#010x}", nv.luid_high as u32, nv.luid_low);
+        Some(gpu) => {
+            let _ = writeln!(out, "Primary GPU         : {}", gpu.name);
+            let _ = writeln!(out, "PCI vendor / device : {:#06x} / {:#06x}", gpu.vendor, gpu.device_id);
+            let _ = writeln!(out, "Dedicated VRAM      : {} MiB ({} bytes)", gpu.dedicated >> 20, gpu.dedicated);
+            let _ = writeln!(out, "Adapter LUID        : {:#010x}:{:#010x}", gpu.luid_high as u32, gpu.luid_low);
         }
         None => {
-            let _ = writeln!(out, "NVIDIA GeForce GPU  : NOT FOUND (discrete NVIDIA RTX/GeForce required)");
+            let _ = writeln!(out, "Primary GPU         : NOT FOUND (discrete D3D12 GPU required)");
         }
     }
     if let Some(d) = &r.d3d12 {

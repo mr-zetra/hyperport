@@ -353,24 +353,20 @@ mod sampler {
     const RATE_OVER_MS: f32 = 1000.0;
     /// The frames the lows and the longest frame are of: the last minute's.
     const LOWS_OVER_MS: f32 = 60_000.0;
-    /// The samples of the presents' count the presented rate is over (the
-    /// last second's, at [`REFRESH`]).
-    const PRESENT_SAMPLES: usize = 5;
 
     /// What the panel is made from, kept while it shows.
     pub(super) struct Sampler {
         /// The [`TOGGLES`] it was started at: shown again, it starts anew.
         toggles: u32,
         last: Instant,
-        /// The last frames' times, milliseconds, oldest first.
-        times: VecDeque<f32>,
+        /// The last frames' `(dt_ms, shown_frames)` over `GRAPH`, oldest first.
+        times: VecDeque<(f32, u32)>,
         /// The times of the last [`LOWS_OVER_MS`] of frames, oldest first,
         /// and their sum.
         minute: VecDeque<f32>,
         minute_ms: f32,
         refreshed: Option<Instant>,
-        /// The presents' count at the last refreshes, oldest first.
-        presents: VecDeque<(Instant, u64)>,
+        last_presents: u64,
     }
 
     impl Sampler {
@@ -382,7 +378,7 @@ mod sampler {
                 minute: VecDeque::new(),
                 minute_ms: 0.0,
                 refreshed: None,
-                presents: VecDeque::with_capacity(PRESENT_SAMPLES + 1),
+                last_presents: PRESENTS.load(Ordering::Relaxed),
             }
         }
 
@@ -398,9 +394,9 @@ mod sampler {
             self.last = from.last;
             self.minute_ms = from.minute_ms;
             self.refreshed = from.refreshed;
+            self.last_presents = from.last_presents;
             self.times.clone_from(&from.times);
             self.minute.clone_from(&from.minute);
-            self.presents.clone_from(&from.presents);
         }
     }
 
@@ -546,9 +542,19 @@ mod sampler {
             *held = Some(Sampler::new(t, now));
         }
         let s = held.as_mut().expect("made above");
+        let now_presents = PRESENTS.load(Ordering::Relaxed);
+        let delta_presents = now_presents.saturating_sub(s.last_presents);
+        s.last_presents = now_presents;
         if s.refreshed.is_some() {
             let ms = now.duration_since(s.last).as_secs_f32() * 1000.0;
-            s.times.push_back(ms);
+            let shown_step = if let Some((_, mult)) = crate::xefg::status() {
+                mult.max(1)
+            } else if delta_presents > 0 {
+                delta_presents.min(16) as u32
+            } else {
+                1
+            };
+            s.times.push_back((ms, shown_step));
             if s.times.len() > GRAPH {
                 s.times.pop_front();
             }
@@ -563,10 +569,6 @@ mod sampler {
             return;
         }
         s.refreshed = Some(now);
-        s.presents.push_back((now, PRESENTS.load(Ordering::Relaxed)));
-        if s.presents.len() > PRESENT_SAMPLES {
-            s.presents.pop_front();
-        }
         if start_worker() {
             stage(s);
         } else {
@@ -703,30 +705,21 @@ mod sampler {
         fn panel(&self) -> Panel {
             // The title's frames: the last second's rate, large, and its
             // frame time; after the rate, in brackets, what the swap chain
-            // was given while frame generation runs.
-            let each = crate::dlssfg::generated_each();
-            let xess = crate::xefg::status().map(|(_, shown_each)| shown_each);
-            let shown = match (self.presents.front(), self.presents.back()) {
-                (Some(&(t0, c0)), Some(&(t1, c1))) if (each > 0 || xess.is_some()) && t1 > t0 => {
-                    let rate = (c1 - c0) as f64 / t1.duration_since(t0).as_secs_f64();
-                    Some(match xess {
-                        Some(shown_each) => rate * f64::from(shown_each),
-                        None => rate,
-                    })
-                }
-                _ => None,
-            };
-            let (mut n, mut sum) = (0u32, 0.0f32);
-            for &ms in self.times.iter().rev() {
+            // presented over the exact same window while frame generation runs.
+            let (mut n, mut shown_n, mut sum) = (0u32, 0u32, 0.0f32);
+            for &(ms, step) in self.times.iter().rev() {
                 if sum >= RATE_OVER_MS {
                     break;
                 }
-                (n, sum) = (n + 1, sum + ms);
+                (n, shown_n, sum) = (n + 1, shown_n + step.max(1), sum + ms);
             }
-            let longest = self.times.iter().copied().fold(0.0f32, f32::max);
+            let xess = crate::xefg::status().map(|(_, shown_each)| shown_each);
+            let fg_on = crate::dlssfg::generated_each() > 0 || xess.is_some();
+            let shown = (n > 0 && fg_on && shown_n > n).then(|| shown_n as f64 * 1000.0 / f64::from(sum.max(0.001)));
+            let longest = self.times.iter().map(|&(ms, _)| ms).fold(0.0f32, f32::max);
             let mut head = Vec::new();
             if n > 0 {
-                let rate = format!("{:.0}", n as f32 * 1000.0 / sum);
+                let rate = format!("{:.0}", n as f32 * 1000.0 / sum.max(0.001));
                 let mut after = rate.chars().count() as u16 * 2 + 1;
                 head.push(span(0, rate, Tone::Heading));
                 if let Some(shown) = shown {
@@ -742,9 +735,35 @@ mod sampler {
                 head.push(span(3, "fps", Tone::Dim));
             }
             let mut rows = vec![Row { band: Band::Head, spans: head }];
-            if let Some([rw, rh, ow, oh]) = crate::dlss::dispatch_sizes() {
-                rows.push(line("Render", format!("{rw}x{rh} > {ow}x{oh}"), Tone::Value));
+            if crate::dlss::on() {
+                if let Some([rw, rh, ow, oh]) = crate::dlss::dispatch_sizes() {
+                    rows.push(line("Render", format!("{rw}x{rh} > {ow}x{oh}"), Tone::Value));
+                }
+            } else {
+                rows.push(line("Render", "Title Native (TAAU)", Tone::Value));
             }
+            let up_label = match crate::dlss::upscaler() {
+                crate::dlss::DLSS => "DLSS",
+                crate::dlss::FSR => "FSR",
+                crate::dlss::XESS => "XeSS",
+                _ => "TAAU",
+            };
+            let fg_label = if let Some((_, m)) = crate::xefg::status() {
+                format!("XeSS {m}x")
+            } else {
+                let each = crate::dlssfg::generated_each();
+                if each > 0 {
+                    let gen_name = match crate::dlssfg::running() {
+                        Some(crate::dlssfg::Generator::Fsr) => "FSR",
+                        Some(crate::dlssfg::Generator::Dlss) => "DLSS",
+                        None => "FG",
+                    };
+                    format!("{gen_name} {}x", each + 1)
+                } else {
+                    "Off".to_owned()
+                }
+            };
+            rows.push(line("Scaler", format!("{up_label} | FG {fg_label}"), Tone::Value));
             let rebar_short = if crate::host::rebar_active() { "On" } else { "Off" };
             rows.push(line("API", format!("DX12 | ReBAR {rebar_short}"), Tone::Value));
             if Size::of(self.toggles) == Size::Simple {
@@ -758,14 +777,14 @@ mod sampler {
             // The frames' times, a bar each, the top of the graph the
             // longest (at least 33.3 ms, a frame at 30 fps); one more than
             // half again as long as the median is a hitch.
-            let mut sorted: Vec<f32> = self.times.iter().copied().collect();
+            let mut sorted: Vec<f32> = self.times.iter().map(|&(ms, _)| ms).collect();
             sorted.sort_by(f32::total_cmp);
             let median = sorted.get(sorted.len() / 2).copied().unwrap_or(0.0);
             let top = longest.max(1000.0 / 30.0);
             let bars = self
                 .times
                 .iter()
-                .map(|&ms| {
+                .map(|&(ms, _)| {
                     let tone = if ms > 1.5 * median { Tone::Fixed } else { Tone::Value };
                     ((ms / top * 255.0).clamp(0.0, 255.0) as u8, tone)
                 })
@@ -789,7 +808,12 @@ mod sampler {
             // The card's last second, from the frame line.
             let [busy, copied] = [&BUSY, &COPIED].map(|v| f32::from_bits(v.load(Ordering::Relaxed)));
             if !busy.is_nan() {
-                rows.push(line("GPU", format!("{busy:.0}%  {copied:.0} MB/frame"), Tone::Value));
+                let copy_text = if copied < 9.95 && copied >= 0.05 {
+                    format!("{copied:.1}")
+                } else {
+                    format!("{copied:.0}")
+                };
+                rows.push(line("GPU", format!("{busy:.0}%  {copy_text} MB/frame"), Tone::Value));
             }
             // The processors: this process's share of all of them, and the
             // whole PC's (near 100% the PC is the limit, not the card).

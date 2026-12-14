@@ -26,8 +26,9 @@ mod file;
 mod menu;
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Instant, UNIX_EPOCH};
 
 use larp_game::hooks::SettingsManager;
 use larp_game::settings::{BLOCK_SIZE, Kind, SETTINGS, ScreenEffect, Setting, Target, When, size, size_of};
@@ -122,6 +123,8 @@ struct State {
     live: bool,
     /// The title's first apply was seen.
     applied: bool,
+    /// Last seen disk timestamp + size of `settings.ini` for live Launcher <-> F10 sync.
+    disk_stamp: Option<(u128, u64)>,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -186,7 +189,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             "0" if s.target == Target::Upscaler => Some(0.0),
             "1" => Some(1.0),
             "2" => Some(2.0),
-            "3" if s.target == Target::Upscaler => Some(3.0),
+            "3" => Some(3.0),
             t => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value),
         },
         // A strength from 0 to 1, or off.
@@ -204,12 +207,14 @@ fn env(s: &Setting) -> Option<(String, f64)> {
         Target::Reflex => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text.trim())).map(|c| c.value),
         Target::FrameWarp => larp_gpu::framewarp::Mode::parse(&text).map(|m| f64::from(m as u8)),
         // The same, or the variable's numbers: 0 none, 1 or 2 one picture
-        // to each frame, 3 two, 4 three.
+        // to each frame, 3 two, 4 three, 5 four, 6 five.
         Target::FrameGeneration => match text.trim() {
             "0" => Some(0.0),
             "1" | "2" => Some(1.0),
             "3" => Some(2.0),
             "4" => Some(3.0),
+            "5" => Some(4.0),
+            "6" => Some(5.0),
             t => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value),
         },
         // One of the title's sizes, by its text (`2560x1440`).
@@ -323,11 +328,97 @@ fn ours_status(target: Target) -> String {
     }
 }
 
-/// Writes the file's text, through a new file put in its place.
+/// Writes the file's text, through a temporary file replaced atomically.
 fn save(path: &Path, text: &str) -> std::io::Result<()> {
     let new = path.with_extension("ini.new");
     std::fs::write(&new, text)?;
-    std::fs::rename(&new, path)
+    let mut last_err = None;
+    for attempt in 0..5 {
+        match std::fs::rename(&new, path) {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                last_err = Some(e);
+                if attempt < 4 {
+                    std::thread::sleep(std::time::Duration::from_millis(8));
+                }
+            }
+        }
+    }
+    let _ = std::fs::remove_file(&new);
+    Err(last_err.unwrap_or_else(|| std::io::Error::other("rename failed")))
+}
+
+fn disk_stamp(path: &Path) -> Option<(u128, u64)> {
+    let meta = std::fs::metadata(path).ok()?;
+    let modified = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos());
+    Some((modified, meta.len()))
+}
+
+fn sync_poll_due() -> bool {
+    static BOOT: OnceLock<Instant> = OnceLock::new();
+    static NEXT_MS: AtomicU64 = AtomicU64::new(0);
+    let now_ms = BOOT.get_or_init(Instant::now).elapsed().as_millis() as u64;
+    let next = NEXT_MS.load(Ordering::Relaxed);
+    if now_ms < next {
+        return false;
+    }
+    NEXT_MS.compare_exchange(next, now_ms.saturating_add(250), Ordering::Relaxed, Ordering::Relaxed).is_ok()
+}
+
+/// Reloads `settings.ini` when changed externally (e.g. by the Launcher) while
+/// the game is running, applying changed live settings to the runtime & queue.
+fn sync_from_disk_locked(s: &mut State) -> bool {
+    let Some(stamp) = disk_stamp(&s.path) else {
+        return false;
+    };
+    if s.disk_stamp == Some(stamp) {
+        return false;
+    }
+    let Ok(text) = std::fs::read_to_string(&s.path) else {
+        return false;
+    };
+    s.disk_stamp = disk_stamp(&s.path);
+    let parsed = file::File::parse(&text);
+    s.file = parsed;
+    let mut disk_picks: Vec<Pick> = vec![None; s.opts.len()];
+    for e in s.file.entries() {
+        let Some(idx) = s.opts.iter().position(|o| o.def.key == e.key) else {
+            continue;
+        };
+        if s.opts[idx].def.at_launch() {
+            continue;
+        }
+        if let Some(pick) = parse(s.opts[idx].def, e.value) {
+            disk_picks[idx] = pick;
+        }
+    }
+    let mut changed = false;
+    for (o, pick) in s.opts.iter_mut().zip(disk_picks) {
+        if o.def.at_launch() || o.wanted == pick {
+            continue;
+        }
+        o.wanted = pick;
+        changed = true;
+        if o.env.is_some() {
+            continue;
+        }
+        match o.when(s.live) {
+            When::Now | When::Reset if !o.def.target.in_block() => {
+                o.running = pick;
+                ours(o.def.target, pick.map(|i| o.def.choices[i].value));
+            }
+            When::Now | When::Reset => {
+                o.queued = Some(pick);
+                QUEUED.store(true, Ordering::Release);
+            }
+            When::Start(_) => {}
+        }
+    }
+    changed
 }
 
 /// Reads the settings file at `path`, writing it with its defaults first
@@ -454,6 +545,7 @@ pub fn load(path: PathBuf) {
         };
         println!("resolution     the title's output size this run: {given}");
     }
+    let stamp = disk_stamp(&path);
     *state() = Some(State {
         path,
         file,
@@ -462,6 +554,7 @@ pub fn load(path: PathBuf) {
         manager: None,
         live: false,
         applied: false,
+        disk_stamp: stamp,
     });
 }
 
@@ -1004,13 +1097,20 @@ pub unsafe fn updating(manager: usize) {
 pub unsafe fn asking(manager: usize) {
     #[cfg(feature = "diagnostics")]
     count::asked();
+    let poll_disk = sync_poll_due();
+    if !poll_disk && !QUEUED.load(Ordering::Acquire) {
+        return;
+    }
+    let mut guard = state();
+    let Some(s) = guard.as_mut() else { return };
+    if poll_disk {
+        sync_from_disk_locked(s);
+    }
     if !QUEUED.load(Ordering::Acquire) {
         return;
     }
     #[cfg(feature = "diagnostics")]
     count::waiting();
-    let mut guard = state();
-    let Some(s) = guard.as_mut() else { return };
     let Some(m) = s.manager else { return };
     // SAFETY: the manager's flag bytes (the caller; offsets of the table).
     let busy = unsafe {
@@ -1217,6 +1317,7 @@ mod tests {
             manager: None,
             live: false,
             applied: false,
+            disk_stamp: None,
         });
         ours(def.target, Some(0.0));
 

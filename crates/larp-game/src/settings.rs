@@ -191,6 +191,9 @@ pub fn ui_plane(width: u32, height: u32) -> (u32, u32) {
         .max(1.0)
         .min(16384.0 / w.max(h));
     if (k - 1.0).abs() <= 1e-3 {
+        if width * 9 != height * 16 {
+            return ((w * 1.01).round() as u32, (h * 1.01).round() as u32);
+        }
         return (width, height);
     }
     ((w * k).round() as u32, (h * k).round() as u32)
@@ -850,7 +853,8 @@ mod tests {
         }
         assert_eq!(ui_plane(2560, 1600), (3840, 2400));
         assert_eq!(ui_plane(1920, 1200), (3840, 2400));
-        assert_eq!(ui_plane(3840, 2400), (3840, 2400));
+        // VI-Ultrawide 0.1.11 nudges non-16:9 4K-scaled targets by 1% (1.01) to keep pause-map cursors centered.
+        assert_eq!(ui_plane(3840, 2400), (3878, 2424));
         assert_eq!(ui_plane(1920, 1080), (3840, 2160));
         assert_eq!(output_choice(" 2560x1600 "), Some((2560, 1600)));
         assert!(!title_lists(2560, 1600));

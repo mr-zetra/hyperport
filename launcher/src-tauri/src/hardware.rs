@@ -51,7 +51,7 @@ pub fn detect() -> Hardware {
                     .filter_map(|adapter| adapter.GetDesc1().ok())
                     .filter(|desc| desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 == 0)
                     .collect();
-                // Prefer discrete NVIDIA GeForce (0x10DE) with most dedicated VRAM.
+                // Prefer discrete NVIDIA (0x10DE), otherwise highest-VRAM AMD Radeon / Intel Arc adapter.
                 if let Some(nv) = candidates
                     .iter()
                     .filter(|d| d.VendorId == 0x10de)
@@ -59,6 +59,13 @@ pub fn detect() -> Hardware {
                     .cloned()
                 {
                     Some(nv)
+                } else if let Some(gpu) = candidates
+                    .iter()
+                    .filter(|d| matches!(d.VendorId, 0x1002 | 0x8086))
+                    .max_by_key(|d| d.DedicatedVideoMemory)
+                    .cloned()
+                {
+                    Some(gpu)
                 } else {
                     candidates.drain(..).next()
                 }

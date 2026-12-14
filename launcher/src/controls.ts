@@ -204,7 +204,7 @@ export const launchFields: LaunchFieldMeta[] = [
   {
     key: 'weatherFix',
     label: 'Dynamic Weather Fix (Experimental)',
-    description: 'Try this if the weather stops changing.',
+    description: 'Requires HYPERPORT_FORCE_WEATHER_FIX=1. Left disabled by default to prevent 0x887A0006 GPU hangs.',
     control: 'toggle',
   },
   {
@@ -436,6 +436,12 @@ export const keybindGroups: KeybindGroupMeta[] = [
       { key: 'RB', label: 'Cover / Car Fire', pad: 'RB', description: 'Take cover on foot or fire from vehicles.' },
       { key: 'LS', label: 'Crouch (On Foot)', pad: 'LS', description: 'Crouch on foot (vehicles default Horn = N; aircraft default AircraftGear = G).' },
       { key: 'RS', label: 'Look Behind', pad: 'RS', description: 'Look behind on foot and in vehicles (C or Middle Click).' },
+    ],
+  },
+  {
+    title: 'Capture & Shortcuts',
+    actions: [
+      { key: 'Screenshot', label: 'Take Screenshot', pad: 'Screenshot', description: 'Saves a lossless full-resolution PNG screenshot (F3 by default).' },
     ],
   },
   {

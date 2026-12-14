@@ -363,14 +363,9 @@ fn check_gpu(facts: &Facts) -> Check {
     }
     let vram = format!("{} · {:.0} GB VRAM", facts.gpu, facts.vram_gb);
     match facts.vendor {
-        0x10de => Check::new("gpu", title, Status::Ok, vram),
-        0x1002 => Check::new(
-            "gpu",
-            title,
-            Status::Warn,
-            format!("{vram}. Hyperport is tuned and tested on NVIDIA only; AMD cards often crash in the shader compiler."),
-        ),
-        _ => Check::new("gpu", title, Status::Warn, format!("{vram}. Hyperport is tuned and tested on NVIDIA only.")),
+        0x10de | 0x1002 => Check::new("gpu", title, Status::Ok, vram),
+        0x8086 if facts.vram_gb >= 4.0 => Check::new("gpu", title, Status::Ok, vram),
+        _ => Check::new("gpu", title, Status::Warn, format!("{vram}. Dedicated NVIDIA, AMD Radeon, or Intel Arc GPU recommended.")),
     }
 }
 

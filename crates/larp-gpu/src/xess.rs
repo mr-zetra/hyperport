@@ -367,6 +367,7 @@ impl Drop for Runtime {
 
 /// The XeSS side of a context the title made: none where the runtime
 /// refused it.
+#[derive(Clone)]
 pub(crate) struct Context {
     runtime: Option<Arc<Runtime>>,
     /// The title's create flags, largest render size and output size.
@@ -411,6 +412,12 @@ pub(crate) fn create(desc: *const u8) -> (Context, u32) {
     let flags = read(0x10);
     let max_render = [read(0x14), read(0x18)];
     let output = [read(0x1C), read(0x20)];
+    create_with_params(flags, max_render, output)
+}
+
+/// Creates (or recreates on live backend/scale switch) an XeSS upscaler context
+/// directly from resolved `CreateUpscale` parameters.
+pub(crate) fn create_with_params(flags: u32, max_render: [u32; 2], output: [u32; 2]) -> (Context, u32) {
     let ratio = (output[0] as f32 / max_render[0].max(1) as f32).max(output[1] as f32 / max_render[1].max(1) as f32);
     let (quality, quality_name) = preset(ratio);
     let mut ctx = Context { runtime: None, flags, max_render, output, quality };
@@ -473,6 +480,7 @@ pub(crate) struct Dispatch {
     pub vectors: This,
     pub exposure: This,
     pub output: This,
+    pub output_override: Option<*mut c_void>,
     pub jitter: [f32; 2],
     pub vectors_scale: [f32; 2],
     pub render: [u32; 2],
@@ -518,10 +526,10 @@ pub(crate) fn dispatch(
         return Err(());
     }
     let found = (
-        crate::dlss::input_resource(list, d.color),
-        crate::dlss::input_resource(list, d.depth),
-        crate::dlss::input_resource(list, d.vectors),
-        crate::dlss::output_resource(list, d.output),
+        crate::dlss::input_resource(list, d.color).map(|r| r.as_raw()),
+        crate::dlss::input_resource(list, d.depth).map(|r| r.as_raw()),
+        crate::dlss::input_resource(list, d.vectors).map(|r| r.as_raw()),
+        d.output_override.or_else(|| crate::dlss::output_resource(list, d.output).map(|r| r.as_raw())),
     );
     let (Some(color), Some(depth), Some(vectors), Some(output)) = found else {
         SKIPPED.fetch_add(1, Relaxed);
@@ -617,12 +625,12 @@ pub(crate) fn dispatch(
         std::ptr::null_mut()
     };
     let params = ExecuteParams {
-        color: color.as_raw(),
-        velocity: vectors.as_raw(),
-        depth: depth.as_raw(),
+        color,
+        velocity: vectors,
+        depth,
         exposure_scale: exposure_texture,
         responsive_mask: std::ptr::null_mut(),
-        output: output.as_raw(),
+        output,
         jitter,
         exposure: 1.0,
         reset_history: u32::from(d.reset || !s.evaluated),

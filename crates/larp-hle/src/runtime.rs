@@ -203,11 +203,20 @@ pub fn title() -> Title {
 pub fn use_console_timers() {
     use windows_sys::Win32::Media::timeBeginPeriod;
     use windows_sys::Win32::System::Threading::{
-        GetCurrentProcess, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
-        PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+        ABOVE_NORMAL_PRIORITY_CLASS, GetCurrentProcess, GetPriorityClass, NORMAL_PRIORITY_CLASS,
+        PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
         PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, PROCESS_POWER_THROTTLING_STATE,
-        ProcessPowerThrottling, SetProcessInformation,
+        ProcessPowerThrottling, SetPriorityClass, SetProcessInformation,
     };
+    // Elevate from Normal -> AboveNormal so multitasking, screen-sharing, and capture apps
+    // never preempt game/present threads while still leaving headroom for high-priority OS/audio I/O.
+    // SAFETY: pseudo-handle of the current process.
+    unsafe {
+        let proc_handle = GetCurrentProcess();
+        if GetPriorityClass(proc_handle) == NORMAL_PRIORITY_CLASS {
+            let _ = SetPriorityClass(proc_handle, ABOVE_NORMAL_PRIORITY_CLASS);
+        }
+    }
     // Call separately so Windows 10 (which does not know IGNORE_TIMER_RESOLUTION)
     // still applies the EXECUTION_SPEED opt-out cleanly.
     for flag in [

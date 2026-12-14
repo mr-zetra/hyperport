@@ -56,6 +56,7 @@ import type {
   Config,
   Definition,
   DiscordStatus,
+  GithubCommunityStats,
   Hardware,
   LaunchOptions,
   LiveTelemetry,
@@ -87,6 +88,7 @@ import type {
 } from './types'
 import { backendText } from './backend-text'
 import hyperportLogo from './assets/hyperport-logo.png'
+import gta6Logo from './assets/gta6-logo.png'
 import './theme.css'
 import './style.css'
 import './shell.css'
@@ -137,7 +139,7 @@ const TITLE_CASE: Values = {
   full: 'Full',
 }
 
-const MAX_LOG_LINES = 8000
+const MAX_LOG_LINES = 1500
 const app = document.querySelector<HTMLDivElement>('#app')!
 
 /* Application State */
@@ -258,6 +260,39 @@ let modCatalog: ModRepoStatus[] | null = null
 let modCatalogChecking = false
 let modBusyId: string | null = null
 let modProgress: { id: string; message: string; bytes: number; total: number | null } | null = null
+
+type ReleaseCategory = 'new' | 'improved' | 'changed' | 'fixed'
+type ReleaseFilter = 'all' | ReleaseCategory
+
+let selectedReleaseId = 'v0.1.5'
+let releaseFilter: ReleaseFilter = 'all'
+let creditsSubTab: 'credits' | 'licenses' = 'credits'
+let githubStats: GithubCommunityStats | null = null
+let githubStatsLoading = false
+
+async function refreshGithubStats(force = false): Promise<void> {
+  if (githubStatsLoading || (!force && githubStats?.online)) return
+  githubStatsLoading = true
+  if (tab === 'Credits') renderPane()
+  try {
+    githubStats = await invoke<GithubCommunityStats>('get_github_community_stats')
+  } catch {
+    if (!githubStats) {
+      githubStats = {
+        stargazersCount: 0,
+        forksCount: 0,
+        totalDownloads: 0,
+        releaseCount: 0,
+        latestTag: null,
+        fetchedAtEpoch: 0,
+        online: false,
+      }
+    }
+  } finally {
+    githubStatsLoading = false
+    if (tab === 'Credits') renderPane()
+  }
+}
 
 /* ============================================================================
  * Utilities
@@ -423,8 +458,8 @@ function getFieldDimState(key: string): { disabled: boolean; offHint?: string } 
     }
   }
   if (key === 'upscaler_sharpener') {
-    if (up === 'off' || up === 'fsr' || up === 'xess') {
-      return { disabled: true, offHint: t('Only when Upscaler is set to DLSS or Auto (FSR/XeSS handle sharpening).') }
+    if (up === 'off' || up === 'fsr') {
+      return { disabled: true, offHint: t('Only when Upscaler is set to DLSS, XeSS, or Auto (FSR handles sharpening natively).') }
     }
     const sharp = settingValue('upscaler_sharpening')
     if (sharp === 'off') {
@@ -1164,9 +1199,14 @@ function renderFirstRunSetup(): string {
               step1Done ? config.paths.gameDir : pathStates.gameDir.state === 'error' ? backendText(pathStates.gameDir.detail) : t('Folder containing game_scarlett_master.exe'),
             )}</small>
           </div>
-          <button type="button" class="btn ${step1Done ? 'sm' : 'primary sm'}" data-pick="gameDir">
-            ${icons.folder}<span>${step1Done ? t('Change') : t('Choose Folder')}</span>
-          </button>
+          <div class="setup-step-actions">
+            <button type="button" class="btn sm" data-action="open-link" data-link="get-game">
+              ${icons.download}<span>${tx('Download Game')}</span>
+            </button>
+            <button type="button" class="btn ${step1Done ? 'sm' : 'primary sm'}" data-pick="gameDir">
+              ${icons.folder}<span>${step1Done ? t('Change') : t('Choose Folder')}</span>
+            </button>
+          </div>
         </li>
         <li class="setup-step ${step2Done ? 'done' : step1Done ? 'now' : ''}">
           <span class="step-num">${step2Done ? icons.check : '2'}</span>
@@ -1417,7 +1457,18 @@ function renderPlayHardwareStrip(): string {
     : verifiedCount === totalCount
       ? t('{0}/{1} runtimes verified', verifiedCount, totalCount)
       : t('Missing runtimes: {0}', totalCount - verifiedCount)
+  const heroVer = boot?.appVersion || BUILTIN_WHATS_NEW.version
   return `
+    <section class="hp-play-banner" aria-label="${tx('Hyperport Universal Runtime')}">
+      <div class="hp-play-banner-left">
+        <img class="hp-gta6-logo" src="${gta6Logo}" alt="Grand Theft Auto VI">
+        <div class="hp-play-banner-copy">
+          <span class="hp-play-banner-title">Grand Theft Auto VI · Hyperport v${esc(heroVer)}</span>
+          <span class="hp-play-banner-sub">${tx('Universal Intel + AMD CPU · NVIDIA / AMD / Intel GPU · Windows 10 & 11')}</span>
+        </div>
+      </div>
+      <img class="hp-gta6-logo sm" src="${hyperportLogo}" alt="Hyperport">
+    </section>
     <section class="hp-hw-strip" aria-label="${tx('System telemetry summary')}">
       <div class="hp-hw-tile">
         <span class="hp-hw-label">${tx('Graphics GPU')}</span>
@@ -1880,6 +1931,7 @@ function domKeyToToken(event: KeyboardEvent): string | null {
     ArrowUp: 'Up',
     ArrowRight: 'Right',
     ArrowDown: 'Down',
+    PrintScreen: 'PrintScreen',
   }
   if (named[code]) return named[code]
   if (/^F([1-9]|1[0-2])$/.test(code)) {
@@ -2175,6 +2227,9 @@ function renderKeybindsTab(): string {
         <span class="kb-toolbar-path" title="${esc(bindingsPath)}">${esc(bindingsPath || 'bindings.ini')}${bindingsExists ? '' : tx(' (will be created on edit)')}</span>
         <span class="kb-toolbar-hint">${tx('Click any binding to rebind with keyboard, mouse buttons (LMB–MB5), or scroll wheel. Esc cancels capture.')}</span>
       </div>
+      <button type="button" class="btn sm ghost" data-action="open-screenshots" title="${tx('Open screenshots folder')}">
+        ${icons.folder}<span>${tx('Screenshots Folder')}</span>
+      </button>
       <button type="button" class="btn sm ghost" data-action="reload-bindings" title="${tx('Reload bindings.ini from disk')}">
         ${icons.refresh}<span>${tx('Reload')}</span>
       </button>
@@ -2391,7 +2446,23 @@ function drawSettingsTabContent(): void {
     host.innerHTML = `
       ${renderUpscalingCallout()}
       ${renderDlssRuntimeCallouts()}
-      <div class="flat-rows">${upscalingTabFields.map(renderFieldByKey).join('')}</div>`
+      <div class="flat-rows">${upscalingTabFields.map(renderFieldByKey).join('')}</div>
+      <div class="adv-section">
+        <h3 class="adv-section-title">${esc(t('Technology References'))}</h3>
+        <div class="flat-rows">
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-label-row"><span class="setting-label">${tx('Upscaling & Frame Generation Guides')}</span></div>
+              <p class="setting-desc">${tx('Official overview pages for NVIDIA DLSS, AMD FidelityFX Super Resolution, and Intel XeSS.')}</p>
+            </div>
+            <div class="setting-control-cell">
+              <button type="button" class="btn sm" data-action="open-link" data-link="tech-dlss">${icons.arrowRight}<span>DLSS</span></button>
+              <button type="button" class="btn sm" data-action="open-link" data-link="tech-fsr">${icons.arrowRight}<span>FSR</span></button>
+              <button type="button" class="btn sm" data-action="open-link" data-link="tech-xess">${icons.arrowRight}<span>XeSS</span></button>
+            </div>
+          </div>
+        </div>
+      </div>`
     return
   }
 
@@ -2542,6 +2613,18 @@ function drawSettingsTabContent(): void {
             </div>
             <div class="setting-control-cell">
               <button type="button" class="btn sm" data-process="profile">${icons.spark}<span>${tx('Apply NV Profile')}</span></button>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-label-row">
+                <span class="setting-label">${tx('Launcher & Shader Cache Cleanup')}</span>
+              </div>
+              <p class="setting-desc">${tx('Clears corrupted shader or pipeline caches inside Hyperport cache folders. Saves, mods, and GTA VI game files stay untouched.')}</p>
+            </div>
+            <div class="setting-control-cell">
+              <button type="button" class="btn sm" data-action="clear-shader-cache"${isBusyProcess() ? ' disabled' : ''}><span>${tx('Clear Shader Cache')}</span></button>
+              <button type="button" class="btn sm" data-action="clear-all-cache"${isBusyProcess() ? ' disabled' : ''}><span>${tx('Clear All Caches')}</span></button>
             </div>
           </div>
         </div>
@@ -2927,7 +3010,18 @@ function createLogRowElement(line: StoredLogLine): HTMLDivElement {
   return row
 }
 
+let consoleCountsTimer: number | undefined
+
+function scheduleConsoleFilterCounts(): void {
+  if (consoleCountsTimer !== undefined) return
+  consoleCountsTimer = window.setTimeout(() => {
+    consoleCountsTimer = undefined
+    updateConsoleFilterCounts()
+  }, 120)
+}
+
 function updateConsoleFilterCounts(): void {
+  if (tab !== 'Console') return
   const counts = logFilterCounts()
   const cAll = el('log-count-all')
   const cGame = el('log-count-game')
@@ -2935,10 +3029,8 @@ function updateConsoleFilterCounts(): void {
   if (cAll) cAll.textContent = String(counts.all)
   if (cGame) cGame.textContent = String(counts.game)
   if (cShaders) cShaders.textContent = String(counts.shaders)
-  if (tab === 'Console') {
-    const meta = el('topbar-meta')
-    if (meta) meta.textContent = getTopbarSubtitle()
-  }
+  const meta = el('topbar-meta')
+  if (meta) meta.textContent = getTopbarSubtitle()
 }
 
 function renderExtractedErrorsPanel(): string {
@@ -3022,8 +3114,13 @@ function appendConsoleLines(lines: StoredLogLine[], reset = false): void {
   for (const line of matching) fragment.append(createLogRowElement(line))
   output.append(fragment)
 
-  while (output.childElementCount > MAX_LOG_LINES) {
-    output.firstElementChild?.remove()
+  const overflow = output.childElementCount - MAX_LOG_LINES
+  if (overflow > 0) {
+    const trim = Math.min(overflow, output.childElementCount)
+    const range = document.createRange()
+    range.setStart(output, 0)
+    range.setEnd(output, trim)
+    range.deleteContents()
   }
 
   if (autoScroll) {
@@ -3340,80 +3437,128 @@ function renderMods(): string {
 }
 
 function renderCredits(): string {
+  const isLicenses = creditsSubTab === 'licenses'
+  const starText = githubStats?.online ? githubStats.stargazersCount.toLocaleString(getLanguage()) : githubStatsLoading ? '…' : '—'
+  const dlText = githubStats?.online ? githubStats.totalDownloads.toLocaleString(getLanguage()) : githubStatsLoading ? '…' : '—'
+  const relText = githubStats?.online ? githubStats.releaseCount.toLocaleString(getLanguage()) : githubStatsLoading ? '…' : '—'
+  const tagText = githubStats?.online && githubStats.latestTag ? githubStats.latestTag : githubStatsLoading ? '…' : `v${boot?.appVersion || BUILTIN_WHATS_NEW.version}`
+
   return `
     <div class="credits-stack">
-      <section class="credits-hero">
-        <div class="credits-hero-left">
-          <img class="credits-hero-logo" src="${hyperportLogo}" alt="Hyperport">
-          <div>
-            <h2 class="credits-hero-title">Hyperport</h2>
-            <p class="credits-hero-sub">${tx('by Zetra · Integrated, Built & Tested by Zetra (mr-zetra)')}</p>
-          </div>
+      <div class="credits-subtabs">
+        <div class="segmented" role="tablist" aria-label="${tx('Credits and Open-Source Licenses')}">
+          <button type="button" class="seg-btn" data-credits-view="credits" aria-pressed="${!isLicenses}">${tx('Credits')}</button>
+          <button type="button" class="seg-btn" data-credits-view="licenses" aria-pressed="${isLicenses}">${tx('Open-Source Licenses')}</button>
         </div>
-        <div class="wn-track-actions">
-          <button type="button" class="btn sm primary" data-action="open-link" data-link="support-zetra">
-            ${icons.kofi}<span>${tx('Support Zetra')}</span>
-          </button>
-          <button type="button" class="btn sm" data-action="open-link" data-link="github">${icons.github}<span>GitHub</span></button>
-          <button type="button" class="btn sm" data-action="open-link" data-link="youtube">${icons.youtube}<span>YouTube</span></button>
-          <button type="button" class="btn sm" data-action="open-link" data-link="discord">${icons.discord}<span>Discord</span></button>
-          <button type="button" class="btn sm" data-action="open-link" data-link="fluxer">${icons.fluxer}<span>Fluxer</span></button>
-        </div>
-      </section>
-
-      <section class="card" aria-label="${tx('Independent HYPERPORT Engine')}">
-        <div class="runtime-info">
-          <h3 class="card-title">${tx('Own Compiler, Shader Translator, Cache & Pipeline System')}</h3>
-          <p class="runtime-detail">${tx('Hyperport.exe compiles DXIL shaders, generates pipeline caches, runs NVIDIA DXGI/D3D12 hardware profiling, and keeps all game caches and saves strictly outside your original GTA VI installation.')}</p>
-        </div>
-      </section>
-
-      <h3 class="section-title">${tx('Special Thanks & Open-Source Projects')}</h3>
-      <div class="credits-grid">
-        <article class="credit-card">
-          <div>
-            <h3>VODKA (skuza-oss)</h3>
-            <p>${tx('Primary NVIDIA rendering optimizations, DXIL shader translation, replacement shaders, Streamline/DLSS/FSR/XeSS integration, and launcher baseline.')}</p>
-          </div>
-          <div class="credit-card-foot">
-            <span class="credit-repo-url">github.com/skuza-oss/vodka</span>
-            <button type="button" class="btn sm" data-action="open-link" data-link="vodka-repo"><span>${tx('GitHub')}</span></button>
-          </div>
-        </article>
-
-        <article class="credit-card">
-          <div>
-            <h3>Larp (larpcity)</h3>
-            <p>${tx('Foundational Xbox / Scarlett compatibility runtime, PE & XVD loader, HLE system APIs, D3D12 command translation, and Safe Mode recovery.')}</p>
-          </div>
-          <div class="credit-card-foot">
-            <span class="credit-repo-url">github.com/larpcity/larp</span>
-            <button type="button" class="btn sm" data-action="open-link" data-link="larp-repo"><span>${tx('GitHub')}</span></button>
-          </div>
-        </article>
-
-        <article class="credit-card">
-          <div>
-            <h3>MiniXS & MiniXS Launcher (Androtim)</h3>
-            <p>${tx('Discrete NVIDIA adapter selection, TDR device-reset diagnostics, child COM crash guard, SMBIOS RAM advisor, and sanitized diagnostic ZIP bundler.')}</p>
-          </div>
-          <div class="credit-card-foot">
-            <span class="credit-repo-url">github.com/Androtim/MiniXS</span>
-            <button type="button" class="btn sm" data-action="open-link" data-link="minixs-repo"><span>${tx('GitHub')}</span></button>
-          </div>
-        </article>
-
-        <article class="credit-card">
-          <div>
-            <h3>PortWatch & Third-Party Libraries</h3>
-            <p>${tx('Community benchmarking standards (portwatch-vi.xyz), Microsoft D3D12 Agility SDK, D3D12MA (MIT), DXC, VI-Ultrawide, Tauri v2 — released under GPL-3.0-or-later.')}</p>
-          </div>
-          <div class="credit-card-foot">
-            <span class="credit-repo-url">portwatch-vi.xyz</span>
-            <button type="button" class="btn sm" data-action="open-link" data-link="portwatch"><span>${tx('Open Site')}</span></button>
-          </div>
-        </article>
+        ${
+          !isLicenses
+            ? `<button type="button" class="btn sm" data-action="refresh-gh-stats"${githubStatsLoading ? ' disabled' : ''}>
+                ${icons.refresh}<span>${githubStatsLoading ? tx('Refreshing…') : tx('Refresh Stats')}</span>
+              </button>`
+            : ''
+        }
       </div>
+
+      ${
+        !isLicenses
+          ? `<section class="credits-hero">
+              <div class="credits-hero-left">
+                <img class="credits-hero-logo" src="${hyperportLogo}" alt="Hyperport">
+                <img class="hp-gta6-logo" src="${gta6Logo}" alt="Grand Theft Auto VI">
+                <div>
+                  <h2 class="credits-hero-title">Hyperport</h2>
+                  <p class="credits-hero-sub">${tx('Created, Integrated, Built & Tested by Zetra (mr-zetra)')}</p>
+                </div>
+              </div>
+              <div class="wn-track-actions">
+                <button type="button" class="btn sm primary" data-action="open-link" data-link="support-zetra">
+                  ${icons.kofi}<span>${tx('Support Zetra')}</span>
+                </button>
+                <button type="button" class="btn sm" data-action="open-link" data-link="github">${icons.github}<span>GitHub</span></button>
+                <button type="button" class="btn sm" data-action="open-link" data-link="youtube">${icons.youtube}<span>YouTube</span></button>
+                <button type="button" class="btn sm" data-action="open-link" data-link="discord">${icons.discord}<span>Discord</span></button>
+                <button type="button" class="btn sm" data-action="open-link" data-link="fluxer">${icons.fluxer}<span>Fluxer</span></button>
+              </div>
+            </section>
+
+            <section class="gh-stats-grid" aria-label="${tx('GitHub Repository Stats')}">
+              <div class="gh-stat-card">
+                <span class="gh-stat-label">${tx('GitHub Stars')}</span>
+                <span class="gh-stat-val">${esc(starText)}</span>
+              </div>
+              <div class="gh-stat-card">
+                <span class="gh-stat-label">${tx('Release Downloads')}</span>
+                <span class="gh-stat-val">${esc(dlText)}</span>
+              </div>
+              <div class="gh-stat-card">
+                <span class="gh-stat-label">${tx('Published Releases')}</span>
+                <span class="gh-stat-val">${esc(relText)}</span>
+              </div>
+              <div class="gh-stat-card">
+                <span class="gh-stat-label">${tx('Latest Repository Tag')}</span>
+                <span class="gh-stat-val">${esc(tagText)}</span>
+              </div>
+            </section>
+
+            <section class="card" aria-label="${tx('Independent HYPERPORT Engine')}">
+              <div class="runtime-info">
+                <h3 class="card-title">${tx('Universal Engine Architecture by Zetra')}</h3>
+                <p class="runtime-detail">${tx('Hyperport.exe compiles DXIL shaders, generates pipeline caches, runs universal Intel/AMD CPU and NVIDIA/AMD/Intel DX12 scheduling with Win11 IoRing / Win10 OVERLAPPED DirectStorage, and keeps all caches and saves isolated outside your GTA VI files.')}</p>
+              </div>
+            </section>`
+          : `<section class="card" aria-label="${tx('Open-Source Licenses & Upstream Notices')}">
+              <div class="runtime-info">
+                <h3 class="card-title">${tx('GNU General Public License v3.0 or later (GPL-3.0-or-later)')}</h3>
+                <p class="runtime-detail">${tx('Hyperport integrates and builds upon open-source Xbox/Windows translation research, shader compilers, memory allocators, and SDK runtimes. Full license texts are preserved in the licenses folder beside the launcher.')}</p>
+              </div>
+            </section>
+
+            <div class="credits-grid">
+              <article class="credit-card">
+                <div>
+                  <h3>VODKA & VODKA RDNA (skuza-oss)</h3>
+                  <p>${tx('Primary DirectX 12 translation runtime, shader replacements, NVIDIA/AMD/Intel pipelines, anti-lag cadence, and Streamline/DLSS/FSR/XeSS integration (GPL-3.0-or-later).')}</p>
+                </div>
+                <div class="credit-card-foot">
+                  <span class="credit-repo-url">github.com/skuza-oss/vodka</span>
+                  <button type="button" class="btn sm" data-action="open-link" data-link="vodka-repo"><span>GitHub</span></button>
+                </div>
+              </article>
+
+              <article class="credit-card">
+                <div>
+                  <h3>Larp & Larp-AMD (larpcity)</h3>
+                  <p>${tx('Foundational Xbox Scarlett compatibility runtime, PE & XVD loader, HLE OS subsystems, RDNA detection, fog/water shader fixes, and Win11 IoRing DirectStorage pipeline (GPL-3.0-or-later).')}</p>
+                </div>
+                <div class="credit-card-foot">
+                  <span class="credit-repo-url">github.com/larpcity/larp</span>
+                  <button type="button" class="btn sm" data-action="open-link" data-link="larp-repo"><span>GitHub</span></button>
+                </div>
+              </article>
+
+              <article class="credit-card">
+                <div>
+                  <h3>MiniXS & MiniXS Launcher (Androtim)</h3>
+                  <p>${tx('Hardware adapter heuristics, TDR diagnostics, background shader cache pruner, JIT parachute guards, and sanitized diagnostic ZIP bundler (GPL-3.0-or-later).')}</p>
+                </div>
+                <div class="credit-card-foot">
+                  <span class="credit-repo-url">github.com/Androtim/MiniXS</span>
+                  <button type="button" class="btn sm" data-action="open-link" data-link="minixs-repo"><span>GitHub</span></button>
+                </div>
+              </article>
+
+              <article class="credit-card">
+                <div>
+                  <h3>Revive · Tequila · OceanDrive · VI-Ultrawide · SDKs</h3>
+                  <p>${tx('InsertQ compatibility thunks, ultrawide HUD/FOV scaling v0.1.11, MFG-Unlocker, D3D12 Memory Allocator (MIT), DirectX 12 Agility SDK, DXC, and Tauri v2.')}</p>
+                </div>
+                <div class="credit-card-foot">
+                  <span class="credit-repo-url">portwatch-vi.xyz</span>
+                  <button type="button" class="btn sm" data-action="open-link" data-link="portwatch"><span>${tx('Open Site')}</span></button>
+                </div>
+              </article>
+            </div>`
+      }
     </div>`
 }
 
@@ -3553,6 +3698,7 @@ function renderPane(): void {
       pane.innerHTML = renderWhatsNew()
       break
     case 'Credits':
+      if (githubStats === null && !githubStatsLoading) void refreshGithubStats(false)
       pane.innerHTML = renderCredits()
       break
   }
@@ -4539,6 +4685,9 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
     case 'open-logs':
       await invoke<void>('open_logs')
       break
+    case 'open-screenshots':
+      await invoke<void>('open_screenshots')
+      break
     case 'extract-errors': {
       try {
         extractedErrors = await invoke<ExtractedErrorsResult>('extract_error_logs', {
@@ -4735,6 +4884,31 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
     case 'open-link':
       await invoke<void>('open_link', { name: triggerBtn?.dataset.link ?? '' })
       break
+    case 'refresh-gh-stats':
+      await refreshGithubStats(true)
+      break
+    case 'clear-shader-cache': {
+      try {
+        const msg = await invoke<string>('clear_shader_cache', { config })
+        config.preparedRuntimeStamp = ''
+        await saveConfig()
+        setNotice(msg)
+      } catch (error) {
+        setNotice(error, true)
+      }
+      break
+    }
+    case 'clear-all-cache': {
+      try {
+        const msg = await invoke<string>('clear_all_cache', { config })
+        config.preparedRuntimeStamp = ''
+        await saveConfig()
+        setNotice(msg)
+      } catch (error) {
+        setNotice(error, true)
+      }
+      break
+    }
     case 'setup-recheck':
       setupResults = {}
       await refreshSetup()
@@ -4804,35 +4978,103 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
  * ============================================================================ */
 
 const BUILTIN_WHATS_NEW = {
-  version: '0.1.4',
+  version: '0.1.5',
   launcherNotes: [
-    '**`v0.1.4` Final**: Added **GitLab (`gitlab.com/WorldSmithVI/WorldSmithTrainerVI`)** trusted release API & download verification for **WorldSmith Trainer VI**, updated community mod links, and unified **What\'s New** (consolidating all `rc.1`–`rc.5` + Stable highlights)',
-    '**`rc.5` Mod Repositories (Downloads & Updates)**: 1-click install, update, toggle, **Remove** (`uninstall_mod`), **Open Mods Folder**, and live per-mod download progress bars for **WorldSmith Trainer VI**, **SumoNoir Achievements**, **Menyoo DX12** (`mods\\` clean mode), **Kerosene**, and **GTA 6 Custom Radio Station** (`plugins/`)',
-    '**`rc.5` Updater & Runtime Fixes**: Fixed `installLatestRuntime()` refreshing updates while `runtimeBusy` was locked, removed dead Vulkan UI remnants, added `release-assets.githubusercontent.com` trust, and synced `HyperportLauncher` User-Agent versioning',
-    '**`rc.2` 1-Click Console Send Report**: Generates a sanitized `hyperport-logs-*.zip`, copies hardware/version/error summaries to clipboard, and opens GitHub Issues (`mr-zetra/hyperport`) directly',
-    '**`rc.2` 3-Memory & Heap Presets**: **1024 MB Compact** (`keptMipsMb: 128`, High VM) and **2048 MB Balanced** (`keptMipsMb: 256`, Balanced VM) presets alongside **Auto**',
-    '**`rc.1` Command-Station UI & Diagnostics**: Redesigned **Hyperport by Zetra** shell (`232px` dock, Play hardware/DX12 telemetry strip, Palette Studio themes, strictly windowed launcher), **Support & Community Dock** (`Support Zetra`, `GitHub`, `YouTube`, `Discord`, `Fluxer`), silent startup, and **Storage-Tier Hardware Check** (`NVMe` / `SATA SSD` / `HDD` + `RAM`/`VRAM`/`VM`)',
+    'Royal Green & Royal Black UI redesign with resizable/maximizable window, F11 fullscreen toggle, and automatic Run as Administrator launch',
+    'New Release Notes timeline with Easy Category Filters (New, Improved, Changed, Fixed) plus Download Game shortcut and official GTA VI branding',
+    'Built-in F3 Full-Resolution Lossless Screenshots (rebindable under Settings → Keybinds) with SDR & HDR10 support and Open Screenshots Folder button',
+    'Console lag/crash protection (1,500 rolling UI lines with full disk logging) plus 1-click Clear Shader Cache and Clear All Caches buttons',
+    'Zetra (mr-zetra) spotlight in Credits with live GitHub Stars & Downloads stats and a separate Open-Source Licenses view',
   ],
   clientNotes: [
-    '**`v0.1.4` Verified Gameplay**: Tested on RTX 5060 + Intel Core i5 (`1920x1080` + `1280x720` DLSS Quality + `3x` DLSS-G MFG): `0` crashes, `0` `0x887A0005` errors, `0` PSO waits, locked `30.0 (90) fps` (`median 33.3 ms`, `99th 34.2 ms`)',
-    '**`rc.4` Hotfix (`dlssfg.rs`)**: Fixed `0x887A0005` / `0x887A0001` D3D12 null UAV descriptor crash on first Frame Generation frame by splitting single-`u0` compute shaders (`LETTERBOX_MASK2_HLSL` / `LETTERBOX_MASK4_HLSL`) and validating `src.GetDesc().Format` + resource flags',
-    '**`rc.3` Cinematic Black-Bar & Camera-Cut Engine (`dlssfg.rs`, `xefg.rs`)**: GPU compute letterbox MV sanitizer (`LETTERBOX_DETECT_HLSL`), single-plane `BUFFER_HUDLESS` gating on `Series X` output, and `camera_cut()` temporal history resets (`> 12 m` teleport, `> 45°` snap, `> 0.14 rad` FOV)',
-    '**`rc.2` DXGI Spill Guard & VRAM Reclaim (`cardmem.rs`, `heaps.rs`, `mips.rs`)**: Added `Figures::residency_target()` (`448–640 MiB` headroom on `< 10 GiB` GPUs), `trim_idle_card_spare()` `1.5s` pressure reclaim (`64 MiB` / `4 MiB` blocks), and early kept-mip `Store::trim()` + sparse compaction',
-    '**`rc.1.5` Frame Generation Preservation (`safe_mode.rs`, `run.rs`)**: Keeps `2×` FG & `3×–6×` MFG (`DLSS` / `FSR 3.1.6` / `XeSS 2.0.2`) active during normal Play & automatic `safe-mode.marker` recovery (reserving `LARP_FRAME_GENERATION=off` strictly for `--safe-strict`), plus guaranteed `LARP_CACHE_DIR` cleanup on exit',
-    '**`rc.1` PSO Priority & DirectStorage Engine (`pipeline/make.rs`, `dstorage.rs`)**: Added `notify_all()` on blocking `REQUESTED` PSOs, hybrid Intel P/E-core worker scaling, automatic `EcoQoS` lift for D3D12 + `nvgpucomp64.dll` compiler threads, standby-RAM `headroom_is_low()` un-throttling (`rc.3`), `StorageTier` (`Nvme`/`Ssd`/`Hdd`) worker scaling, and `LARP_MIP_BIAS=auto-soft`',
+    'Universal CPU & GPU compatibility: Intel + AMD CPUs and NVIDIA (GTX/RTX), AMD Radeon (RDNA 1–4), and Intel Arc/Xe GPUs',
+    'Live bidirectional sync between Launcher, In-Game F10 Menu, and settings.ini for DLSS / FSR / XeSS / TAAU and 2x–6x Frame Generation',
+    'Multitasking, Alt-Tab, Screen-Sharing & Recording smoothness fixes with EcoQoS throttling disabled and preserved Frame Gen history',
+    'Windows 11 IoRing & Windows 10 Overlapped DirectStorage async streaming for NVMe, SATA SSD, and HDD, plus VI-Ultrawide v0.1.11 HUD scaling',
+    'Ultra GI lighting, water & fog shader fixes, Streamline OTA updates, Anti-Lag + even frame pacing, AVX2 reverb audio, and spatial audio fallback',
   ],
   fixes: [
-    'Trusted `https://gitlab.com/` downloads & redirects cleanly for **WorldSmith Trainer VI**, while keeping all repo mods strictly isolated inside `%APPDATA%\\Zetra\\Launcher\\mods\\` (`dxgi.dll`, `xinput1_4.dll`, and GTA VI game files untouched)',
-    'Preserves existing user configs (`menyooConfig.ini`, `kerosene.ini`, `radio.ini`, `youtube.txt`, `music/`) across mod updates and preserves saves, key bindings, and compatible shader/pipeline caches across launcher updates',
-    'Eliminated `0x887A0005` DXGI device-removed stalls, Cinematic Mode black-bar edge flickering/smearing, `12.88s`/`2.99s` PSO starvation stalls on standby-cached 16 GB Windows 11 PCs, and `LARP_FRAME_GENERATION=off` Safe Mode environment locks',
-    'Prioritizes physical RAM + VRAM with Virtual Memory as secondary overflow, applies the NVIDIA shader-heap driver profile (`0x001abc0f`), supports Fullscreen/Borderless/Windowed client modes cleanly, and syncs localization across all 12 languages',
+    'Fixed Ray Tracing (0x887A0005 / 0x887A0006) GPU driver crashes and Alt-Tab fullscreen display freezes',
+    'Fixed F9 Performance Overlay counters so base FPS, generated (shown) FPS, and memory transfer rates report accurately',
+    'Prevented GPU hangs in legacy configs with weather-fix safety migration, audio NaN/Inf glitch filtering, and background stale cache cleanup',
   ],
-  contributors: [
-    'Zetra (mr-zetra) — Lead Builder, Integration, Architecture & Verification',
-    'Special Thanks: skuza-oss/vodka, larpcity/larp, Androtim/MiniXS',
-    'Community Mods: WorldSmith, Sumo1433, JoePlenty, ACDevkit, kunaiss',
-  ],
+  contributors: ['Zetra (mr-zetra) — Creator, Integration, Architecture, Build & Verification'],
 }
+
+interface ReleaseNoteEntry {
+  area: string
+  category: ReleaseCategory
+  text: string
+}
+
+interface ReleaseTimelineItem {
+  id: string
+  version: string
+  group: string
+  latest?: boolean
+  remoteTrack?: 'stable' | 'rc'
+  assetUrl?: string | null
+  assetSize?: number | null
+  entries: ReleaseNoteEntry[]
+}
+
+const RELEASE_TIMELINE: ReleaseTimelineItem[] = [
+  {
+    id: 'v0.1.5',
+    version: '0.1.5',
+    group: '0.1',
+    latest: true,
+    entries: [
+      { area: 'Hardware & GPUs', category: 'new', text: 'Full **Universal PC Support** for **Intel & AMD CPUs** (AMD compatibility thunks, safety exception guards, and faster thread wake scheduling) plus **NVIDIA GTX/RTX, AMD Radeon (RDNA 1–4), and Intel Arc/Xe GPUs** with smart adapter selection and vendor shader tuning.' },
+      { area: 'Upscaling & Frame Gen', category: 'fixed', text: 'Fixed **live sync** between the **Launcher**, the **in-game `F10` menu**, and **`settings.ini`** so switching between **DLSS, FSR, XeSS, and TAAU** or changing **2× Frame Gen / 3×–6× Multi-Frame Generation** responds cleanly and updates the **`F9` Performance Overlay** accurately.' },
+      { area: 'Multitasking & Capture', category: 'improved', text: 'Fixed FPS drops, stutters, and freezes during **Alt-Tab, multitasking, screen-sharing, and livestreaming** by opting game/render threads out of Windows EcoQoS power throttling, adding triple-buffered presentation, and keeping Frame Gen history intact across short window switches.' },
+      { area: 'Screenshots & Keybinds', category: 'new', text: 'Added **Lossless Full-Resolution Screenshot Capture** using **`F3`** (rebindable under **Settings → Keybinds**) with full **SDR & HDR10** support and a quick **Open Screenshots Folder** button.' },
+      { area: 'Graphics & Shaders', category: 'improved', text: 'Enabled **Streamline OTA updates**, **6× DLSS-G Multi-Frame Generation**, **Anti-Lag + even frame-start pacing**, **Ultra GI lighting**, improved water & fog shaders, sharper texture sampling, and automatic background **stale shader cache cleanup**.' },
+      { area: 'Stability & Crash Fixes', category: 'fixed', text: 'Eliminated **Ray Tracing (`0x887A0005` / `0x887A0006`) GPU driver crashes** on deferred command lists, fixed **Fullscreen / Alt-Tab display hangs**, and added automatic weather-fix safety migration for older configs.' },
+      { area: 'Storage & Memory', category: 'new', text: 'Integrated high-speed **Windows 11 `IoRing`** and **Windows 10 `Overlapped`** DirectStorage streaming with automatic memory backoff across **NVMe, SATA SSD, and HDD** drives.' },
+      { area: 'Ultrawide & Audio', category: 'improved', text: 'Upgraded **VI-Ultrawide (`v0.1.11`)** HUD and 16:10/ultrawide safezones, and added **AVX2+FMA spatial audio reverb**, glitch filtering, and automatic audio output fallback.' },
+      { area: 'Launcher & UI', category: 'new', text: 'Redesigned UI in **Royal Green & Royal Black**, enabled **Run as Administrator** launch elevation, **window maximize + `F11` fullscreen**, **Clear Shader Cache / Clear All Caches** tools, **1,500-line console lag protection**, **Download Game** setup link, and **Zetra (`mr-zetra`)** live GitHub stats.' },
+    ],
+  },
+  {
+    id: 'v0.1.4',
+    version: '0.1.4',
+    group: '0.1',
+    entries: [
+      { area: 'Mods', category: 'new', text: 'Added 1-click GitHub & **GitLab** (`WorldSmithTrainerVI`) repository downloads, SHA-256 verification, toggle, and clean uninstall inside `%APPDATA%\\Zetra\\Launcher\\mods\\` (`WorldSmith`, `SumoNoir`, `Menyoo DX12`, `Kerosene`, `Custom Radio`).' },
+      { area: 'Graphics', category: 'fixed', text: 'Eliminated `0x887A0001` / `0x887A0005` null UAV Frame Generation crashes via single-`u0` letterbox masks, plus **`camera_cut()` temporal resets** and **`Figures::residency_target()` VRAM spill guard**.' },
+      { area: 'Client Runtime', category: 'improved', text: 'Preserved **2× FG & 3×–6× MFG** across safe-mode recovery (`rc.1.5`), unlocked `EcoQoS` throttling on compiler threads, and verified locked **`30.0 (90) fps`** on RTX 5060 (`0` crashes).' },
+      { area: 'Launcher', category: 'changed', text: 'Removed deprecated Vulkan remnants, added **`1024 MB Compact` & `2048 MB Balanced`** memory presets, 1-click **Console `Send Report`**, and **Storage-Tier** checks.' },
+    ],
+  },
+  {
+    id: 'v0.1.3',
+    version: '0.1.3',
+    group: '0.1',
+    entries: [
+      { area: 'Graphics', category: 'improved', text: 'Standardized on native **DirectX 12 + Resizable BAR** (`GPUUploadHeapSupported`), **`LARP_SUBMIT_AHEAD=1`** queue threading, and Fullscreen / Borderless / Windowed display modes.' },
+      { area: 'Client Runtime', category: 'fixed', text: 'Fixed 16 GB standby-RAM compiler throttling (`thin_wait_ms` stalls) and automated NVIDIA shader-heap driver profile (`0x001ABC0F`).' },
+      { area: 'Launcher', category: 'new', text: 'Added session log rotation (`launcher.log` -> `launcher.prev.log`), **Runtime Updater**, older stable rollback, **Discord Rich Presence**, and 12-language localization.' },
+    ],
+  },
+  {
+    id: 'v0.1.2',
+    version: '0.1.2',
+    group: '0.1',
+    entries: [
+      { area: 'Graphics', category: 'new', text: 'Integrated **DLSS, FSR 3.1.6, XeSS 2.0.2**, **2× FG**, and **3×–6× Multi-Frame Generation** alongside **F9 Performance Telemetry**.' },
+      { area: 'Launcher', category: 'new', text: 'Added sequential background saves writer, save import conflict protection, PlayStation (`Auto`/`Native`/`SDL3`) controller routing, and aircraft/minigame defaults.' },
+    ],
+  },
+  {
+    id: 'v0.1.1',
+    version: '0.1.1',
+    group: '0.1',
+    entries: [
+      { area: 'Client Runtime', category: 'new', text: 'Unified **Hyperport (`Hyperport.exe`)** and **Hyperport Launcher (`HyperportLauncher.exe`)** offline build with read-only GTA VI isolation, DXIL shader translation, and hardware readiness verification.' },
+    ],
+  },
+]
 
 function formatReleaseBulletHtml(raw: string): string {
   return esc(raw)
@@ -4840,40 +5082,25 @@ function formatReleaseBulletHtml(raw: string): string {
     .replace(/`([^`]+)`/g, '<code>$1</code>')
 }
 
-function renderWhatsNewColsFromNotes(
-  launcherItems: string[],
-  clientItems: string[],
-  fixesItems: string[],
-  contributorsItems: string[],
-): string {
-  const cols: [string, string[]][] = [
-    [t('Launcher'), launcherItems],
-    [t('Client Runtime'), clientItems],
-    [t('Fixes & Optimizations'), fixesItems],
-    [t('Contributors'), contributorsItems],
-  ]
-  const filled = cols.filter(([, items]) => items && items.length > 0)
-  if (!filled.length) return ''
-  return `
-    <div class="hp-whats-new">
-      ${filled
-        .map(
-          ([title, items]) => `
-          <div class="hp-whats-new-col">
-            <h4>${esc(title)}</h4>
-            <ul>${items.map(item => `<li>${formatReleaseBulletHtml(item)}</li>`).join('')}</ul>
-          </div>`,
-        )
-        .join('')}
-    </div>`
-}
-
-function renderWhatsNewCols(info?: UpdateInfo): string {
-  const launcherItems = info?.launcherNotes?.length ? info.launcherNotes : BUILTIN_WHATS_NEW.launcherNotes
-  const clientItems = info?.clientNotes?.length ? info.clientNotes : BUILTIN_WHATS_NEW.clientNotes
-  const fixesItems = info?.fixes?.length ? info.fixes : BUILTIN_WHATS_NEW.fixes
-  const contributorsItems = info?.contributors?.length ? info.contributors : BUILTIN_WHATS_NEW.contributors
-  return renderWhatsNewColsFromNotes(launcherItems, clientItems, fixesItems, contributorsItems)
+function buildRemoteTimelineItem(track: ReleaseTrack, kind: 'stable' | 'rc'): ReleaseTimelineItem {
+  const entries: ReleaseNoteEntry[] = []
+  for (const s of track.launcherNotes) entries.push({ area: 'Launcher', category: 'improved', text: s })
+  for (const s of track.clientNotes) entries.push({ area: 'Client Runtime', category: 'new', text: s })
+  for (const s of track.fixes) entries.push({ area: 'Fixes', category: 'fixed', text: s })
+  if (!entries.length && track.notes.trim()) {
+    entries.push({ area: 'General', category: 'changed', text: track.notes.trim().slice(0, 600) })
+  }
+  const cleanVer = track.version.replace(/^v/i, '')
+  return {
+    id: `remote-${kind}-${cleanVer}`,
+    version: cleanVer,
+    group: cleanVer.split('.').slice(0, 2).join('.') || '0.1',
+    latest: true,
+    remoteTrack: kind,
+    assetUrl: track.assetUrl,
+    assetSize: track.assetSize,
+    entries,
+  }
 }
 
 function renderWhatsNew(): string {
@@ -4881,48 +5108,71 @@ function renderWhatsNew(): string {
   const clientVer = updateInfo?.clientVersion ?? boot?.clientVersion ?? null
   const isRcChannel = (config.updateChannel || 'stable') === 'rc'
   const chLabel = isRcChannel ? t('Test Builds (RC 1–5)') : t('Stable')
-  const badgeCls = isRcChannel ? 'is-rc' : 'is-stable'
   const busy = isBusyProcess() || runtimeBusy || updateInstalling
 
   const activeTrack = isRcChannel
     ? updateInfo?.rcRelease || updateInfo?.stableRelease
     : updateInfo?.stableRelease || updateInfo?.rcRelease
   const showRemoteUpdate = Boolean(activeTrack?.updateAvailable && activeTrack.assetUrl)
-  const hasRemoteNotes = Boolean(
-    activeTrack &&
-      (activeTrack.launcherNotes.length ||
-        activeTrack.clientNotes.length ||
-        activeTrack.fixes.length ||
-        activeTrack.contributors.length),
-  )
 
-  const statusPill = showRemoteUpdate
-    ? `<span class="hp-tester-pill">${tx('Update Available')}</span>`
-    : updateInfo?.isTester
-      ? `<span class="hp-tester-pill">${tx('Tester Build')}</span>`
-      : `<span class="wn-kind-pill is-stable">${tx('Installed')}</span>`
+  const timeline: ReleaseTimelineItem[] = []
+  if (showRemoteUpdate && activeTrack) {
+    timeline.push(buildRemoteTimelineItem(activeTrack, isRcChannel ? 'rc' : 'stable'))
+  }
+  for (const item of RELEASE_TIMELINE) {
+    timeline.push(
+      timeline.length === 0 ? item : { ...item, latest: timeline.some(tItem => tItem.remoteTrack) ? false : item.latest },
+    )
+  }
 
-  const remoteSummaryParts: string[] = []
-  if (updateInfo?.stableRelease) remoteSummaryParts.push(`GitHub ${t('Stable')}: v${updateInfo.stableRelease.version}`)
-  if (updateInfo?.rcRelease) remoteSummaryParts.push(`GitHub RC: v${updateInfo.rcRelease.version}`)
+  let selectedIndex = timeline.findIndex(item => item.id === selectedReleaseId)
+  if (selectedIndex < 0) {
+    selectedIndex = 0
+    selectedReleaseId = timeline[0].id
+  }
+  const selected = timeline[selectedIndex]
+  const isInstalled = selected.version === version && !selected.remoteTrack
 
-  const cardTitle = showRemoteUpdate && activeTrack
-    ? activeTrack.releaseName || `Hyperport v${activeTrack.version}`
-    : `Hyperport v${version}`
-  const cardSub = showRemoteUpdate && activeTrack
-    ? `v${activeTrack.version}${activeTrack.assetSize ? ` · ${formatBytes(activeTrack.assetSize)}` : ''}`
-    : `${tx('Client')}: ${clientVer ? `v${clientVer}` : t('Not detected')}${remoteSummaryParts.length ? ` · ${remoteSummaryParts.join(' · ')}` : ''}`
+  const counts: Record<ReleaseFilter, number> = {
+    all: selected.entries.length,
+    new: selected.entries.filter(e => e.category === 'new').length,
+    improved: selected.entries.filter(e => e.category === 'improved').length,
+    changed: selected.entries.filter(e => e.category === 'changed').length,
+    fixed: selected.entries.filter(e => e.category === 'fixed').length,
+  }
 
-  const colsHtml = showRemoteUpdate && activeTrack && hasRemoteNotes
-    ? renderWhatsNewColsFromNotes(
-        activeTrack.launcherNotes,
-        activeTrack.clientNotes,
-        activeTrack.fixes,
-        activeTrack.contributors,
-      )
-    : showRemoteUpdate && activeTrack?.notes.trim()
-      ? `<p class="setting-desc">${esc(activeTrack.notes.slice(0, 600))}</p>`
-      : renderWhatsNewCols()
+  const visibleEntries =
+    releaseFilter === 'all' ? selected.entries : selected.entries.filter(e => e.category === releaseFilter)
+
+  const areaOrder: string[] = []
+  const byArea = new Map<string, ReleaseNoteEntry[]>()
+  for (const entry of visibleEntries) {
+    if (!byArea.has(entry.area)) {
+      areaOrder.push(entry.area)
+      byArea.set(entry.area, [])
+    }
+    byArea.get(entry.area)!.push(entry)
+  }
+
+  const groups: string[] = []
+  const byGroup = new Map<string, ReleaseTimelineItem[]>()
+  for (const item of timeline) {
+    if (!byGroup.has(item.group)) {
+      groups.push(item.group)
+      byGroup.set(item.group, [])
+    }
+    byGroup.get(item.group)!.push(item)
+  }
+
+  const catLabels: Record<ReleaseCategory, string> = {
+    new: t('New'),
+    improved: t('Improved'),
+    changed: t('Changed'),
+    fixed: t('Fixed'),
+  }
+
+  const newerItem = selectedIndex > 0 ? timeline[selectedIndex - 1] : null
+  const olderItem = selectedIndex + 1 < timeline.length ? timeline[selectedIndex + 1] : null
 
   return `
     <div class="whatsnew-stack">
@@ -4944,32 +5194,124 @@ function renderWhatsNew(): string {
           <button type="button" class="btn sm primary" data-action="check-update"${updateChecking ? ' disabled' : ''}>
             ${icons.refresh}<span>${tx(updateChecking ? 'Checking…' : 'Check GitHub')}</span>
           </button>
+          <button type="button" class="btn sm" data-action="open-link" data-link="github-releases">${tx('Releases')}</button>
+          ${
+            showRemoteUpdate && activeTrack?.assetUrl
+              ? `<button type="button" class="btn sm primary" data-install-channel="${isRcChannel ? 'rc' : 'stable'}"${busy ? ' disabled' : ''}>
+                  ${icons.download}<span>${tx('Update & Restart')}</span>
+                </button>`
+              : ''
+          }
         </div>
       </section>
 
-      <article class="wn-track-card${isRcChannel ? ' is-rc' : ''}">
-        <div class="wn-track-head">
-          <div>
-            <div class="wn-track-badges">
-              <span class="wn-kind-pill ${badgeCls}">${esc(chLabel)}</span>
-              ${statusPill}
+      <div class="rn-shell">
+        <aside class="rn-sidebar" aria-label="${tx('Release versions')}">
+          ${groups
+            .map(group => {
+              const items = byGroup.get(group)!
+              return `
+                <div class="rn-group-head">${esc(group)} · ${tx('{0} releases', items.length)}</div>
+                <div class="rn-timeline-list">
+                  ${items
+                    .map(
+                      item => `
+                        <button type="button" class="rn-version-btn${item.id === selected.id ? ' is-selected' : ''}" data-rn-version="${esc(item.id)}">
+                          <span class="rn-version-dot"></span>
+                          <span class="rn-version-main">
+                            <span>v${esc(item.version)}</span>
+                            ${item.latest ? `<span class="rn-pill-mini">${tx('Latest')}</span>` : ''}
+                          </span>
+                          <span class="rn-version-count">${item.entries.length}</span>
+                        </button>`,
+                    )
+                    .join('')}
+                </div>`
+            })
+            .join('')}
+        </aside>
+
+        <section class="rn-detail" aria-label="${tx('Release notes details')}">
+          <div class="rn-detail-head">
+            <div class="rn-detail-title-row">
+              <h3 class="rn-detail-version">v${esc(selected.version)}</h3>
+              ${selected.latest ? `<span class="wn-kind-pill is-rc">${tx('Latest')}</span>` : ''}
+              ${isInstalled ? `<span class="wn-kind-pill is-stable">${tx('Installed')}</span>` : ''}
+              ${selected.remoteTrack ? `<span class="hp-tester-pill">${tx('Update Available')}</span>` : ''}
             </div>
-            <div class="wn-track-title">${esc(cardTitle)}</div>
-            <div class="wn-track-sub">${esc(cardSub)}</div>
+            <div class="rn-detail-meta">${tx('{0} changes · {1} areas', selected.entries.length, new Set(selected.entries.map(e => e.area)).size)}</div>
           </div>
-          <div class="wn-track-actions">
-            <button type="button" class="btn sm" data-action="open-link" data-link="github-releases">${tx('Releases')}</button>
+
+          <div class="rn-filter-bar" role="group" aria-label="${tx('Filter changes by category')}">
+            <button type="button" class="rn-filter-pill" data-rn-filter="all" aria-pressed="${releaseFilter === 'all'}">
+              <span>${tx('All')} ${counts.all}</span>
+            </button>
+            ${(['new', 'improved', 'changed', 'fixed'] as ReleaseCategory[])
+              .filter(cat => counts[cat] > 0)
+              .map(
+                cat => `
+                  <button type="button" class="rn-filter-pill" data-rn-filter="${cat}" aria-pressed="${releaseFilter === cat}">
+                    <span class="rn-dot ${cat}"></span>
+                    <span>${esc(catLabels[cat])} ${counts[cat]}</span>
+                  </button>`,
+              )
+              .join('')}
+          </div>
+
+          <div class="rn-area-groups">
             ${
-              showRemoteUpdate && activeTrack?.assetUrl
-                ? `<button type="button" class="btn sm primary" data-install-channel="${isRcChannel ? 'rc' : 'stable'}"${busy ? ' disabled' : ''}>
-                    ${icons.download}<span>${tx('Update & Restart')}</span>
-                  </button>`
-                : ''
+              areaOrder.length
+                ? areaOrder
+                    .map(area => {
+                      const areaItems = byArea.get(area)!
+                      return `
+                        <div class="rn-area-row">
+                          <div class="rn-area-label">${esc(area)}</div>
+                          <div class="rn-area-items">
+                            ${areaItems
+                              .map(
+                                entry => `
+                                  <div class="rn-change-item">
+                                    <span class="rn-change-badge ${entry.category}">
+                                      <span class="rn-dot ${entry.category}"></span>
+                                      <span>${esc(catLabels[entry.category])}</span>
+                                    </span>
+                                    <div class="rn-change-desc">${formatReleaseBulletHtml(entry.text)}</div>
+                                  </div>`,
+                              )
+                              .join('')}
+                          </div>
+                        </div>`
+                    })
+                    .join('')
+                : `<div class="empty-state">${tx('No entries match this filter.')}</div>`
             }
           </div>
-        </div>
-        ${colsHtml}
-      </article>
+
+          ${
+            newerItem || olderItem
+              ? `<div class="rn-pager">
+                  ${
+                    newerItem
+                      ? `<button type="button" class="rn-pager-btn" data-rn-version="${esc(newerItem.id)}">
+                          <small>${tx('Newer')}</small>
+                          <strong>← v${esc(newerItem.version)}</strong>
+                        </button>`
+                      : '<span></span>'
+                  }
+                  ${
+                    olderItem
+                      ? `<button type="button" class="rn-pager-btn next" data-rn-version="${esc(olderItem.id)}">
+                          <small>${tx('Older')}</small>
+                          <strong>v${esc(olderItem.version)} →</strong>
+                        </button>`
+                      : ''
+                  }
+                </div>`
+              : ''
+          }
+        </section>
+      </div>
     </div>`
 }
 
@@ -5198,6 +5540,24 @@ function wireEvents(): void {
         if (tab === 'WhatsNew') renderPane()
         if (tab === 'Settings' && settingsTab === 'game') drawSettingsTabContent()
         void checkForUpdates(false)
+      } else if (button.dataset.rnVersion) {
+        selectedReleaseId = button.dataset.rnVersion
+        releaseFilter = 'all'
+        if (tab === 'WhatsNew') renderPane()
+      } else if (button.dataset.rnFilter) {
+        const nextFilter = button.dataset.rnFilter as ReleaseFilter
+        if (nextFilter === 'all' || nextFilter === 'new' || nextFilter === 'improved' || nextFilter === 'changed' || nextFilter === 'fixed') {
+          releaseFilter = nextFilter
+          if (tab === 'WhatsNew') renderPane()
+        }
+      } else if (button.dataset.creditsView) {
+        creditsSubTab = button.dataset.creditsView === 'licenses' ? 'licenses' : 'credits'
+        if (tab === 'Credits') {
+          if (creditsSubTab === 'credits' && githubStats === null && !githubStatsLoading) {
+            void refreshGithubStats(false)
+          }
+          renderPane()
+        }
       } else if (button.dataset.jumpSettings) {
         capturingBind = null
         settingsTab = button.dataset.jumpSettings as SettingsTab
@@ -5438,6 +5798,18 @@ function wireEvents(): void {
         if (token) commitCapturedKey(token)
         return
       }
+      if (event.key === 'F11') {
+        event.preventDefault()
+        void (async () => {
+          try {
+            const win = getCurrentWindow()
+            await win.setFullscreen(!(await win.isFullscreen()))
+          } catch {
+            // Ignore outside Tauri window context
+          }
+        })()
+        return
+      }
       if (event.key === 'Escape' && paletteOpen) {
         event.preventDefault()
         setPaletteOpen(false)
@@ -5516,14 +5888,24 @@ function wireEvents(): void {
     void refreshSettings()
   })
 
-  window.setInterval(() => {
+  document.addEventListener('visibilitychange', () => {
     if (!document.hidden && (tab === 'Settings' || tab === 'Play')) {
       void refreshSettings()
     }
-  }, 2500)
+  })
+
+  let lastBackgroundPoll = 0
+  window.setInterval(() => {
+    if (document.hidden || (tab !== 'Settings' && tab !== 'Play')) return
+    const now = Date.now()
+    const interval = process?.active ? 2500 : 1000
+    if (now - lastBackgroundPoll < interval) return
+    lastBackgroundPoll = now
+    void refreshSettings()
+  }, 1000)
 
   window.setInterval(() => {
-    if (!process?.active || !telemetry.startedAt) return
+    if (document.hidden || !process?.active || !telemetry.startedAt) return
     updateTopbarLiveChip()
     updateHeroLiveReadout()
     updateShaderDrawer()
@@ -5641,6 +6023,7 @@ function mountShell(): void {
           </button>
           <div class="hp-win-controls" aria-label="${tx('Window controls')}">
             <button type="button" class="win-btn" data-action="win-min" title="${tx('Minimize')}" aria-label="${tx('Minimize window')}">${icons.winMin}</button>
+            <button type="button" class="win-btn" id="win-max-btn" data-action="win-max" title="${tx('Maximize')}" aria-label="${tx('Maximize window')}">${icons.winMax}</button>
             <button type="button" class="win-btn close" data-action="win-close" title="${tx('Close')}" aria-label="${tx('Close window')}">${icons.winClose}</button>
           </div>
         </div>
@@ -5825,8 +6208,10 @@ async function main(): Promise<void> {
       if (logLines.length > MAX_LOG_LINES) {
         logLines.splice(0, logLines.length - MAX_LOG_LINES)
       }
-      updateConsoleFilterCounts()
-      if (tab === 'Console') appendConsoleLines(stamped)
+      if (tab === 'Console') {
+        scheduleConsoleFilterCounts()
+        appendConsoleLines(stamped)
+      }
     }),
     listen<RuntimeProgress>('runtime-progress', ({ payload }) => {
       runtimeProgress = payload

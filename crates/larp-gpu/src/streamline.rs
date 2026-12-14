@@ -53,11 +53,23 @@ const FEATURE_DLSS_G: u32 = 1000;
 
 /// `PreferenceFlags`.
 const DISABLE_CL_STATE_TRACKING: u64 = 1 << 0;
+const ALLOW_OTA: u64 = 1 << 3;
 const USE_MANUAL_HOOKING: u64 = 1 << 2;
+const LOAD_DOWNLOADED_PLUGINS: u64 = 1 << 6;
 /// Needed for slSetTagForFrame (tags by frame token); without it every tag is refused.
 const USE_FRAME_BASED_RESOURCE_TAGGING: u64 = 1 << 7;
 /// `PreferenceFlags::eDisableDebugText`: keep Streamline's on-screen debug text off.
 const DISABLE_DEBUG_TEXT: u64 = 1 << 8;
+
+fn allow_ota_flags() -> u64 {
+    let disabled = std::env::var_os("LARP_STREAMLINE_OTA")
+        .is_some_and(|v| v == "0" || v.eq_ignore_ascii_case("off") || v.eq_ignore_ascii_case("false"));
+    if !disabled && mfg_unlocker_loaded() {
+        ALLOW_OTA | LOAD_DOWNLOADED_PLUGINS
+    } else {
+        0
+    }
+}
 
 const RESULT_OK: i32 = 0;
 /// `sl::Result::eWarnOutOfVRAM` in Streamline v2.14.16 (`sl_result.h`: 39; 24 is `eErrorExceptionHandler`).
@@ -652,8 +664,11 @@ fn load(device: &ID3D12Device) -> Result<Api, String> {
         allocate_callback: std::ptr::null(),
         release_callback: std::ptr::null(),
         log_message_callback: Some(log_message),
-        // No over-the-air updates: only the signed files in the folder.
-        flags: USE_MANUAL_HOOKING | DISABLE_CL_STATE_TRACKING | USE_FRAME_BASED_RESOURCE_TAGGING | DISABLE_DEBUG_TEXT,
+        flags: USE_MANUAL_HOOKING
+            | DISABLE_CL_STATE_TRACKING
+            | USE_FRAME_BASED_RESOURCE_TAGGING
+            | DISABLE_DEBUG_TEXT
+            | allow_ota_flags(),
         features_to_load: features.as_ptr(),
         num_features_to_load: features.len() as u32,
         application_id: 0,
@@ -1062,7 +1077,7 @@ pub(crate) fn dlssg_rearm(count: u32) -> Option<u32> {
     // next present retries instead of reporting a cache hit.
     GIVEN.store(0, Relaxed);
     dlssg(false, 1)?;
-    let requested = count.clamp(1, 3);
+    let requested = count.clamp(1, 5);
     let cap = STEPPED_DOWN_MAX.load(Relaxed);
     Some(if cap > 0 { requested.min(cap) } else { requested })
 }

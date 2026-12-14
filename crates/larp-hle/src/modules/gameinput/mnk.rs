@@ -47,6 +47,10 @@ pub(crate) fn set_capturing_rebind(on: bool) {
     REBIND_MOUSE_VK.store(0, Relaxed);
 }
 
+pub(crate) fn capturing_rebind() -> bool {
+    REBIND_CAPTURING.load(Acquire)
+}
+
 pub(crate) fn take_rebind_mouse_vk() -> Option<u8> {
     match REBIND_MOUSE_VK.swap(0, Acquire) {
         0 => None,
@@ -378,6 +382,7 @@ pub(crate) const CONTROLS: &[ControlMeta] = &[
     ControlMeta { key: "LookDown", aliases: &[], label: "Right Stick Down (Minigame)", about: "Keyboard Right Stick down fallback (hotwiring/lockpicking).", default_text: "K" },
     ControlMeta { key: "LookLeft", aliases: &[], label: "Right Stick Left (Minigame)", about: "Keyboard Right Stick left fallback (hotwiring/lockpicking).", default_text: "J" },
     ControlMeta { key: "LookRight", aliases: &[], label: "Right Stick Right (Minigame)", about: "Keyboard Right Stick right fallback (hotwiring/lockpicking).", default_text: "L" },
+    ControlMeta { key: "Screenshot", aliases: &["screenshot"], label: "Take Screenshot", about: "Saves a full-resolution lossless PNG screenshot (default F3).", default_text: "F3" },
 ];
 
 // Native look's default when a live edit removes AimSensitivity.
@@ -386,7 +391,7 @@ const DEFAULT_AIM_SENSITIVITY: f32 = 0.0015;
 const DEFAULT_BINDINGS_INI: &str = "\
 # Save to reload bindings while playing, or use F10 -> Controls.
 # Restart to change Enabled, NativeAim, MenuMouse or prompt icons.
-# Live hotkeys: F5 = on-foot mode, F6 = cursor lock, F8 = auto-center, [/] = AimSensitivity
+# Live hotkeys: F3 = screenshot, F5 = on-foot mode, F6 = cursor lock, F8 = auto-center, [/] = AimSensitivity
 Sensitivity = 0.135
 NativeAim = 1
 AimSensitivity = 0.0015
@@ -435,6 +440,7 @@ LookUp = I
 LookDown = K
 LookLeft = J
 LookRight = L
+Screenshot = F3
 ";
 
 /// The native look's settings; `None` while mouse and keyboard is off.
@@ -491,6 +497,8 @@ struct Bindings {
     /// Modifier held under `NativeAim = 1` to steer the analog Right Stick with the mouse
     /// (carjacking / lockpicking / fishing; default Alt).
     right_stick_mouse: u8,
+    /// Full-resolution PNG screenshot hotkey(s) (default `VK_F3`).
+    screenshot: Vec<u8>,
 }
 
 impl Bindings {
@@ -508,6 +516,7 @@ impl Bindings {
             || self.aircraft_yaw_left == vk
             || self.aircraft_yaw_right == vk
             || self.right_stick_mouse == vk
+            || self.screenshot.contains(&vk)
             || self.native_actions.headlights == vk
             || self.native_actions.quick_throw == vk
             || self.native_actions.switch_shoulder == vk
@@ -557,6 +566,7 @@ fn key(name: &str) -> Option<u8> {
         "DOWN" | "ARROW_DOWN" => 40,
         "INSERT" | "INS" => 0x2D,
         "DELETE" | "DEL" => 0x2E,
+        "PRINTSCREEN" | "PRTSC" => 0x2C,
         "NUM0" | "NUMPAD0" => 0x60,
         "NUM1" | "NUMPAD1" => 0x61,
         "NUM2" | "NUMPAD2" => 0x62,
@@ -631,6 +641,7 @@ pub(crate) fn vk_name(vk: u8) -> String {
         40 => "Down".to_owned(),
         0x2D => "Insert".to_owned(),
         0x2E => "Delete".to_owned(),
+        0x2C => "PrintScreen".to_owned(),
         0x60..=0x69 => format!("Num{}", vk - 0x60),
         0x70..=0x7B => format!("F{}", vk - 0x6F),
         0xBA => "Semicolon".to_owned(),
@@ -712,6 +723,7 @@ fn parse_bindings(file: &str, live: bool) -> Result<Bindings, String> {
         aircraft_yaw_left: b'Q',
         aircraft_yaw_right: b'E',
         right_stick_mouse: 0x12,
+        screenshot: vec![0x72],
     };
     let mut focus_explicit = false;
     for (i, line) in file.trim_start_matches('\u{FEFF}').lines().enumerate() {
@@ -833,6 +845,14 @@ fn parse_bindings(file: &str, live: bool) -> Result<Bindings, String> {
         }
         if out.eq_ignore_ascii_case("RightStickMouse") || out.eq_ignore_ascii_case("right_stick_mouse") {
             b.right_stick_mouse = if is_unbound(input) { 0 } else { key(input).ok_or_else(err)? };
+            continue;
+        }
+        if out.eq_ignore_ascii_case("Screenshot") {
+            b.screenshot = if is_unbound(input) {
+                Vec::new()
+            } else {
+                input.split(',').map(|k| key(k).ok_or_else(err)).collect::<Result<Vec<_>, _>>()?
+            };
             continue;
         }
         let target_is_sprint = out.eq_ignore_ascii_case("Sprint");
@@ -1288,6 +1308,27 @@ pub(crate) fn set_vehicle_auto_center_mode(mode: AutoCenterMode) -> Result<PathB
 
 pub(crate) fn native_actions_enabled() -> bool {
     load_bindings().is_some_and(|b| b.native_actions.enabled)
+}
+
+/// Active virtual-key bindings for full-resolution PNG screenshots (`F3` by default).
+/// Works even when keyboard & mouse gameplay emulation (`Enabled = 0`) is off.
+pub(crate) fn screenshot_vks() -> Vec<u8> {
+    if let Some(b) = load_bindings() {
+        return b.screenshot.clone();
+    }
+    static FALLBACK: OnceLock<Vec<u8>> = OnceLock::new();
+    FALLBACK
+        .get_or_init(|| {
+            let (path, exists) = configured_path();
+            if exists
+                && let Ok(text) = std::fs::read_to_string(&path)
+                && let Ok(b) = parse(&text)
+            {
+                return b.screenshot;
+            }
+            vec![0x72]
+        })
+        .clone()
 }
 
 pub(crate) fn set_native_actions_enabled(on: bool) -> Result<PathBuf, String> {

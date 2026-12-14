@@ -7,8 +7,10 @@ const HEADER: &str = "// GTA VI ultrawide options for VIctory. Edit, save, then 
 // This file is created once; updates only add options that are missing, they never change your values.
 ";
 
+pub const SAFEZONE_VANILLA_MIN: f64 = 0.93;
+
 /// (first key, text): one block per option, so an older file can be topped up with the ones it lacks.
-const BLOCKS: [(&str, &str); 10] = [
+const BLOCKS: [(&str, &str); 11] = [
     ("auto_res", "
 // Automatic resolution: true = while res_x and res_y below are empty, use the monitor's own resolution (the HUD
 // and menus scale to it). false or empty = off (the game keeps its own resolution).
@@ -47,6 +49,13 @@ hud_scale =
 // Loading screen artwork on screens that are not 16:9. fit = the whole picture with black bars at the sides,
 // fill = the game's own way (zoomed to fill the screen, top and bottom cut off). Empty = fit.
 loading_art = fit
+"),
+    ("safezone_min_x", "
+// Safe zone slider minimums (0.1 - 0.93). Lowers the in-game Settings -> Display -> Safe Zone floor from 0.93
+// independently per axis (e.g. safezone_min_x = 0.5 allows centering the HUD to 16:9 on 32:9, 0.25 on 64:9).
+// Leave empty to keep the game's 0.93 floor on that axis.
+safezone_min_x =
+safezone_min_y =
 "),
     ("disable_upscaling", "
 // Turn off upscaling so the game renders at full native resolution (sharper, heavier on the GPU):
@@ -149,6 +158,8 @@ pub struct Options {
     pub auto_res: bool,
     pub fov: Option<f64>,
     pub hud_scale: Option<f64>,
+    pub safezone_min_x: Option<f64>,
+    pub safezone_min_y: Option<f64>,
     pub disable_upscaling: DisableUpscaling,
     pub ignore_gamever: bool,
     pub borderless: Borderless,
@@ -252,6 +263,8 @@ fn parse(text: &str) -> Options {
     let fov = number(text, "fov_scale", 0.5, 2.0).filter(|f| (f - 1.0).abs() > 1e-6);
     // below 0.8 menu panels shrink but their text doesn't (pause labels get cut off)
     let hud_scale = number(text, "hud_scale", 0.8, 2.0);
+    let safezone_min_x = number(text, "safezone_min_x", 0.1, SAFEZONE_VANILLA_MIN);
+    let safezone_min_y = number(text, "safezone_min_y", 0.1, SAFEZONE_VANILLA_MIN);
     let (auto_res, ignore_gamever) = (on("auto_res"), on("ignore_gamever"));
     let disable_upscaling = match value(text, if has_key(text, "disable_upscaling") { "disable_upscaling" } else { "disable_fsr" })
         .map(|v| v.to_ascii_lowercase())
@@ -270,7 +283,19 @@ fn parse(text: &str) -> Options {
             false
         }
     };
-    Options { res, auto_res, fov, hud_scale, disable_upscaling, ignore_gamever, borderless, loading_fill, hosted: false }
+    Options {
+        res,
+        auto_res,
+        fov,
+        hud_scale,
+        safezone_min_x,
+        safezone_min_y,
+        disable_upscaling,
+        ignore_gamever,
+        borderless,
+        loading_fill,
+        hosted: false,
+    }
 }
 
 #[cfg(test)]

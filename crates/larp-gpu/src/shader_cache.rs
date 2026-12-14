@@ -25,17 +25,23 @@ use larp_shader::resource::RootIndexedView;
 use larp_shader::{HwStage, RootType};
 
 static CACHE: OnceLock<Cache> = OnceLock::new();
+static SHADER_DIR: OnceLock<PathBuf> = OnceLock::new();
 static HITS: AtomicU64 = AtomicU64::new(0);
 static MISSES: AtomicU64 = AtomicU64::new(0);
 
 /// Keeps translated shaders in `dir` from now on.
 pub fn use_shader_cache(dir: PathBuf) {
+    let _ = SHADER_DIR.set(dir.clone());
     match Cache::open(dir) {
         Ok(cache) => {
             let _ = CACHE.set(cache);
         }
         Err(e) => tracing::warn!(error = %e, "shader cache: cannot be opened, every shader is translated afresh"),
     }
+}
+
+pub(crate) fn dir() -> Option<&'static PathBuf> {
+    SHADER_DIR.get()
 }
 
 /// Shaders found in the cache and translated since the start.
@@ -191,6 +197,11 @@ fn build() -> &'static [u8; 32] {
         // And whether the host is NVIDIA's, whose graphics stages read user
         // data at rows the driver cannot know (`larp_shader::emit::USER_ZERO`).
         hash.update(&[u8::from(larp_shader::emit::host_nvidia())]);
+        hash.update(&[
+            u8::from(larp_shader::emit::host_is_amd()),
+            u8::from(larp_shader::emit::host_is_rdna4()),
+            u8::from(larp_shader::emit::host_is_intel()),
+        ]);
         // So are the switches a translation reads: without them here a
         // run with a translator switch set is served the translations an
         // earlier run of the same executable cached with the switch unset.
@@ -456,6 +467,7 @@ fn cached(
             let (counter, what) = if converter.ran.load(Ordering::Relaxed) {
                 (&MISSES, "translated and cached")
             } else {
+                crate::cacheprune::touch_if_stale(&path);
                 (&HITS, "from the cache")
             };
             counter.fetch_add(1, Ordering::Relaxed);

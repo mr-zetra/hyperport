@@ -81,13 +81,21 @@ fn entries() -> Option<&'static Path> {
     Some(
         ENTRIES
             .get_or_init(|| {
-                if crate::pix::capturing() {
+                let entries = if crate::pix::capturing() {
                     dir.join("blobs-pix")
                 } else if let Some(host) = vkd3d_host() {
                     dir.join(format!("blobs-{host}"))
                 } else {
                     dir.join("blobs")
-                }
+                };
+                crate::cacheprune::spawn_background(
+                    dir.clone(),
+                    Some(entries.clone()),
+                    !crate::host::on_wine(),
+                    crate::shader_cache::dir().cloned(),
+                    None,
+                );
+                entries
             })
             .as_path(),
     )
@@ -1098,6 +1106,7 @@ pub(crate) fn save_soon() {
 /// At the end (`end_title`): waits up to 2 s for the
 /// writer's queue to be written, then says the counts.
 pub(crate) fn end() {
+    crate::cacheprune::stop();
     let (lock, done) = &FLUSH;
     let held = lock.lock().unwrap_or_else(|e| e.into_inner());
     drop(

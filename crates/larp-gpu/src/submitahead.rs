@@ -232,6 +232,8 @@ fn run(work: Work) {
 fn worker() {
     WORKER.set(true);
     crate::host::frame_thread();
+    crate::host::disable_thread_power_throttling();
+    let _mmcss = crate::host::boost_mmcss_games();
     // Match the title's submit thread priority so queued submissions are not delayed behind bulk workers.
     // SAFETY: GetCurrentThread returns a valid pseudo-handle for this thread.
     unsafe {

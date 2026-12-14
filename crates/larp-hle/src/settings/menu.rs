@@ -259,6 +259,7 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
         if s.menu.open {
             close(s);
         } else {
+            super::sync_from_disk_locked(s);
             s.menu.open = true;
             s.menu.swallow = false;
             show(s);
@@ -272,6 +273,7 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
         s.menu.swallow = false;
         return false;
     }
+    let disk_updated = super::sync_poll_due() && super::sync_from_disk_locked(s);
     let now = Instant::now();
     let mut act = pressed;
     match s.menu.repeat {
@@ -291,6 +293,8 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
         if s.menu.open {
             show(s);
         }
+    } else if disk_updated {
+        show(s);
     }
     true
 }
@@ -591,6 +595,7 @@ fn act_on(s: &mut State, act: u32) {
 /// The file's value of option `o` becomes `to`: written to the file at
 /// once, and given to the title at once or at the next start.
 fn change(s: &mut State, o: usize, to: Pick) {
+    super::sync_from_disk_locked(s);
     let opt = &mut s.opts[o];
     if opt.wanted == to {
         return;
@@ -600,7 +605,10 @@ fn change(s: &mut State, o: usize, to: Pick) {
     let text = to.map_or("default", |i| def.choices[i].text);
     s.file.set(def.key, text, def.page);
     let saved = match save(&s.path, &s.file.text()) {
-        Ok(()) => format!("written to {}", s.path.display()),
+        Ok(()) => {
+            s.disk_stamp = super::disk_stamp(&s.path);
+            format!("written to {}", s.path.display())
+        }
         Err(e) => format!("not written to {} ({e})", s.path.display()),
     };
     let opt = &mut s.opts[o];

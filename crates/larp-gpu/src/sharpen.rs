@@ -576,6 +576,7 @@ pub fn status() -> String {
         }
         crate::dlss::DLSS => format!("{} on DLSS's picture.", mode().label()),
         crate::dlss::FSR => "FSR's own sharpening (RCAS).".to_owned(),
+        crate::dlss::XESS => format!("{} on XeSS's picture.", mode().label()),
         _ => "The title's own upscaler is not sharpened.".to_owned(),
     }
 }

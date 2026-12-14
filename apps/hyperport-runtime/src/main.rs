@@ -320,7 +320,7 @@ fn main() -> Result<()> {
             );
             Ok(())
         }
-        Command::Gpu => match larp_gpu::adapter::select_geforce() {
+        Command::Gpu => match larp_gpu::adapter::select_best_gpu() {
             Some(adapter) => {
                 println!(
                     "{}\nPCI vendor: {:#06x}\nPCI device: {:#06x}\nDedicated VRAM: {} bytes ({} MiB)\nLUID: {:#010x}:{:#010x}",

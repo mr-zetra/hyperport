@@ -15,12 +15,13 @@ mod updater;
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Context, Result, ensure};
 use config::{Config, LaunchOptions, validate_path};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use settings::Values;
 use tauri::{AppHandle, Manager, State, WindowEvent, async_runtime};
 
@@ -459,6 +460,7 @@ async fn import_vodka_data(
 /// Community links the launcher may open. Only these fixed URLs are accepted.
 const COMMUNITY_LINKS: &[(&str, &str)] = &[
     ("support-zetra", "https://ko-fi.com/zetrax472"),
+    ("get-game", "https://gtahub.st/a/ddls"),
     ("github", "https://github.com/mr-zetra/hyperport"),
     ("github-releases", "https://github.com/mr-zetra/hyperport/releases"),
     ("github-issues", "https://github.com/mr-zetra/hyperport/issues/new"),
@@ -472,6 +474,9 @@ const COMMUNITY_LINKS: &[(&str, &str)] = &[
     ("minixs-repo", "https://github.com/Androtim/MiniXS"),
     ("minixs-launcher-repo", "https://github.com/Androtim/MiniXS-Launcher"),
     ("portwatch", "https://portwatch-vi.xyz/"),
+    ("tech-dlss", "https://www.nvidia.com/en-in/geforce/technologies/dlss/"),
+    ("tech-fsr", "https://www.amd.com/en/products/graphics/technologies/fidelityfx/super-resolution.html"),
+    ("tech-xess", "https://www.corsair.com/us/en/explorer/gamer/gaming-pcs/what-is-intel-xess/"),
     ("mod-worldsmith", "https://gitlab.com/WorldSmithVI/WorldSmithTrainerVI"),
     ("mod-achievements", "https://github.com/Sumo1433/SumoNoir-Achievements"),
     ("mod-menyoo", "https://github.com/joeplenty/menyoo-dx12"),
@@ -937,6 +942,214 @@ fn import_saves(state: State<'_, Launcher>, source: PathBuf, data_dir: PathBuf) 
     reply(save_import::import_saves(&source, &data_dir))
 }
 
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GithubCommunityStats {
+    stargazers_count: u64,
+    forks_count: u64,
+    total_downloads: u64,
+    release_count: u64,
+    latest_tag: Option<String>,
+    fetched_at_epoch: u64,
+    online: bool,
+}
+
+#[derive(Deserialize)]
+struct GhRepoStats {
+    #[serde(default)]
+    stargazers_count: u64,
+    #[serde(default)]
+    forks_count: u64,
+}
+
+#[derive(Deserialize)]
+struct GhReleaseStatsAsset {
+    #[serde(default)]
+    download_count: u64,
+}
+
+#[derive(Deserialize)]
+struct GhReleaseStats {
+    #[serde(default)]
+    tag_name: String,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    assets: Vec<GhReleaseStatsAsset>,
+}
+
+static GITHUB_STATS_CACHE: OnceLock<Mutex<Option<(Instant, GithubCommunityStats)>>> = OnceLock::new();
+
+fn fetch_github_community_stats_blocking() -> GithubCommunityStats {
+    let cache = GITHUB_STATS_CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = cache.lock()
+        && let Some((at, ref cached)) = *guard
+        && cached.online
+        && at.elapsed() < Duration::from_secs(300)
+    {
+        return cached.clone();
+    }
+
+    let now_epoch = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+
+    let mut stats = GithubCommunityStats {
+        stargazers_count: 0,
+        forks_count: 0,
+        total_downloads: 0,
+        release_count: 0,
+        latest_tag: None,
+        fetched_at_epoch: now_epoch,
+        online: false,
+    };
+
+    let Ok(client) = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .user_agent(concat!("HyperportLauncher/", env!("CARGO_PKG_VERSION")))
+        .build()
+    else {
+        return stats;
+    };
+
+    if let Ok(resp) = client
+        .get(format!("https://api.github.com/repos/{}", updater::REPO))
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        && resp.status().is_success()
+        && let Ok(repo) = serde_json::from_reader::<_, GhRepoStats>(resp)
+    {
+        stats.stargazers_count = repo.stargazers_count;
+        stats.forks_count = repo.forks_count;
+        stats.online = true;
+    }
+
+    if let Ok(resp) = client
+        .get(format!("https://api.github.com/repos/{}/releases?per_page=50", updater::REPO))
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        && resp.status().is_success()
+        && let Ok(releases) = serde_json::from_reader::<_, Vec<GhReleaseStats>>(resp)
+    {
+        stats.online = true;
+        for release in releases.into_iter().filter(|r| !r.draft) {
+            stats.release_count += 1;
+            if stats.latest_tag.is_none() && !release.tag_name.is_empty() {
+                stats.latest_tag = Some(release.tag_name);
+            }
+            for asset in release.assets {
+                stats.total_downloads += asset.download_count;
+            }
+        }
+    }
+
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some((Instant::now(), stats.clone()));
+    }
+    stats
+}
+
+#[tauri::command]
+async fn get_github_community_stats() -> Reply<GithubCommunityStats> {
+    async_runtime::spawn_blocking(fetch_github_community_stats_blocking)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+fn clear_dir_tree(dir: &Path) -> Result<usize> {
+    if !dir.exists() {
+        return Ok(0);
+    }
+    let mut removed = 0usize;
+    for entry in fs::read_dir(dir).with_context(|| format!("Reading {}", dir.display()))? {
+        let entry = entry?;
+        let path = entry.path();
+        if path.is_dir() {
+            fs::remove_dir_all(&path).with_context(|| format!("Removing {}", path.display()))?;
+        } else {
+            fs::remove_file(&path).with_context(|| format!("Removing {}", path.display()))?;
+        }
+        removed += 1;
+    }
+    Ok(removed)
+}
+
+#[tauri::command]
+fn clear_shader_cache(state: State<'_, Launcher>, config: Config) -> Reply<String> {
+    let _operation = state
+        .operations
+        .try_lock()
+        .map_err(|_| "Another launcher operation is in progress".to_owned())?;
+    if state.runner.busy() {
+        return Err("Stop the current process before clearing shader caches.".into());
+    }
+    reply((|| {
+        config.validate()?;
+        let cache_dir = &config.paths.cache_dir;
+        ensure!(!cache_dir.as_os_str().is_empty(), "Cache directory is not set");
+        let mut cleared = 0usize;
+        for sub in ["shaders", "dxil"] {
+            cleared += clear_dir_tree(&cache_dir.join(sub))?;
+        }
+        if cache_dir.is_dir() {
+            for entry in fs::read_dir(cache_dir)? {
+                let entry = entry?;
+                let path = entry.path();
+                let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+                if path.is_file()
+                    && (name.contains("shader") || name.ends_with(".dxil") || name.ends_with(".bin") || name.ends_with(".cache"))
+                {
+                    fs::remove_file(&path)?;
+                    cleared += 1;
+                }
+            }
+        }
+        ensure_launcher_dirs(&state.base)?;
+        for sub in ["shaders/translated", "shaders/replacement", "shaders/compiled"] {
+            let _ = fs::create_dir_all(cache_dir.join(sub));
+        }
+        Ok(format!(
+            "Cleared {cleared} shader cache item(s). Saves, mods, and GTA VI files remain untouched; shaders will re-prepare cleanly on next launch."
+        ))
+    })())
+}
+
+#[tauri::command]
+fn clear_all_cache(state: State<'_, Launcher>, config: Config) -> Reply<String> {
+    let _operation = state
+        .operations
+        .try_lock()
+        .map_err(|_| "Another launcher operation is in progress".to_owned())?;
+    if state.runner.busy() {
+        return Err("Stop the current process before clearing caches.".into());
+    }
+    reply((|| {
+        config.validate()?;
+        let cache_dir = &config.paths.cache_dir;
+        ensure!(!cache_dir.as_os_str().is_empty(), "Cache directory is not set");
+        let mut cleared = clear_dir_tree(cache_dir)?;
+        let prev_log = state.base.join("logs").join("launcher.prev.log");
+        if prev_log.is_file() && fs::remove_file(&prev_log).is_ok() {
+            cleared += 1;
+        }
+        ensure_launcher_dirs(&state.base)?;
+        for sub in [
+            "shaders/translated",
+            "shaders/replacement",
+            "shaders/compiled",
+            "pipelines/graphics",
+            "pipelines/compute",
+            "directstorage",
+        ] {
+            let _ = fs::create_dir_all(cache_dir.join(sub));
+        }
+        Ok(format!(
+            "Cleared {cleared} cache & pipeline item(s). Saves, bindings, mods, and GTA VI files remain untouched."
+        ))
+    })())
+}
+
 #[tauri::command]
 fn open_link(name: String) -> Reply<()> {
     reply((|| {
@@ -970,6 +1183,25 @@ fn open_logs(state: State<'_, Launcher>) -> Reply<()> {
             .arg(logs)
             .spawn()
             .context("Opening the logs folder")?;
+        Ok(())
+    })())
+}
+
+#[tauri::command]
+fn open_screenshots(state: State<'_, Launcher>) -> Reply<()> {
+    reply((|| {
+        let cfg = Config::load(&state.base).unwrap_or_else(|_| Config::initial(&state.base));
+        let data = config::data_dir(&cfg.paths.data_dir)?;
+        let screenshots = data.join("screenshots");
+        fs::create_dir_all(&screenshots).context("Creating the screenshots folder")?;
+        let explorer = std::env::var_os("WINDIR")
+            .map(PathBuf::from)
+            .context("The Windows folder could not be located")?
+            .join("explorer.exe");
+        process::command(explorer)
+            .arg(screenshots)
+            .spawn()
+            .context("Opening the screenshots folder")?;
         Ok(())
     })())
 }
@@ -1052,7 +1284,7 @@ fn main() {
             });
             let window = &app.config().app.windows[0];
             tauri::WebviewWindowBuilder::from_config(app, window)?
-                .maximizable(false)
+                .maximizable(true)
                 .fullscreen(false)
                 .data_directory(webview_data)
                 .build()?;
@@ -1100,7 +1332,11 @@ fn main() {
             validate_game,
             import_vodka_data,
             open_logs,
+            open_screenshots,
             open_link,
+            get_github_community_stats,
+            clear_shader_cache,
+            clear_all_cache,
             pc_checks,
             pc_fix,
             find_saves,
