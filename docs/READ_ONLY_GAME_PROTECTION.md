@@ -5,12 +5,12 @@ Hyperport treats the user's GTA VI installation directory (`<game-dir>`) and tit
 ## Enforcement Mechanisms
 
 1. **Path Policy Guard (`crates/larp-core/src/policy.rs`):**
-   - `ensure_outside_game_dir()` validates that runtime cache, save data, logs, reports, backups, and temporary directories are never located inside or beneath the active game folder.
-2. **Per-User Isolated Root (`%APPDATA%\Zetra\Launcher\`):**
-   - All mutable files (`config/`, `profiles/`, `cache/`, `logs/`, `reports/`, `temp/`, `backups/`, `bindings.ini`) live under `%APPDATA%\Zetra\Launcher\` (or portable folder only when `hyperport-portable.txt` is explicitly placed next to the executable outside any game folder).
+   - `ensure_outside_game_dir()` blocks caches, save data, logs, reports, screenshots, backups, and temporary files from being placed inside or beneath the active game directory.
+2. **Per-User Isolated Storage (`%APPDATA%\Zetra\Launcher\`):**
+   - All mutable runtime/launcher files (`config/`, `profiles/`, `cache/`, `logs/`, `reports/`, `temp/`, `backups/`, `mods/`, `bindings.ini`) live under `%APPDATA%\Zetra\Launcher\` (or an external user-selected cache directory, or portable mode when `hyperport-portable.txt` sits next to the launcher outside any game folder).
 3. **Mouse & Keyboard Bindings Protection (`crates/larp-hle/src/modules/gameinput/mnk.rs` & `launcher/src-tauri/src/process.rs`):**
-   - Existing `bindings.ini` in the game folder is only ever read (never written or auto-created). Any generated or edited `bindings.ini` is stored inside Hyperport's Zetra data directory.
+   - Any existing `bindings.ini` in the game folder is only ever read; all saved edits and generated keybinds (such as `Screenshot = F3`) write exclusively inside Hyperport's Zetra config directory.
 4. **Before/After Launch Hash Verification (`apps/hyperport-runtime/src/run.rs`):**
-   - `Hyperport.exe` computes the BLAKE3 hash of the title executable before launching and checks it again on clean exit.
-5. **Safe Legacy Data Import (`apps/hyperport-runtime/src/vodka_import.rs`):**
-   - Importing saves or configs from `<source-dir>` performs strictly read-only reads on the source folder and writes only to Hyperport's Zetra directory.
+   - `Hyperport.exe` computes and logs the BLAKE3 hash of the title executable on startup without modifying any files inside `<game-dir>`.
+5. **Safe Save & Cache Imports (`launcher/src-tauri/src/save_import.rs`):**
+   - Legacy save/data imports validate containers, perform copy-only reads from source paths, and preserve automatic backups before replacing existing saves.

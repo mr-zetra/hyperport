@@ -24,5 +24,4 @@ Tauri v2 desktop launcher (HyperportLauncher.exe) engineered by Zetra
    multi-frame-generation unlock integration.
 
 Upstream copyright notices and third-party license texts are preserved in
-LICENSE, THIRD_PARTY_NOTICES.md, SOURCE_PROVENANCE.md, UPSTREAM_MANIFEST.md,
-and third-party/.
+LICENSE, THIRD_PARTY_NOTICES.md, and third-party/.

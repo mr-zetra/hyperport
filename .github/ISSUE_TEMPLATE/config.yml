@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: GitHub Releases & Downloads
+    url: https://github.com/mr-zetra/hyperport/releases
+    about: Download the latest Stable or Test Release ZIP and check SHA256SUMS.txt

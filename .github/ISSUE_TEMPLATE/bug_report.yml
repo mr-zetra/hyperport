@@ -1,0 +1,40 @@
+name: Bug Report
+description: Report a crash, rendering bug, upscaler issue, or launcher problem
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please fill in your Hyperport version, hardware specs, and attach redacted logs (use **Console → Export ZIP** in Hyperport Launcher).
+        Never attach copyrighted game files or personal credentials.
+  - type: input
+    id: version
+    attributes:
+      label: Hyperport Version
+      placeholder: e.g., v0.1.5
+    validations:
+      required: true
+  - type: textarea
+    id: system
+    attributes:
+      label: Hardware & Windows Version
+      placeholder: |
+        - CPU: (e.g., Intel i5-14400 / AMD Ryzen 7 7700X)
+        - GPU & Driver: (e.g., NVIDIA RTX 5060 / AMD RX 7800 XT / Intel Arc B580)
+        - RAM / Storage: (e.g., 16 GB DDR5 / NVMe SSD)
+        - OS: (e.g., Windows 11 24H2)
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: What Happened & Steps to Reproduce
+      placeholder: Describe the crash, stutter, rendering glitch, or UI issue and how to trigger it.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs / Error Code (Optional)
+      placeholder: Paste relevant lines from launcher.log or hyperport-errors-*.txt (remove personal usernames/paths).

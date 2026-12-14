@@ -1,0 +1,17 @@
+name: Feature Request
+description: Suggest an optimization, compatibility fix, or launcher improvement
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Feature or Improvement Idea
+      placeholder: Describe what you would like added or improved in Hyperport.
+    validations:
+      required: true
+  - type: textarea
+    id: rationale
+    attributes:
+      label: Why It Helps
+      placeholder: Explain the performance, compatibility, or usability benefit.

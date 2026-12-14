@@ -1,13 +1,7 @@
-# Known Limitations and Milestone Status
+# Known Limitations & Runtime Notes
 
-| Milestone | Status | Evidence & Notes |
-| --- | --- | --- |
-| 1. Clean source integration | **PASS** | Unified VODKA (`b4193766`), MiniXS (`8a58d63b`), and Larp (`83dd1af6`) across workspace crates, runtime, and Tauri v2 launcher. |
-| 2. Reproducible runtime build (`Hyperport.exe`) | **PASS** | Compiled offline with `/Brepro` determinism and compiled shader-replace artifacts. |
-| 3. Reproducible launcher build (`HyperportLauncher.exe`) | **PASS** | Built Vite/TypeScript bundle + Tauri v2 Rust backend; 65/65 Rust tests pass. |
-| 4. Hardware detection | **PASS** | Verified dynamic Intel CPUID/ISA detection, RAM check, and discrete NVIDIA GeForce DXGI + D3D12 capability probing. |
-| 5. Read-only game directory validation | **PASS** | Verified BLAKE3 & PE32+ validation without touching source bytes; policy tests enforce external `%APPDATA%\Zetra\Launcher\` storage. |
-| 6–8. Runtime startup, shaders, and pipeline caching | **PARTIAL** | CLI modes (`--version`, `hardware-report`, `validate-game`, `census`, `prepare-fixture`), DXIL replacement compilation, and unit suites pass; full end-to-end compatibility validation continues per title update. |
-| 9–16. Menu rendering, gameplay, streaming, stability, mission progression, regression benchmarks | **NOT TESTED** | Pending public regression suite across supported Windows hardware configurations. |
-
-Optional upscalers (`DLSS`, `DLAA`, `FSR`, `XeSS`, `Reflex`, `Frame Generation` / `MFG`) require verified runtime DLLs installed via `get-runtimes.ps1` or placed under `%APPDATA%\Zetra\Launcher\dlls\` and are reported active only when initialized at runtime.
+- **DirectX 12 Only:** Hyperport standardizes exclusively on **DirectX 12 + Resizable BAR (`GPUUploadHeapSupported`)**. Vulkan backends and runtime bundles were retired in `v0.1.3`.
+- **Optional Proprietary Runtimes:** Upscaling and frame generation libraries (**NVIDIA DLSS / Streamline / MFG Unlocker**, **AMD FSR**, **Intel XeSS**, **DirectX 12 Agility SDK**, **SDL3**) are not bundled directly inside the GPL repository or release archive. Install or repair them from the Launcher's **Runtimes** tab (using SHA-256 verified downloads via `scripts/get-runtimes.ps1`).
+- **GPU Budget & Settings Tuning:** On 8 GB VRAM GPUs at higher resolutions, keep **Texture Detail** at `default` or `-1`/`-2` if encountering memory pressure or `0x887A0005` under extreme scene streaming.
+- **Shader Preparation:** After updating to a new Hyperport version, run **Prepare Shaders** (`Full` recommended on first launch) to rebuild shader translations once while reusing compatible driver pipelines and existing saves.
+- **Experimental Weather Overrides:** `LARP_WEATHER_FIX` is disabled by default (`HYPERPORT_FORCE_WEATHER_FIX=1` opt-in only) to avoid weather-pass GPU timeouts on supported drivers.

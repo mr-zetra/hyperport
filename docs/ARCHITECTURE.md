@@ -1,22 +1,27 @@
 # Hyperport Architecture
 
-**HYPERPORT (Powered by Zetra)** separates game compatibility execution from desktop management into two independent Windows x64 executables:
+**Hyperport** separates compatibility runtime execution from desktop management into two independent Windows x64 executables:
 
 ## 1. Compatibility Runtime (`Hyperport.exe`)
 
-Built from `apps/hyperport-runtime` over the 13 unified workspace crates (`crates/larp-*`):
+Built from `apps/hyperport-runtime` over the 13 workspace crates (`crates/larp-*`):
 
-- **Executable & Xbox Compatibility (`larp-pe`, `larp-loader`, `larp-hle`, `larp-game`):**
-  - Read-only PE32+ inspection (`inspect`), import census (`census`), read-only game validation (`validate-game`), Xbox HLE interfaces, GameInput controller + mouse/keyboard translation (`mnk.rs` defaulting writable `bindings.ini` outside the game folder), and Safe Mode / crash-marker recovery (`safe_mode.rs`) + null child vtable guard (`crashguard.rs`).
-- **Graphics & NVIDIA Pipeline (`larp-gpu`, `larp-shader`, `larp-pipeline`, `shaders/replace/`):**
-  - DXGI adapter selection preferring discrete NVIDIA GeForce (`0x10DE`) over Intel integrated graphics (`adapter.rs`), TDR / device-removed telemetry (`tdr.rs`), D3D12 host translation (`host.rs`) paired with verified Microsoft Agility SDK (`D3D12/D3D12Core.dll`), DXIL replacement shaders compiled via DXC, and optional Streamline / DLSS / FSR / XeSS runtime resolution.
-- **CPU & Storage (`larp-core`, `larp-formats`, `hardware.rs`, `advisor.rs`, `vodka_import.rs`, `ziplogs.rs`):**
-  - Runtime Intel CPUID + ISA feature detection (`SSE4.2`, `AVX`, `AVX2`, `FMA`, `BMI1`, `BMI2`, Hybrid P/E), runtime-dispatched AVX2 BC7 texture handling (`bcpack.rs`), hardware profile recommendations (`low-memory`, `balanced`, `quality`), strict `%APPDATA%\Zetra\Launcher\` storage layout (`policy.rs`), copy-only VODKA migration (`import-vodka`), and sanitized diagnostic ZIP packaging (`zip-logs`).
+- **PE Loading & Xbox Compatibility (`larp-pe`, `larp-loader`, `larp-hle`, `larp-game`):**
+  - Read-only PE32+ inspection (`inspect`), import census (`census`), and BLAKE3 title verification (`validate-game`).
+  - Universal Intel & AMD x64 execution with JIT `insertq` compatibility thunks, structured parachute exception guards, `joinwake` thread synchronization, and Safe Mode crash recovery (`safe_mode.rs`).
+  - GameInput controller routing (`Auto` / `Native` / `SDL3`), customizable MNK mapping (`mnk.rs` isolating `bindings.ini` outside the game folder), asynchronous Windows 11 `IoRing` / Windows 10 `Overlapped` DirectStorage I/O, and 2048-point `AVX2+FMA` spatial audio reverb with output fallback.
+- **DirectX 12 Graphics, Shaders & Capture (`larp-gpu`, `larp-shader`, `larp-pipeline`, `shaders/replace/`):**
+  - Multi-vendor DXGI adapter selection (`adapter.rs`) across NVIDIA (GTX/RTX), AMD Radeon (RDNA 1–4), and Intel Arc/Xe with TDR diagnostics (`tdr.rs`).
+  - DirectX 12 + Resizable BAR translation (`host.rs`, `submitahead.rs`), DXIL replacement shaders compiled via DXC, background stale shader cache pruning (`cacheprune.rs`), and live `F9` performance/memory telemetry (`overlay/perf.rs`).
+  - Live `F10` ↔ `settings.ini` ↔ Launcher bidirectional synchronization for **DLSS, FSR 3.1.6, XeSS 2.0.2, TAAU**, **2× FG / 3×–6× MFG**, **Anti-Lag cadence pacing**, **Streamline OTA**, and **`F3` lossless full-resolution SDR/HDR10 PNG screenshots** (`capture.rs`).
+- **Ultrawide, Storage & Telemetry (`larp-core`, `larp-formats`, `larp-ultrawide`, `ziplogs.rs`):**
+  - Integrated **`VI-Ultrawide` (`v0.1.11`)** HUD and safezone scaling matched to backbuffer VRAM sizing.
+  - Strict `%APPDATA%\Zetra\Launcher\` storage isolation (`policy.rs`), runtime hardware profiling (`hardware.rs`), and redacted ZIP diagnostic exports (`zip-logs`).
 
 ## 2. Desktop Launcher (`HyperportLauncher.exe`)
 
-Built independently from `launcher/` using **Tauri v2**, a Rust backend (`launcher/src-tauri`), and a TypeScript/Vite frontend (`launcher/src`):
+Built independently under `launcher/` using **Tauri v2**, a Rust backend (`launcher/src-tauri`), and a TypeScript/Vite frontend (`launcher/src`):
 
-- **Zetra Green & Black (`zetra-green`) UI:** Play/Dashboard, Game & Paths, Graphics, Upscaling & Frame Generation, Shader Preparation, Console with `Export ZIP`, PC Setup, Verified Runtimes (`SHA-256`), and Safe Save/VODKA Importer (`Import VODKA Folder`).
-- **Process & Config Contract:** Launcher writes configuration (`launcher-config.json`), manages profiles, validates paths, and spawns `Hyperport.exe` asynchronously with explicit `LARP_*` / `HYPERPORT_*` environment isolation.
-- **Updates:** Targets GitHub Releases (`mr-zetra/hyperport`) with SHA-256 verification against `SHA256SUMS.txt` and atomic binary replacement.
+- **Royal Green & Black (`zetra-green`) UI:** Dashboard & launch controls, PC Setup & hardware checks, Graphics / Upscaling / Frame Generation / Keybinds (`settings.ini` two-way sync), Runtimes manager (`SHA-256` verified via `get-runtimes.ps1`), Mod Repository installer (GitHub & GitLab), Console (1,500-line rolling UI buffer + full disk logs), Discord Rich Presence, 12-language localization, and two-column Release Notes timeline.
+- **Admin Elevation & Cache Tools:** Release builds request elevation via embedded application manifest (`build.rs`) and expose safe **Clear Shader Cache** and **Clear All Caches** actions.
+- **Updater:** Checks GitHub Releases (`mr-zetra/hyperport`) across `Stable` and `Test Builds (RC 1–5)` channels, verifying `SHA256SUMS.txt` before updating in place while preserving user saves, bindings, mods, and compatible caches.
