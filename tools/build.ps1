@@ -1,10 +1,12 @@
 [CmdletBinding()]
 param(
     [ValidateSet('release', 'diagnostics', 'profiling')]
-    [string]$BuildProfile = 'release'
+    [string]$BuildProfile = 'release',
+    [switch]$Offline
 )
 
 $ErrorActionPreference = 'Stop'
+$cargoSyncFlag = if ($Offline) { '--offline' } else { '--locked' }
 $root = Split-Path -Parent $PSScriptRoot
 Push-Location $root
 try {
@@ -18,10 +20,10 @@ try {
         $env:HYPERPORT_BUILD_ID = "0.1.6-$stamp"
     }
 
-    cargo +1.98.1 test --offline --target x86_64-pc-windows-msvc -p larp-core -p larp-formats -p larp-gpu -p larp-hle -p larp-ultrawide -p hyperport-runtime
+    cargo +1.98.1 test $cargoSyncFlag --target x86_64-pc-windows-msvc -p larp-core -p larp-formats -p larp-gpu -p larp-hle -p larp-ultrawide -p hyperport-runtime
     if ($LASTEXITCODE -ne 0) { throw 'Runtime workspace tests failed' }
 
-    cargo +1.98.1 build --offline --target x86_64-pc-windows-msvc --profile $BuildProfile -p hyperport-runtime
+    cargo +1.98.1 build $cargoSyncFlag --target x86_64-pc-windows-msvc --profile $BuildProfile -p hyperport-runtime
     if ($LASTEXITCODE -ne 0) { throw 'Hyperport.exe build failed' }
 
     npm.cmd run build --prefix (Join-Path $root 'launcher')
@@ -29,10 +31,10 @@ try {
 
     $launcherCargoHome = Join-Path $root 'target\cargo-home-launcher'
     $env:CARGO_HOME = $launcherCargoHome
-    cargo +1.98.1 test --offline --target x86_64-pc-windows-msvc --manifest-path (Join-Path $root 'launcher\src-tauri\Cargo.toml')
+    cargo +1.98.1 test $cargoSyncFlag --target x86_64-pc-windows-msvc --manifest-path (Join-Path $root 'launcher\src-tauri\Cargo.toml')
     if ($LASTEXITCODE -ne 0) { throw 'HyperportLauncher tests failed' }
 
-    cargo +1.98.1 build --offline --release --target x86_64-pc-windows-msvc --manifest-path (Join-Path $root 'launcher\src-tauri\Cargo.toml')
+    cargo +1.98.1 build $cargoSyncFlag --release --target x86_64-pc-windows-msvc --manifest-path (Join-Path $root 'launcher\src-tauri\Cargo.toml')
     if ($LASTEXITCODE -ne 0) { throw 'HyperportLauncher.exe build failed' }
 
     if ($BuildProfile -eq 'release') {
