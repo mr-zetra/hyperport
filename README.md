@@ -28,15 +28,15 @@
 
 ## Supported Hardware & Features
 
-| Component | Support in Hyperport v0.1.5 |
+| Component | Support in Hyperport v0.1.6 |
 | --- | --- |
 | **CPUs** | **Intel** & **AMD** x64 (`SSE4.2`, `AVX`, `AVX2`, `FMA`, `BMI1`, `BMI2`, Hybrid P/E, `insertq` thunks, parachute exception guards) |
 | **GPUs** | **NVIDIA** (GTX & RTX), **AMD Radeon** (RDNA 1–4), & **Intel Arc / Xe** via DXGI discrete adapter selection |
-| **Graphics API** | **DirectX 12** + Agility SDK + **Resizable BAR** (`GPUUploadHeapSupported`) + `LARP_SUBMIT_AHEAD` queue threading |
-| **Upscalers** | **NVIDIA DLSS**, **AMD FSR 3.1.6**, **Intel XeSS 2.0.2**, & **Game Default (TAAU)** with live `F10` ↔ Launcher sync |
-| **Frame Generation** | **2× Frame Generation** & **3×–6× Multi-Frame Generation** (`DLSS-G` / `FSR` / `XeSS-FG`) + **NVIDIA Reflex / Anti-Lag** pacing |
+| **Graphics API** | **DirectX 12** + Agility SDK `1.620.2` + **Resizable BAR** (`GPUUploadHeapSupported`) + `LARP_SUBMIT_AHEAD` queue threading |
+| **Upscalers & Neural Rendering** | **NVIDIA DLSS 310.9.16**, **DLSS 5 Neural Rendering** (scale `100%`/`75%`/`50%`), **AMD FidelityFX 2.4.0**, **Intel XeSS 3.0.2**, & **Game Default (TAAU)** |
+| **Frame Generation** | **2× Frame Generation** & **3×–6× Multi-Frame Generation** (`DLSS-G` / `FSR 2×` / `XeSS-FG 2×–4×`) + **NVIDIA Reflex / Anti-Lag** pacing |
 | **Storage I/O** | **Windows 11 `IoRing`** & **Windows 10 `Overlapped`** async DirectStorage streaming across **NVMe, SATA SSD, and HDD** |
-| **Captures & Display** | **Fullscreen / Borderless / Windowed**, **`VI-Ultrawide v0.1.11`**, & built-in **`F3` Lossless SDR / HDR10 PNG Screenshots** |
+| **Captures, FOV & Display** | **Fullscreen / Borderless / Windowed**, **First-Person FOV (`70°–120°`)**, **`VI-Ultrawide v0.1.11`**, **`F9` Overlay Scaling (`75%–200%`)**, & **`F3` Lossless Screenshots** |
 | **Launcher UX** | **Royal Green & Black** UI, `F11` fullscreen, Auto-Admin elevation, 12 languages, Discord RPC, Mods manager & GitHub Updater |
 
 ---
@@ -101,7 +101,7 @@ hyperport/
 
 ## Documentation
 
-- [Changelog & Release Archive](CHANGELOG.md) ([`v0.1.5` Notes](docs/releases/v0.1.5.md))
+- [Changelog & Release Archive](CHANGELOG.md) ([`v0.1.6` Notes](docs/releases/v0.1.6.md))
 - [Architecture Overview](docs/ARCHITECTURE.md)
 - [Build & Test Report](docs/BUILD_AND_TEST.md)
 - [Read-Only Game Protection Policy](docs/READ_ONLY_GAME_PROTECTION.md)

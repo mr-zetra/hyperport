@@ -55,6 +55,7 @@ pub(crate) fn generation(device_id: u32) -> Option<AmdGen> {
 
 /// Whether the RX 6000 workarounds go on: by the generation where the table knows the card, else
 /// (an unknown id, RDNA 1) by the driver rule, no byte offset views.
+#[allow(dead_code)]
 pub(crate) fn rdna2_workarounds(generation: Option<AmdGen>, byte_offset_views: bool) -> bool {
     match generation {
         Some(AmdGen::Rdna2) => true,
@@ -66,12 +67,14 @@ pub(crate) fn rdna2_workarounds(generation: Option<AmdGen>, byte_offset_views: b
 /// Whether the driver is older than those larp-amd is tested with: an RX 7000 or RX 9000 card
 /// whose driver offers no byte offset views (every driver of 2026-11 offers them on these cards;
 /// the 26.3.1 of #80 does not).
+#[allow(dead_code)]
 pub(crate) fn driver_too_old(generation: Option<AmdGen>, byte_offset_views: bool) -> bool {
     matches!(generation, Some(AmdGen::Rdna3 | AmdGen::Rdna4)) && !byte_offset_views
 }
 
 /// The user-mode driver version `IDXGIAdapter::CheckInterfaceSupport` gives, as Windows writes
 /// it (32.0.32029.2010).
+#[allow(dead_code)]
 pub(crate) fn driver_version(umd: i64) -> String {
     let v = umd as u64;
     format!("{}.{}.{}.{}", v >> 48, (v >> 32) & 0xffff, (v >> 16) & 0xffff, v & 0xffff)

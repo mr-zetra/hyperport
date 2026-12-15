@@ -63,6 +63,9 @@ pub struct LaunchOptions {
     pub vsync: bool,
     pub async_compute: bool,
     pub weather_fix: bool,
+    /// Restore missing rainfall during free roam.
+    #[serde(default)]
+    pub rain_fix: bool,
     #[serde(default = "default_ps_input")]
     pub ps_input: String,
     pub ds_triggers: bool,
@@ -123,17 +126,18 @@ impl Default for LaunchOptions {
             dlss_int8: "off".into(),
             rt: "hardware".into(),
             mip_bias: None,
-            subrender_workers: 8,
+            subrender_workers: 0,
             lazy_pipelines: false,
             perf_overlay: false,
             hide_pipeline_banner: false,
             auto_minimize: true,
             game_language: "auto".into(),
             ultrawide: false,
-            allow_tearing: true,
+            allow_tearing: false,
             vsync: false,
             async_compute: true,
             weather_fix: false,
+            rain_fix: false,
             ps_input: default_ps_input(),
             ds_triggers: true,
             ds_trigger_strength: "strong".into(),
@@ -288,9 +292,9 @@ impl Config {
                     .ok()
                     .and_then(|exe| exe.parent().map(Path::to_owned));
                 let mut dirty = migrate_core_exe(&mut config.paths, beside.as_deref());
-                let clamped = config.launch.subrender_workers.clamp(5, 8);
-                if clamped != config.launch.subrender_workers {
-                    config.launch.subrender_workers = clamped;
+                let workers = config.launch.subrender_workers;
+                if workers != 0 && !(5..=8).contains(&workers) {
+                    config.launch.subrender_workers = workers.clamp(5, 8);
                     dirty = true;
                 }
                 if config.launch.rt != "hardware" {
@@ -405,8 +409,8 @@ impl Config {
             "Mip bias must be a finite number"
         );
         ensure!(
-            (5..=8).contains(&options.subrender_workers),
-            "Subrender workers must be between 5 and 8"
+            matches!(options.subrender_workers, 0 | 5..=8),
+            "Choose Auto to match your CPU or select 5 to 8 rendering threads."
         );
         for (label, value) in [
             ("Stream budget", options.stream_budget),

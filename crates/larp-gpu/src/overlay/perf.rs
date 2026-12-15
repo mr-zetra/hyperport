@@ -81,6 +81,57 @@ pub fn toggle() {
     }
 }
 
+/// Whether F9 is held, as last seen (shared between `gameinput` and `poll_key`
+/// so a key press transitions cleanly without double toggling).
+static HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// F9 seen held or not (by the title's input or by [`poll_key`]): a rising
+/// edge cycles the performance overlay (`Off -> Simple -> Full -> Off`).
+pub fn key(held: bool) {
+    if HELD.swap(held, std::sync::atomic::Ordering::AcqRel) != held && held {
+        toggle();
+    }
+}
+
+/// The time between two readings of F9 by [`poll_key`].
+const POLL_EVERY_MS: u64 = 50;
+
+/// F9 read while the game's window has the focus, at most every [`POLL_EVERY_MS`]:
+/// during loading screens the title does not poll GameInput every frame, so
+/// polling foreground F9 here keeps the overlay responsive without missing presses.
+fn poll_key() {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetAsyncKeyState(vkey: i32) -> i16;
+    }
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    let now = START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64 + 1;
+    let last = LAST.load(Ordering::Relaxed);
+    if last != 0 && now.saturating_sub(last) < POLL_EVERY_MS {
+        return;
+    }
+    LAST.store(now, Ordering::Relaxed);
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    let mut pid = 0u32;
+    // SAFETY: plain queries of the foreground window and the key's state.
+    let ours = unsafe {
+        let window = GetForegroundWindow();
+        !window.is_invalid() && GetWindowThreadProcessId(window, Some(&mut pid)) != 0 && pid == std::process::id()
+    };
+    if ours {
+        // Ignore Ctrl+F9 so capture shortcuts do not toggle the perf panel.
+        // SAFETY: as above.
+        let (f9, ctrl) = unsafe {
+            (
+                GetAsyncKeyState(0x78) as u16 & 0x8000 != 0,
+                GetAsyncKeyState(0x11) as u16 & 0x8000 != 0,
+            )
+        };
+        key(f9 && !ctrl);
+    }
+}
+
 /// Swap chain presents so far, on either path (the title's frames, and
 /// frame generation's own with them).
 static PRESENTS: AtomicU64 = AtomicU64::new(0);
@@ -353,17 +404,19 @@ mod sampler {
     const RATE_OVER_MS: f32 = 1000.0;
     /// The frames the lows and the longest frame are of: the last minute's.
     const LOWS_OVER_MS: f32 = 60_000.0;
+    /// The panel is made anew every [`REFRESH`] interval; [`minute`] holds up to
+    /// [`LOWS_OVER_MS`] of `(dt_ms, shown_frames)` samples, oldest first.
 
     /// What the panel is made from, kept while it shows.
     pub(super) struct Sampler {
         /// The [`TOGGLES`] it was started at: shown again, it starts anew.
         toggles: u32,
         last: Instant,
-        /// The last frames' `(dt_ms, shown_frames)` over `GRAPH`, oldest first.
-        times: VecDeque<(f32, u32)>,
-        /// The times of the last [`LOWS_OVER_MS`] of frames, oldest first,
-        /// and their sum.
-        minute: VecDeque<f32>,
+        /// The last frames' times, milliseconds, oldest first.
+        times: VecDeque<f32>,
+        /// The `(dt_ms, shown_frames)` of the last [`LOWS_OVER_MS`] of frames,
+        /// oldest first, and their millisecond sum.
+        minute: VecDeque<(f32, u32)>,
         minute_ms: f32,
         refreshed: Option<Instant>,
         last_presents: u64,
@@ -517,9 +570,12 @@ mod sampler {
                 {
                     work.spare = Some(figures);
                 }
-                match ready {
-                    Some(ready) if work.session == session && work.output == output => work.drawn.replace(ready),
-                    other => other,
+                // A larger panel can fail to fit at the same output size.
+                // Clear the previous upload even when preparation returns None.
+                if work.session == session && work.output == output {
+                    std::mem::replace(&mut work.drawn, ready)
+                } else {
+                    ready
                 }
             };
             drop(previous);
@@ -529,6 +585,7 @@ mod sampler {
     /// One of the title's frames reached the host's present (on either
     /// path).
     pub(crate) fn frame() {
+        super::poll_key();
         if Size::of(toggles()) == Size::Off {
             return;
         }
@@ -554,14 +611,14 @@ mod sampler {
             } else {
                 1
             };
-            s.times.push_back((ms, shown_step));
+            s.times.push_back(ms);
             if s.times.len() > GRAPH {
                 s.times.pop_front();
             }
-            s.minute.push_back(ms);
+            s.minute.push_back((ms, shown_step));
             s.minute_ms += ms;
-            while s.minute.len() > 1 && s.minute_ms - s.minute[0] >= LOWS_OVER_MS {
-                s.minute_ms -= s.minute.pop_front().unwrap_or(0.0);
+            while s.minute.len() > 1 && s.minute_ms - s.minute[0].0 >= LOWS_OVER_MS {
+                s.minute_ms -= s.minute.pop_front().map_or(0.0, |(dt, _)| dt);
             }
         }
         s.last = now;
@@ -704,10 +761,11 @@ mod sampler {
     impl Sampler {
         fn panel(&self) -> Panel {
             // The title's frames: the last second's rate, large, and its
-            // frame time; after the rate, in brackets, what the swap chain
-            // presented over the exact same window while frame generation runs.
+            // frame time; after the rate, in brackets, what was presented
+            // over the exact same 1-second window while frame generation runs.
             let (mut n, mut shown_n, mut sum) = (0u32, 0u32, 0.0f32);
-            for &(ms, step) in self.times.iter().rev() {
+            // At high frame rates the graph covers less than one second.
+            for &(ms, step) in self.minute.iter().rev() {
                 if sum >= RATE_OVER_MS {
                     break;
                 }
@@ -716,7 +774,7 @@ mod sampler {
             let xess = crate::xefg::status().map(|(_, shown_each)| shown_each);
             let fg_on = crate::dlssfg::generated_each() > 0 || xess.is_some();
             let shown = (n > 0 && fg_on && shown_n > n).then(|| shown_n as f64 * 1000.0 / f64::from(sum.max(0.001)));
-            let longest = self.times.iter().map(|&(ms, _)| ms).fold(0.0f32, f32::max);
+            let longest = self.times.iter().copied().fold(0.0f32, f32::max);
             let mut head = Vec::new();
             if n > 0 {
                 let rate = format!("{:.0}", n as f32 * 1000.0 / sum.max(0.001));
@@ -736,29 +794,43 @@ mod sampler {
             }
             let mut rows = vec![Row { band: Band::Head, spans: head }];
             if crate::dlss::on() {
-                if let Some([rw, rh, ow, oh]) = crate::dlss::dispatch_sizes() {
-                    rows.push(line("Render", format!("{rw}x{rh} > {ow}x{oh}"), Tone::Value));
+                match crate::dlss::dispatch_sizes() {
+                    Some([rw, rh, ow, oh]) => {
+                        rows.push(line("Render", format!("{rw}x{rh} > {ow}x{oh}"), Tone::Value));
+                    }
+                    None => {
+                        rows.push(line("Render", "Pending", Tone::Dim));
+                    }
                 }
             } else {
                 rows.push(line("Render", "Title Native (TAAU)", Tone::Value));
             }
-            let up_label = match crate::dlss::upscaler() {
-                crate::dlss::DLSS => "DLSS",
-                crate::dlss::FSR => "FSR",
-                crate::dlss::XESS => "XeSS",
-                _ => "TAAU",
+            let up_label = if !crate::dlss::on() {
+                "TAAU"
+            } else {
+                match crate::dlss::upscaler() {
+                    crate::dlss::DLSS => "DLSS",
+                    crate::dlss::FSR => "FSR",
+                    crate::dlss::XESS => "XeSS",
+                    _ => "TAAU",
+                }
             };
             let fg_label = if let Some((_, m)) = crate::xefg::status() {
                 format!("XeSS {m}x")
+            } else if crate::xefg::presents() {
+                "XeSS Paused".to_owned()
             } else {
                 let each = crate::dlssfg::generated_each();
                 if each > 0 {
-                    let gen_name = match crate::dlssfg::running() {
-                        Some(crate::dlssfg::Generator::Fsr) => "FSR",
-                        Some(crate::dlssfg::Generator::Dlss) => "DLSS",
-                        None => "FG",
-                    };
-                    format!("{gen_name} {}x", each + 1)
+                    match crate::dlssfg::running() {
+                        Some(crate::dlssfg::Generator::Fsr) => format!("FSR {}x", each + 1),
+                        Some(crate::dlssfg::Generator::Dlss) => match crate::dlssfg::dlss_presented_each() {
+                            1 => "DLSS Paused".to_owned(),
+                            k if k >= 2 => format!("DLSS {k}x"),
+                            _ => format!("DLSS {}x", each + 1),
+                        },
+                        None => format!("FG {}x", each + 1),
+                    }
                 } else {
                     "Off".to_owned()
                 }
@@ -767,7 +839,7 @@ mod sampler {
             let rebar_short = if crate::host::rebar_active() { "On" } else { "Off" };
             rows.push(line("API", format!("DX12 | ReBAR {rebar_short}"), Tone::Value));
             if Size::of(self.toggles) == Size::Simple {
-                if let Some([one, _, _]) = super::frame_lows(self.minute.iter().copied()) {
+                if let Some([one, _, _]) = super::frame_lows(self.minute.iter().map(|&(ms, _)| ms)) {
                     rows.push(line("1% low", rate_and_time(one), Tone::Value));
                 } else {
                     rows.push(line("1% low", "-", Tone::Dim));
@@ -777,14 +849,14 @@ mod sampler {
             // The frames' times, a bar each, the top of the graph the
             // longest (at least 33.3 ms, a frame at 30 fps); one more than
             // half again as long as the median is a hitch.
-            let mut sorted: Vec<f32> = self.times.iter().map(|&(ms, _)| ms).collect();
+            let mut sorted: Vec<f32> = self.times.iter().copied().collect();
             sorted.sort_by(f32::total_cmp);
             let median = sorted.get(sorted.len() / 2).copied().unwrap_or(0.0);
             let top = longest.max(1000.0 / 30.0);
             let bars = self
                 .times
                 .iter()
-                .map(|&(ms, _)| {
+                .map(|&ms| {
                     let tone = if ms > 1.5 * median { Tone::Fixed } else { Tone::Value };
                     ((ms / top * 255.0).clamp(0.0, 255.0) as u8, tone)
                 })
@@ -796,7 +868,7 @@ mod sampler {
             // The last minute's frames: the slowest hundredth and the
             // slowest thousandth of them, each as the mean of those
             // frames' times (at least one frame), and the longest.
-            if let Some([one, tenth, longest]) = super::frame_lows(self.minute.iter().copied()) {
+            if let Some([one, tenth, longest]) = super::frame_lows(self.minute.iter().map(|&(ms, _)| ms)) {
                 rows.push(line("1% low", rate_and_time(one), Tone::Value));
                 rows.push(line("0.1% low", rate_and_time(tenth), Tone::Value));
                 rows.push(line("longest", rate_and_time(longest), Tone::Dim));
@@ -865,18 +937,26 @@ mod sampler {
         }
     }
 
-    /// Formats 1–2 compact Reflex 2 Frame Warp rows guaranteed to fit in [`COLUMNS`] (30).
+    /// Formats 1–3 compact Reflex 2 Frame Warp rows guaranteed to fit in [`COLUMNS`] (30).
+    /// A blocked or failed warp says why; only a mouse being learned says calibrating.
     fn framewarp_rows(fw: crate::framewarp::OverlayStats) -> Vec<(&'static str, String, Tone)> {
-        let mut out = Vec::with_capacity(2);
-        if fw.missing_dll {
-            out.push(("frame warp", "no latewarp DLL".into(), Tone::Fixed));
+        use crate::framewarp::WarpState;
+        let mut out = Vec::with_capacity(3);
+        let blocked = match fw.state {
+            WarpState::MissingDll => Some(("no latewarp DLL", Tone::Fixed)),
+            WarpState::NgxFailed => Some(("NGX failed", Tone::Fixed)),
+            WarpState::BlockedByFg if !fw.with_fg => Some(("off with FG (env)", Tone::Dim)),
+            WarpState::BlockedByFg => Some(("FG unsupported", Tone::Fixed)),
+            WarpState::FieldRefused => Some(("field refused", Tone::Fixed)),
+            WarpState::Stretched => Some(("off: stretched", Tone::Dim)),
+            WarpState::CalibratingMouse => Some(("calibrating mouse", Tone::Dim)),
+            WarpState::Ready | WarpState::Active => None,
+        };
+        if let Some((text, tone)) = blocked {
+            out.push(("frame warp", text.into(), tone));
             return out;
         }
-        if !fw.trusted {
-            out.push(("frame warp", "calibrating".into(), Tone::Dim));
-            return out;
-        }
-        if fw.backend == 0 && fw.warped_frames == 0 {
+        if fw.state == WarpState::Ready {
             out.push(("frame warp", "Reflex 2 ready".into(), Tone::Dim));
             return out;
         }
@@ -890,7 +970,7 @@ mod sampler {
     #[cfg(test)]
     mod tests {
         use super::*;
-        use crate::framewarp::OverlayStats;
+        use crate::framewarp::{OverlayStats, WarpState};
 
         #[test]
         fn vram_rows_distinguish_target_from_dxgi_budget() {
@@ -915,42 +995,57 @@ mod sampler {
         }
 
         #[test]
+        fn headline_uses_a_second_even_when_the_graph_holds_less() {
+            let mut s = Sampler::new(Size::Simple as u32, Instant::now());
+            // A 100 ms outlier immediately before the window must stay out.
+            s.minute.push_back((100.0, 1));
+            s.minute.extend([(10.0, 1); 40]);
+            s.minute.extend([(5.0, 1); 120]);
+            s.times.extend([5.0; GRAPH]);
+            let panel = s.panel();
+            let head = &panel.rows[0].spans;
+            assert_eq!(head[0].text, "160");
+            assert_eq!(head.last().unwrap().text, "6.2 ms");
+
+            // At startup only the available intervals contribute.
+            s.minute = VecDeque::from([(20.0, 1), (30.0, 1)]);
+            s.times = s.minute.iter().map(|&(ms, _)| ms).collect();
+            let panel = s.panel();
+            assert_eq!(panel.rows[0].spans[0].text, "40");
+        }
+
+        #[test]
         fn framewarp_overlay_rows_fit_columns() {
-            let cases = [
-                OverlayStats {
-                    backend: 0,
-                    missing_dll: true,
-                    trusted: false,
-                    gpu_us: 0,
-                    age_ms: 0.0,
-                    warp_deg: 0.0,
-                    warped_frames: 0,
-                },
-                OverlayStats {
-                    backend: 0,
-                    missing_dll: false,
-                    trusted: false,
-                    gpu_us: 0,
-                    age_ms: 0.0,
-                    warp_deg: 0.0,
-                    warped_frames: 0,
-                },
-                OverlayStats {
-                    backend: 1,
-                    missing_dll: false,
-                    trusted: true,
-                    gpu_us: 120,
-                    age_ms: 21.6,
-                    warp_deg: 1.4,
-                    warped_frames: 100,
-                },
+            let base = OverlayStats {
+                state: WarpState::Ready,
+                with_fg: true,
+                gpu_us: 0,
+                age_ms: 0.0,
+                warp_deg: 0.0,
+            };
+            let mut cases = vec![
+                OverlayStats { state: WarpState::Active, gpu_us: 120, age_ms: 21.6, warp_deg: 1.4, ..base },
+                OverlayStats { state: WarpState::Active, gpu_us: 99_999, age_ms: 100.0, warp_deg: 15.0, ..base },
+                OverlayStats { state: WarpState::Ready, gpu_us: 120, age_ms: 21.6, warp_deg: 1.4, ..base },
+                OverlayStats { with_fg: false, state: WarpState::BlockedByFg, ..base },
             ];
+            cases.extend((0..8).map(|v| OverlayStats { state: WarpState::from_u8(v), ..base }));
             for stats in cases {
-                for (label, value, _) in framewarp_rows(stats) {
+                let rows = framewarp_rows(stats);
+                assert!(!rows.is_empty());
+                for (label, value, _) in &rows {
                     assert!(
                         label.len() + 1 + value.len() <= COLUMNS as usize,
                         "row too wide: '{label}' + '{value}' > {COLUMNS}"
                     );
+                }
+                // Only an uncalibrated mouse may claim calibration.
+                let calibrating = rows.iter().any(|(_, value, _)| value.contains("calibrating"));
+                assert_eq!(calibrating, stats.state == WarpState::CalibratingMouse, "{:?}", stats.state);
+                // Warp metrics only while actively warping; Ready always shows Ready.
+                assert_eq!(rows.len() > 1, stats.state == WarpState::Active, "{:?}", stats.state);
+                if stats.state == WarpState::Ready {
+                    assert_eq!(rows[0].1, "Reflex 2 ready");
                 }
             }
         }

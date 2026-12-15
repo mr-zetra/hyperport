@@ -30,6 +30,7 @@ use windows_sys::Win32::System::Threading::{CreateEventW, INFINITE};
 
 /// Flags passed to `CreateFileW` / `OpenOptionsExt::custom_flags` for
 /// concurrent DirectStorage cache reads.
+#[allow(dead_code)]
 pub(super) const ASYNC_FILE_FLAGS: u32 = FILE_FLAG_OVERLAPPED | FILE_FLAG_RANDOM_ACCESS;
 
 /// Flags passed to `CreateFileW` for DirectStorage archive handles: omits
@@ -245,20 +246,25 @@ impl WorkerIo {
         Ok(self.event)
     }
 
-    fn read_exact_at(&mut self, handle: HANDLE, out: &mut [u8], offset: u64) -> std::io::Result<()> {
+    fn read_exact_at(
+        &mut self,
+        handle: HANDLE,
+        out: &mut [u8],
+        offset: u64,
+    ) -> Result<(), (usize, std::io::Error)> {
         if out.is_empty() {
             return Ok(());
         }
         if let Some((api, ring)) = self.ensure_ring() {
             match read_ioring_exact(api, ring, handle, out, offset) {
                 Ok(()) => return Ok(()),
-                Err(IoRingFailure::Io(err)) => return Err(err),
+                Err(IoRingFailure::Io(done, err)) => return Err((done, err)),
                 Err(IoRingFailure::Fallback) => {
                     // Fall through to `FILE_FLAG_OVERLAPPED` for this read (e.g. non-IoRing handle).
                 }
             }
         }
-        let event = self.ensure_event()?;
+        let event = self.ensure_event().map_err(|e| (0, e))?;
         read_overlapped_exact(handle, event, out, offset)
     }
 }
@@ -286,7 +292,7 @@ thread_local! {
 }
 
 enum IoRingFailure {
-    Io(std::io::Error),
+    Io(usize, std::io::Error),
     Fallback,
 }
 
@@ -333,7 +339,7 @@ fn read_ioring_exact(
             return Err(if done == 0 {
                 IoRingFailure::Fallback
             } else {
-                IoRingFailure::Io(error_from_hresult(build_hr))
+                IoRingFailure::Io(done, error_from_hresult(build_hr))
             });
         }
         let mut submitted = 0u32;
@@ -343,27 +349,30 @@ fn read_ioring_exact(
             return Err(if done == 0 {
                 IoRingFailure::Fallback
             } else {
-                IoRingFailure::Io(error_from_hresult(sub_hr))
+                IoRingFailure::Io(done, error_from_hresult(sub_hr))
             });
         }
         let mut cqe = IORING_CQE::default();
         // SAFETY: `SubmitIoRing` waited for 1 completion, so a CQE is ready to pop.
         let pop_hr = unsafe { (api.pop)(ring, &mut cqe) };
         if pop_hr != 0 {
-            return Err(IoRingFailure::Io(error_from_hresult(pop_hr)));
+            return Err(IoRingFailure::Io(done, error_from_hresult(pop_hr)));
         }
         if cqe.result_code == HRESULT_EOF {
-            return Err(IoRingFailure::Io(std::io::Error::from_raw_os_error(
-                ERROR_HANDLE_EOF as i32,
-            )));
+            done += cqe.information;
+            return Err(IoRingFailure::Io(
+                done,
+                std::io::Error::from_raw_os_error(ERROR_HANDLE_EOF as i32),
+            ));
         }
         if cqe.result_code < 0 {
-            return Err(IoRingFailure::Io(error_from_hresult(cqe.result_code)));
+            return Err(IoRingFailure::Io(done, error_from_hresult(cqe.result_code)));
         }
         if cqe.information == 0 {
-            return Err(IoRingFailure::Io(std::io::Error::from_raw_os_error(
-                ERROR_HANDLE_EOF as i32,
-            )));
+            return Err(IoRingFailure::Io(
+                done,
+                std::io::Error::from_raw_os_error(ERROR_HANDLE_EOF as i32),
+            ));
         }
         done += cqe.information;
     }
@@ -375,7 +384,7 @@ fn read_overlapped_exact(
     event: HANDLE,
     out: &mut [u8],
     offset: u64,
-) -> std::io::Result<()> {
+) -> Result<(), (usize, std::io::Error)> {
     let mut done = 0usize;
     while done < out.len() {
         let want = (out.len() - done).min(u32::MAX as usize) as u32;
@@ -395,14 +404,14 @@ fn read_overlapped_exact(
                 let wait_ok = unsafe { GetOverlappedResult(handle, &ov, &mut got, 1) };
                 if wait_ok == 0 {
                     let err2 = unsafe { GetLastError() };
-                    return Err(std::io::Error::from_raw_os_error(err2 as i32));
+                    return Err((done + got as usize, std::io::Error::from_raw_os_error(err2 as i32)));
                 }
             } else {
-                return Err(std::io::Error::from_raw_os_error(err as i32));
+                return Err((done + got as usize, std::io::Error::from_raw_os_error(err as i32)));
             }
         }
         if got == 0 {
-            return Err(std::io::Error::from_raw_os_error(ERROR_HANDLE_EOF as i32));
+            return Err((done, std::io::Error::from_raw_os_error(ERROR_HANDLE_EOF as i32)));
         }
         done += got as usize;
     }
@@ -411,14 +420,23 @@ fn read_overlapped_exact(
 
 /// Reads exactly `out.len()` bytes from `file` starting at `offset` using the
 /// current thread's async I/O backend (`IoRing` on Windows 11, `OVERLAPPED` on
-/// Windows 10). Returns `ERROR_HANDLE_EOF` if the file ends early.
+/// Windows 10), returning the bytes transferred before failure on error.
+pub(super) fn read_exact_at_counted(
+    file: &std::fs::File,
+    out: &mut [u8],
+    offset: u64,
+) -> Result<(), (usize, std::io::Error)> {
+    let handle = file.as_raw_handle() as HANDLE;
+    WORKER_IO.with(|cell| cell.borrow_mut().read_exact_at(handle, out, offset))
+}
+
+#[cfg(test)]
 pub(super) fn read_exact_at(
     file: &std::fs::File,
     out: &mut [u8],
     offset: u64,
 ) -> std::io::Result<()> {
-    let handle = file.as_raw_handle() as HANDLE;
-    WORKER_IO.with(|cell| cell.borrow_mut().read_exact_at(handle, out, offset))
+    read_exact_at_counted(file, out, offset).map_err(|(_, e)| e)
 }
 
 #[cfg(test)]
@@ -485,7 +503,7 @@ mod tests {
             payload.len() as u64 - 1024,
         )
         .unwrap_err();
-        assert_eq!(ov_err.raw_os_error(), Some(ERROR_HANDLE_EOF as i32));
+        assert_eq!(ov_err.1.raw_os_error(), Some(ERROR_HANDLE_EOF as i32));
         unsafe { CloseHandle(ev) };
 
         drop(file);

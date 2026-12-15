@@ -264,7 +264,7 @@ let modProgress: { id: string; message: string; bytes: number; total: number | n
 type ReleaseCategory = 'new' | 'improved' | 'changed' | 'fixed'
 type ReleaseFilter = 'all' | ReleaseCategory
 
-let selectedReleaseId = 'v0.1.5'
+let selectedReleaseId = 'v0.1.6'
 let releaseFilter: ReleaseFilter = 'all'
 let creditsSubTab: 'credits' | 'licenses' = 'credits'
 let githubStats: GithubCommunityStats | null = null
@@ -356,6 +356,21 @@ function compactGpuName(gpu: string | null | undefined): string {
 
 function isNvidiaGpu(): boolean {
   return !hardware?.gpu || /nvidia|geforce|rtx|gtx/i.test(hardware.gpu)
+}
+
+function neuralRenderingGpu(gpu: string): boolean {
+  const name = gpu.replace(/\0+$/, '').replace(/[ \t\n\r\f]+/g, ' ').replace(/^ | $/g, '')
+  if (!name) return true
+  if (!/^(?:NVIDIA )?RTX /i.test(name)) {
+    const match = /(?:^| )GeForce (.*)$/i.exec(name)
+    return match !== null && /^RTX [2-5]0[1-9]\d(?:Ti|D)?(?: |$)/i.test(match[1])
+  }
+  const workstation = name.replace(/^(?:NVIDIA )?RTX /i, '')
+  if (/^PRO (?:6000 Blackwell (?:Max-Q )?Workstation|4000 Blackwell SFF) Edition$/i.test(workstation)) return true
+  const model = workstation.replace(/ (?:Laptop|Mobile)(?: GPU)?$/i, '')
+  return /^(?:A400|A500|A1000(?: 6GB)?|A2000(?: (?:8|12)GB)?|A3000(?: 12GB)?|A4000|A4500|A5000|A5500|A6000)$/i.test(model)
+    || /^(?:2000|3000|3500|4000(?: SFF)?|5000|6000) Ada(?: Generation)?$/i.test(model)
+    || /^PRO (?:500|1000|2000|3000|4000|4500|5000|6000) Blackwell(?: Generation)?$/i.test(model)
 }
 
 function isIntelGpu(): boolean {
@@ -456,6 +471,32 @@ function getFieldDimState(key: string): { disabled: boolean; offHint?: string } 
     if (up === 'off' || up === 'fsr' || up === 'xess') {
       return { disabled: true, offHint: t('Only when Upscaler is set to DLSS or Auto.') }
     }
+  }
+  if (key === 'neural_rendering' || key === 'neural_rendering_scale') {
+    if (key === 'neural_rendering' && settingValue('neural_rendering') === 'on') {
+      return { disabled: false }
+    }
+    if (!isNvidiaGpu() || (hardware?.gpu && !neuralRenderingGpu(hardware.gpu))) {
+      return { disabled: true, offHint: t('Available on NVIDIA RTX 20–50 and RTX workstation GPUs with DLSS, FSR, or XeSS.') }
+    }
+    if (up === 'off') {
+      return { disabled: true, offHint: t('Choose DLSS, FSR or XeSS to adjust this.') }
+    }
+    if (key === 'neural_rendering_scale' && settingValue('neural_rendering') !== 'on') {
+      return { disabled: true }
+    }
+  }
+  if (key === 'frame_warp' || key === 'frame_warp_reach') {
+    // A saved conflict can be switched off, but its reach cannot be adjusted.
+    const enabled = settingValue('frame_warp') === 'on'
+    if (key === 'frame_warp' && enabled) return { disabled: false }
+    if (!isNvidiaGpu()) return { disabled: true, offHint: t(friendlyDescriptions.frame_warp) }
+    if (up === 'off') return { disabled: true, offHint: t('Choose DLSS, FSR or XeSS to adjust this.') }
+    const dlssGen = gen === 'dlss' || gen === 'default' // Auto selects DLSS on NVIDIA.
+    if (!fgOff && !dlssGen) {
+      return { disabled: true, offHint: t('Frame Warp with Frame Generation requires DLSS Frame Generation.') }
+    }
+    if (key === 'frame_warp_reach' && !enabled) return { disabled: true }
   }
   if (key === 'upscaler_sharpener') {
     if (up === 'off' || up === 'fsr') {
@@ -1385,8 +1426,9 @@ function renderFactsBarInner(): string {
   const vram = hardware?.vramBytes != null ? formatBytes(hardware.vramBytes) : ''
   const gpuLine = vram ? `${gpuShort} · ${vram}` : gpuShort
   const gameName = config.paths.gameDir ? baseName(config.paths.gameDir) : t('Not set')
-  const verifiedCount = packages.filter(p => p.status === 'Verified').length
-  const totalCount = packages.length || 9
+  const corePackages = packages.filter(p => p.id !== 'dlss-nr' && p.id !== 'dlss-nr-compat' && p.id !== 'dlss-latewarp')
+  const verifiedCount = corePackages.filter(p => p.status === 'Verified').length
+  const totalCount = corePackages.length || 9
   const rtOk = runtimesChecked && verifiedCount === totalCount
   const rtLabel = !runtimesChecked
     ? t('Checking runtimes…')
@@ -1450,8 +1492,9 @@ function renderPlayHardwareStrip(): string {
   const gpuText = vram ? `${gpuShort} (${vram})` : gpuShort
   const cpuText = hardware?.logicalCores ? `${hardware.logicalCores} Logical Threads` : t('Detecting…')
   const pipeText = `DX12 · ReBAR ${config.launch.resizableBar === 'on' ? 'On' : 'Off'} · Submit-Ahead ${config.launch.submitAhead ? 'On' : 'Off'}`
-  const verifiedCount = packages.filter(p => p.status === 'Verified').length
-  const totalCount = packages.length || 9
+  const corePackages = packages.filter(p => p.id !== 'dlss-nr' && p.id !== 'dlss-nr-compat' && p.id !== 'dlss-latewarp')
+  const verifiedCount = corePackages.filter(p => p.status === 'Verified').length
+  const totalCount = corePackages.length || 9
   const rtText = !runtimesChecked
     ? t('Checking runtimes…')
     : verifiedCount === totalCount
@@ -1611,11 +1654,13 @@ function renderTitleSettingRow(def: Definition): string {
     const defaultLabel = isRes
       ? defaultResolutionLabel()
       : def.defaultDetail
-        ? t('Auto ({0})', formatChoiceLabel(def.defaultDetail))
+        ? t('Auto ({0})', def.key === 'frame_warp_reach' ? `${def.defaultDetail}°` : formatChoiceLabel(def.defaultDetail))
         : t('Auto')
     const opts: [string, string][] = [
       ['default', defaultLabel],
-      ...def.choices.map(choice => [choice, formatChoiceLabel(choice)] as [string, string]),
+      ...def.choices.map(
+        choice => [choice, def.key === 'first_person_fov' || def.key === 'frame_warp_reach' ? `${choice}°` : formatChoiceLabel(choice)] as [string, string],
+      ),
     ]
     const attr = isRes ? 'data-option="resolution"' : `data-setting="${esc(def.key)}"`
     controlHtml = `
@@ -1833,9 +1878,16 @@ function renderDlssRuntimeCallouts(): string {
   const fg = settingValue('frame_generation')
   const fgActive = fg !== 'default' && fg !== 'off'
   const wantsXess = settingValue('upscaler') === 'xess' || (fgActive && settingValue('frame_generator') === 'xess')
+  const isRtx50 = Boolean(hardware?.gpu && /\bRTX\s*50\d{2}\b/i.test(hardware.gpu))
   const features = [
     { enabled: wantsXess, id: 'xess', label: 'Intel XeSS 3.0.2' },
     { enabled: dlssAvailable && settingValue('ray_reconstruction') === 'on', id: 'dlss-rr', label: t('DLSS Ray Reconstruction') },
+    { enabled: isNvidiaGpu() && settingValue('upscaler') !== 'off' && settingValue('frame_warp') === 'on', id: 'dlss-latewarp', label: t('RTX Reflex 2 Frame Warp') },
+    {
+      enabled: isNvidiaGpu() && (!hardware?.gpu || neuralRenderingGpu(hardware.gpu)) && settingValue('upscaler') !== 'off' && settingValue('neural_rendering') === 'on',
+      id: isRtx50 ? 'dlss-nr' : 'dlss-nr-compat',
+      label: t(isRtx50 ? 'DLSS 5 Neural Rendering (RTX 50)' : 'DLSS 5 Neural Rendering (RTX 20/30/40)'),
+    },
     { enabled: dlssAvailable && config.launch.dlssInt8 !== 'off', id: 'dlss-int8', label: t('DLSS INT8 Accelerator') },
   ]
   const unavailable = !config.paths.larpExe
@@ -3876,7 +3928,15 @@ async function launchProcess(kind: ProcessKind, skipShaderAutoGate = false): Pro
   } catch (error) {
     if (kind === 'play') pendingPlayAfterShaders = null
     telemetry.startedAt = null
-    setNotice(error, true)
+    const msg = String(error)
+    if (/agility|d3d12core/i.test(msg)) {
+      setNotice(error, true, [
+        { label: t('Open Runtimes'), action: 'open-runtimes', primary: true },
+        { label: t('Open PC Setup'), action: 'notice-open-setup' },
+      ])
+    } else {
+      setNotice(error, true)
+    }
   } finally {
     starting = false
     updateChrome()
@@ -4351,6 +4411,10 @@ async function applySetupFix(id: string): Promise<boolean> {
       await invoke<void>('open_link', { name: 'nvidia-driver' })
     } else if (id === 'vcredist') {
       await invoke<void>('open_link', { name: 'vcredist-x64' })
+    } else if (id === 'agility') {
+      packages = await invoke<Package[]>('install_runtimes', { larpExe: config.paths.larpExe, id: 'agility' })
+      runtimesChecked = true
+      setupResults[id] = t('Direct3D 12 Agility SDK 1.620.2 installed.')
     } else {
       setupResults[id] = await invoke<string>('pc_fix', { config, id })
     }
@@ -4363,9 +4427,9 @@ async function applySetupFix(id: string): Promise<boolean> {
   }
 }
 
-// Opening links and removing files require an explicit click on their own row.
+// Opening links, removing files, and runtime downloads require an explicit click on their own row.
 function isBulkSetupFix(check: SetupCheck): boolean {
-  return Boolean(check.fix) && !['gpu', 'driver', 'shaders', 'vcredist'].includes(check.id)
+  return Boolean(check.fix) && !['gpu', 'driver', 'shaders', 'vcredist', 'agility'].includes(check.id)
 }
 
 async function applyAllSetupFixes(): Promise<void> {
@@ -4834,7 +4898,7 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
           `- OS / Threads: ${hw?.os || 'Windows'} (${hw?.logicalCores || '?'} logical threads)`,
           `- GPU: ${hw?.gpu || 'unknown'} (${vramLabel} VRAM)`,
           `- Profile / Display: ${settingValue('console') || 'auto'} | ${settingValue('display_mode') || 'borderless'} | ${settingValue('resolution') || config.launch.resolution || 'default'}`,
-          `- Upscaler / FG: ${settingValue('upscaler') || 'auto'} (${settingValue('upscaler_mode') || 'auto'}) | FG ${settingValue('frame_generation') || 'off'} (${settingValue('frame_generator') || 'dlss'}) | ReBAR: ${config.launch.resizableBar}`,
+          `- Upscaler / FG: ${settingValue('upscaler') || 'auto'} (${settingValue('upscaler_mode') || 'auto'}) | NR: ${settingValue('neural_rendering') || 'off'} (${settingValue('neural_rendering_scale') || '100%'}) | FG ${settingValue('frame_generation') || 'off'} (${settingValue('frame_generator') || 'dlss'}) | ReBAR: ${config.launch.resizableBar}`,
           zipPath ? `- Diagnostic ZIP saved locally (attach this file to your issue): ${zipPath}` : '',
           '',
           '### Extracted Errors / Warnings',
@@ -4978,25 +5042,28 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
  * ============================================================================ */
 
 const BUILTIN_WHATS_NEW = {
-  version: '0.1.5',
+  version: '0.1.6',
   launcherNotes: [
-    'Royal Green & Royal Black UI redesign with resizable/maximizable window, F11 fullscreen toggle, and automatic Run as Administrator launch',
-    'New Release Notes timeline with Easy Category Filters (New, Improved, Changed, Fixed) plus Download Game shortcut and official GTA VI branding',
-    'Built-in F3 Full-Resolution Lossless Screenshots (rebindable under Settings → Keybinds) with SDR & HDR10 support and Open Screenshots Folder button',
-    'Console lag/crash protection (1,500 rolling UI lines with full disk logging) plus 1-click Clear Shader Cache and Clear All Caches buttons',
-    'Zetra (mr-zetra) spotlight in Credits with live GitHub Stars & Downloads stats and a separate Open-Source Licenses view',
+    'Exposed DLSS 5 Neural Rendering (RTX 20/30/40 openNR & RTX 50 signed NGX), First-Person FOV (70°–120°), and F9 Overlay Size (75%–200%)',
+    'Added opt-in 1-click Runtimes installer entries for DLSS 5 Neural Rendering (dlss-nr / dlss-nr-compat) alongside XeSS 3.0.2 & Streamline 2.14.16',
+    'Fixed Intel XeSS Frame Generation (LARP_XESS_FG_PATH + live swap-chain rebuild teardown before xellDestroyContext)',
+    'Fixed Native -> DLSS/FSR/XeSS switching sharpness (LARP_MIP_BIAS=auto-soft + zero-tear default flip presentation)',
+    'Fixed Prepare Shaders (--prepare-mode) flags, promoted shader sidecar recovery, Agility SDK D3D12Core.dll readiness checks, AMD/Intel PC Setup driver checks, and WebView2 startup diagnostics',
+    'Royal Green & Royal Black theme, Run as Administrator elevation, F3 lossless SDR/HDR10 screenshots, F11 fullscreen, and GitHub Send Report diagnostics',
   ],
   clientNotes: [
-    'Universal CPU & GPU compatibility: Intel + AMD CPUs and NVIDIA (GTX/RTX), AMD Radeon (RDNA 1–4), and Intel Arc/Xe GPUs',
-    'Live bidirectional sync between Launcher, In-Game F10 Menu, and settings.ini for DLSS / FSR / XeSS / TAAU and 2x–6x Frame Generation',
-    'Multitasking, Alt-Tab, Screen-Sharing & Recording smoothness fixes with EcoQoS throttling disabled and preserved Frame Gen history',
-    'Windows 11 IoRing & Windows 10 Overlapped DirectStorage async streaming for NVMe, SATA SSD, and HDD, plus VI-Ultrawide v0.1.11 HUD scaling',
-    'Ultra GI lighting, water & fog shader fixes, Streamline OTA updates, Anti-Lag + even frame pacing, AVX2 reverb audio, and spatial audio fallback',
+    'Fixed open-world daylight blocky dark shadow tiles while keeping promoted-binding FPS gains by routing affected sun-tile shaders through unpromoted bindings',
+    'Added static CRT linkage (+crt-static) so Hyperport.exe starts cleanly on fresh Windows 10/11 PCs without external VC++ Redistributable DLLs',
+    'Switched deferred list translation to adaptive auto-tuning with P-core thread sizing to eliminate CPU oversubscription and thin_wait_ms hitches',
+    'Added demand-driven CPU recording/DirectStorage burst worker scheduling, 16 MiB GPU detile scratch pooling, off-thread heap teardown, and XMA/SMT audio mixer stall fixes',
+    'Enabled Experimental DLSS 5 Neural Rendering across RTX 20/30/40/50 GPUs alongside First-Person FOV patching (70°–120°) and GI Ultra repair',
+    'Universal Intel + AMD CPU and NVIDIA / AMD Radeon / Intel Arc GPU DirectX 12 + Resizable BAR execution with Win11 IoRing / Win10 Overlapped I/O',
   ],
   fixes: [
-    'Fixed Ray Tracing (0x887A0005 / 0x887A0006) GPU driver crashes and Alt-Tab fullscreen display freezes',
-    'Fixed F9 Performance Overlay counters so base FPS, generated (shown) FPS, and memory transfer rates report accurately',
-    'Prevented GPU hangs in legacy configs with weather-fix safety migration, audio NaN/Inf glitch filtering, and background stale cache cleanup',
+    'Fixed RTX 40/daylight 16x16 shadow tile artifacts and promoted-binding write-ordering/cache hazards with zero full shader rebuild needed from prior caches',
+    'Fixed XeSS Frame Generation swap-chain teardown ordering (releasing swap-chain COM refs before xefgSwapChainDestroy/xellDestroyContext), XeSS double-sharpen UAV self-hazard, and R11G11B10 alias pool isolation on 8 GiB cards',
+    'Fixed Prepare Shaders CLI arguments (--prepare-mode), 16 promoted shader sidecar audit deletions, and adaptive deferred-list hitches',
+    'Fixed audio mixer stalls, recursive lock CPU spin backoffs, and multitasking/Alt-Tab/screen-sharing frame-pacing spikes',
   ],
   contributors: ['Zetra (mr-zetra) — Creator, Integration, Architecture, Build & Verification'],
 }
@@ -5020,10 +5087,24 @@ interface ReleaseTimelineItem {
 
 const RELEASE_TIMELINE: ReleaseTimelineItem[] = [
   {
+    id: 'v0.1.6',
+    version: '0.1.6',
+    group: '0.1',
+    latest: true,
+    entries: [
+      { area: 'Graphics & Ray Tracing', category: 'fixed', text: 'Eliminated open-world daylight **16×16 dark shadow tile blocks** while preserving full promoted-binding FPS gains by routing the two affected sun-tile compute shaders through unpromoted bindings, fixing promoted-binding cache/write-ordering, and adding **`gi_ultra` startup repair** + clean nested **`shader-replace/`** pruning.' },
+      { area: 'Multi-Vendor & Session Stability', category: 'improved', text: 'Added **Intel Arc B570/B580 `mesh_rest` DXGI hang protection**, **Intel Xe2 DXIL `Ubfe` byte-extract lowering**, **4-stage dynamic VRAM governor (`LARP_DYNAMIC_VRAM`)**, per-pool D3D12 **residency priorities**, small-VRAM copy-slab stop-grow, **`LARP_INDIRECT_WAIT`** indirect PSO waits, **stale kept descriptor sweep**, **32-list aux command pool trim**, **Auto rendering thread detection**, 1-click **NVIDIA Reflex 2 Frame Warp 310.7 (`dlss-latewarp`, `1.0°–4.0°`)**, **`Rain Fix`**, **SDL3 `3.4.22`**, and antivirus retry staging on `settings.ini` / `bindings.ini`.' },
+      { area: 'Neural Rendering & Upscaling', category: 'new', text: 'Added opt-in **DLSS 5 Neural Rendering** across **ALL RTX 20/30/40/50 GPUs** (`dlss-nr` signed NGX for RTX 50 + `dlss-nr-compat` hash-pinned openNR for RTX 20/30/40, scale `100%/75%/50%/25%`) alongside **DLSS 310.9.16**, **AMD FidelityFX 2.4.0**, **Intel XeSS 3.0.2** (with zero-copy RCAS/CAS sharpening, fixed single-pass XeSS sharpen target, & `Ultra Quality Plus`), active `auto-soft` MIP bias on live **Native → DLSS/FSR/XeSS** switches, volumetric froxel early-return fix, and **`-enable-16bit-types`** HLSL compute compilation.' },
+      { area: 'Frame Generation & Sync', category: 'fixed', text: 'Fixed **Intel XeSS Frame Generation** teardown & live swap-chain rebuild ordering (dropping swap-chain & FG references cleanly before `xefgSwapChainDestroy` / `xellDestroyContext` to eliminate `libxell.dll` crashes), fixed **`F9` overlay DLSS-G multiplier readout** (`dlss_presented_each` low-byte decoding), kept **R11G11B10 alias pool isolation** active across 8 GiB runtime upscaler resets (`XeSS` ↔ `FSR` ↔ `DLSS` ↔ `TAAU`), defaulted `Allow Tearing` off to eliminate screen tearing, and fixed **DLSS 2×–6× MFG** / **AMD FSR 2×** live Launcher ↔ `F10` ↔ `settings.ini` sync.' },
+      { area: 'CPU Pacing, Storage & Audio', category: 'improved', text: 'Enabled **adaptive deferred list translation (`LARP_DEFER_LISTS=auto`)** with P-core thread sizing to eliminate `thin_wait_ms` hitches, **`O(log N)` DirectStorage destination hazard indexing** + `zlib-rs` fallback, streaming thread anti-starvation priority lift, **16 MiB GPU detile scratch pool**, **off-thread heap teardown**, and **SMT / XMA audio mixer stall fixes**.' },
+      { area: 'Universal Launch & Shaders', category: 'fixed', text: 'Built with **static Windows CRT (`+crt-static`)** (removing external `MSVCP140` / `VCRUNTIME140` DLL requirements), added **WebView2/startup error dialogs**, fixed **`Prepare Shaders` `--prepare-mode` CLI flags**, and protected + auto-repaired all 16 promoted shader sidecars (`.cbvs`/`.srvs`/`.tsrvs`/`.tuavs`).' },
+      { area: 'Camera, HUD & Stability', category: 'new', text: 'Added **First-Person FOV (`70°–120°`)**, **`F9` Performance Overlay scaling (`75%–200%`)**, **`F3` lossless SDR/HDR10 screenshots**, sequential background save commits, multitasking/screen-sharing smoothness, and **`Send Report`** sanitized diagnostic bundling.' },
+    ],
+  },
+  {
     id: 'v0.1.5',
     version: '0.1.5',
     group: '0.1',
-    latest: true,
     entries: [
       { area: 'Hardware & GPUs', category: 'new', text: 'Full **Universal PC Support** for **Intel & AMD CPUs** (AMD compatibility thunks, safety exception guards, and faster thread wake scheduling) plus **NVIDIA GTX/RTX, AMD Radeon (RDNA 1–4), and Intel Arc/Xe GPUs** with smart adapter selection and vendor shader tuning.' },
       { area: 'Upscaling & Frame Gen', category: 'fixed', text: 'Fixed **live sync** between the **Launcher**, the **in-game `F10` menu**, and **`settings.ini`** so switching between **DLSS, FSR, XeSS, and TAAU** or changing **2× Frame Gen / 3×–6× Multi-Frame Generation** responds cleanly and updates the **`F9` Performance Overlay** accurately.' },

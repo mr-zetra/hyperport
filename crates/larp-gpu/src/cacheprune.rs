@@ -41,6 +41,7 @@ const MIN_PRUNE_AGE: Duration = Duration::from_secs(10 * 60);
 /// Remove orphaned `.tmp*` files older than 1 hour.
 const STALE_TMP_AGE: Duration = Duration::from_secs(60 * 60);
 /// Minimum age before a cache hit refreshes mtime (avoids write amplification).
+#[allow(dead_code)]
 const TOUCH_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 /// Wait briefly after startup before scanning disk so initial title load and
 /// `scan_known_on_disk` get uncontested I/O.
@@ -95,6 +96,7 @@ fn parse_windows_blobs_dir(name: &str) -> Option<(&str, &str, &str)> {
 /// so actively-hit shader and pipeline cache entries remain hot for LRU pruning.
 /// Uses `FILE_WRITE_ATTRIBUTES` on Windows so metadata-only touches never trigger
 /// antivirus write-close real-time scans.
+#[allow(dead_code)]
 pub(crate) fn touch_if_stale(path: &Path) {
     let Ok(meta) = std::fs::metadata(path) else {
         return;

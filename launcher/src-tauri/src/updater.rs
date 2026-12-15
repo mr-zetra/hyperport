@@ -826,6 +826,33 @@ fn download_verified_zip(
     Ok(temp)
 }
 
+fn update_shader_name(name: &str) -> bool {
+    let Some(ext) = crate::pcsetup::shader_extension(name) else {
+        return false;
+    };
+    !name.bytes().any(|b| b.is_ascii_uppercase())
+        && matches!(
+            ext,
+            "dxil"
+                | "views"
+                | "interface"
+                | "cbvs"
+                | "srvs"
+                | "tsrvs"
+                | "tuavs"
+                | "uavs"
+                | "samplers"
+                | "roots"
+                | "bindings"
+                | "meta"
+                | "manifest"
+                | "json"
+                | "toml"
+                | "txt"
+                | "cfg"
+        )
+}
+
 /// Relative path allowed to be extracted from a HYPERPORT release archive.
 /// Never touches `data/`, `cache/`, `logs/`, `mods/`, `dlls/`, `launcher-config.json`, or game files.
 fn allowed_release_entry(raw: &str) -> Option<PathBuf> {
@@ -850,11 +877,23 @@ fn allowed_release_entry(raw: &str) -> Option<PathBuf> {
     let second = iter.next();
     match (first, second) {
         (
-            "Hyperport.exe" | "HyperportLauncher.exe" | "LICENSE" | "NOTICE" | "README.txt"
-            | "THIRD_PARTY_NOTICES.txt" | "README.md" | "CHANGELOG.md",
+            "Hyperport.exe" | "HyperportLauncher.exe" | "get-runtimes.ps1" | "LICENSE" | "NOTICE"
+            | "README.txt" | "THIRD_PARTY_NOTICES.txt" | "README.md" | "CHANGELOG.md",
             None,
         ) => Some(clean),
-        ("scripts" | "licenses" | "shader-replace" | "shaders" | "configuration", Some(_)) => Some(clean),
+        ("shader-replace", Some(file)) => {
+            let name = file.as_os_str().to_str()?;
+            if name == "nvidia-od" {
+                let nested = iter.next()?.as_os_str().to_str()?;
+                if !update_shader_name(nested) {
+                    return None;
+                }
+            } else if !update_shader_name(name) {
+                return None;
+            }
+            iter.next().is_none().then_some(clean)
+        }
+        ("scripts" | "licenses" | "shaders" | "configuration", Some(_)) => Some(clean),
         _ => None,
     }
 }
@@ -984,15 +1023,17 @@ fn apply_archive(archive_file: File, install_dir: &Path) -> Result<(Option<Vec<u
     let core = "Hyperport.exe";
     entries.sort_by_key(|(rel, _)| rel != Path::new(core));
 
-    // Track shipped shader-replace/ files so retired .dxil/.views files left over from
-    // older releases are pruned once the new release is written.
+    // Track shipped shader-replace/ files (including nested subdirs such as nvidia-od/) so
+    // retired .dxil/.views/.interface files left over from older releases are pruned cleanly.
     let mut new_shader_files = std::collections::HashSet::new();
     for (rel, bytes) in entries {
         if let Ok(inner) = rel.strip_prefix("shader-replace") {
-            if let Some(name) = inner.file_name().map(|name| name.to_ascii_lowercase())
-                && name.to_str().is_some_and(crate::pcsetup::release_shader_name)
+            if let Some(name) = inner.file_name().and_then(|n| n.to_str())
+                && (update_shader_name(&name.to_ascii_lowercase())
+                    || crate::pcsetup::release_shader_name(&name.to_ascii_lowercase()))
             {
-                new_shader_files.insert(name);
+                let key = inner.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+                new_shader_files.insert(key);
             }
         }
         let dest = install_dir.join(&rel);
@@ -1000,21 +1041,47 @@ fn apply_archive(archive_file: File, install_dir: &Path) -> Result<(Option<Vec<u
     }
     if !new_shader_files.is_empty() {
         let shader_dir = install_dir.join("shader-replace");
-        if let Ok(read_dir) = fs::read_dir(&shader_dir) {
-            for entry in read_dir.flatten() {
-                let path = entry.path();
-                let name = entry.file_name().to_ascii_lowercase();
-                if path.is_file()
-                    && name.to_str().is_some_and(crate::pcsetup::release_shader_name)
-                    && !new_shader_files.contains(&name)
-                {
-                    let _ = fs::remove_file(&path);
-                }
-            }
-        }
+        prune_stale_shader_dir(&shader_dir, &shader_dir, &new_shader_files);
     }
 
     Ok((launcher_bytes, installed_vodka_exe))
+}
+
+fn prune_stale_shader_dir(
+    shader_root: &Path,
+    dir: &Path,
+    keep: &std::collections::HashSet<String>,
+) {
+    let Ok(read_dir) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in read_dir.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            prune_stale_shader_dir(shader_root, &path, keep);
+            let _ = fs::remove_dir(&path);
+            continue;
+        }
+        if !path.is_file() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let lower_name = name.to_ascii_lowercase();
+        let is_shipped_kind = lower_name == ".shader-pack-version"
+            || crate::pcsetup::release_shader_name(&lower_name);
+        if !is_shipped_kind {
+            continue;
+        }
+        let Ok(rel) = path.strip_prefix(shader_root) else {
+            continue;
+        };
+        let rel_key = rel.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+        if !keep.contains(&rel_key) {
+            let _ = fs::remove_file(&path);
+        }
+    }
 }
 
 /// Download, SHA-256 verify, extract, self-replace, and relaunch HYPERPORT from GitHub Releases.
@@ -1250,6 +1317,13 @@ mod tests {
         for name in retired.into_iter().chain(custom) {
             fs::write(shaders.join(name), b"old").unwrap();
         }
+        let nvidia_od = shaders.join("nvidia-od");
+        let stale_od_dir = shaders.join("nvidia-od-stale");
+        fs::create_dir_all(&nvidia_od).unwrap();
+        fs::create_dir_all(&stale_od_dir).unwrap();
+        fs::write(nvidia_od.join("0123456789abcdef.pixel.dxil"), b"old-nested").unwrap();
+        fs::write(nvidia_od.join("custom-keep.txt"), b"keep-me").unwrap();
+        fs::write(stale_od_dir.join("adc5c689b0552cc2.compute.dxil"), b"old-dir").unwrap();
         let data_dir = dir.path().join("data");
         fs::create_dir_all(&data_dir).unwrap();
         let save_file = data_dir.join("settings.ini");
@@ -1267,6 +1341,9 @@ mod tests {
             zw.start_file("Hyperport/shader-replace/0123456789abcdef.pixel.dxil", opts)
                 .unwrap();
             zw.write_all(b"SHADER").unwrap();
+            zw.start_file("Hyperport/shader-replace/nvidia-od/fedcba9876543210.compute.dxil", opts)
+                .unwrap();
+            zw.write_all(b"OD-SHADER").unwrap();
             zw.start_file("../escape.txt", opts).unwrap();
             zw.write_all(b"NOPE").unwrap();
             zw.start_file("data/settings.ini", opts).unwrap();
@@ -1283,6 +1360,14 @@ mod tests {
             fs::read(dir.path().join("shader-replace/0123456789abcdef.pixel.dxil")).unwrap(),
             b"SHADER"
         );
+        assert_eq!(
+            fs::read(dir.path().join("shader-replace/nvidia-od/fedcba9876543210.compute.dxil"))
+                .unwrap(),
+            b"OD-SHADER"
+        );
+        assert!(!nvidia_od.join("0123456789abcdef.pixel.dxil").exists());
+        assert_eq!(fs::read(nvidia_od.join("custom-keep.txt")).unwrap(), b"keep-me");
+        assert!(!stale_od_dir.exists());
         for name in custom {
             assert_eq!(fs::read(shaders.join(name)).unwrap(), b"old", "{name}");
         }
@@ -1291,6 +1376,23 @@ mod tests {
         }
         assert_eq!(fs::read(&save_file).unwrap(), b"heat_haze=off\n");
         assert!(!dir.path().parent().unwrap().join("escape.txt").exists());
+    }
+
+    #[test]
+    fn shader_pack_allowlist_accepts_promoted_sidecars_and_rejects_unsafe_files() {
+        for ext in ["dxil", "views", "interface", "cbvs", "srvs", "tsrvs", "tuavs"] {
+            let path = format!("Hyperport/shader-replace/2dc364df5d3278b8.compute.{ext}");
+            assert!(allowed_release_entry(&path).is_some(), "{path}");
+        }
+        for bad in [
+            "Hyperport/shader-replace/0123456789abcdef.compute.exe",
+            "Hyperport/shader-replace/0123456789abcdef.compute.bat",
+            "Hyperport/shader-replace/0123456789abcdef.compute.dxil.bak",
+            "Hyperport/shader-replace/0123456789ABCDEF.compute.cbvs",
+            "Hyperport/shader-replace/nvidia-od/bad.exe",
+        ] {
+            assert!(allowed_release_entry(bad).is_none(), "{bad}");
+        }
     }
 
     #[test]

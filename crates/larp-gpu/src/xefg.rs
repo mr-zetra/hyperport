@@ -121,6 +121,8 @@ const _: () = {
 
 struct Api {
     create: unsafe extern "C" fn(*mut c_void, *mut Handle) -> i32,
+    #[allow(dead_code)]
+    destroy: unsafe extern "C" fn(Handle) -> i32,
     set_logging: unsafe extern "C" fn(Handle, u32, LogFn, *mut c_void) -> i32,
     set_latency: unsafe extern "C" fn(Handle, Handle) -> i32,
     init_from_desc: unsafe extern "C" fn(Handle, HWND, *const DXGI_SWAP_CHAIN_DESC1, *const c_void, *mut c_void, *mut c_void, *const InitParams) -> i32,
@@ -133,6 +135,7 @@ struct Api {
     set_present_id: unsafe extern "C" fn(Handle, u32) -> i32,
     last_status: unsafe extern "C" fn(Handle, *mut PresentStatus) -> i32,
     xell_create: unsafe extern "C" fn(*mut c_void, *mut Handle) -> i32,
+    xell_destroy: unsafe extern "C" fn(Handle) -> i32,
     xell_sleep_mode: unsafe extern "C" fn(Handle, *const SleepParams) -> i32,
     xell_sleep: unsafe extern "C" fn(Handle, u32) -> i32,
     xell_marker: unsafe extern "C" fn(Handle, u32, u32) -> i32,
@@ -141,17 +144,24 @@ struct Api {
 static API: OnceLock<Result<Api, String>> = OnceLock::new();
 static VERSION: OnceLock<String> = OnceLock::new();
 
+/// Initial swap-chain flags; updated automatically if the title's first upscaler
+/// dispatch reports jittered MVs, high-res MVs, or non-inverted depth.
+static WANTED_INIT_FLAGS: AtomicU32 = AtomicU32::new(INIT_INVERTED_DEPTH);
+static REBUILD_SWAPCHAIN: AtomicBool = AtomicBool::new(false);
+static SWAPCHAIN_CREATE_FAILED: AtomicBool = AtomicBool::new(false);
+
 /// The startup multiplier from `LARP_XESS_FG` (used before `settings::load`),
-/// plus live multiplier updates from `settings.ini` / F10 (`dlssfg`).
+/// clamping 5x/6x requests cleanly to XeSS FG's 4x maximum.
 fn env_multiplier() -> u32 {
     static ENV_ASKED: OnceLock<u32> = OnceLock::new();
     *ENV_ASKED.get_or_init(|| match std::env::var("LARP_XESS_FG") {
         Ok(v) if !v.trim().is_empty() => v
             .trim()
             .trim_end_matches(['x', 'X'])
-            .parse()
+            .parse::<u32>()
             .ok()
-            .filter(|n| (2..=4).contains(n))
+            .filter(|n| (2..=6).contains(n))
+            .map(|n| n.min(4))
             .unwrap_or(0),
         _ => 0,
     })
@@ -160,12 +170,16 @@ fn env_multiplier() -> u32 {
 /// Live target multiplier (`2..=4` when active, `0` when off or when switched
 /// away from XeSS). Before `settings::load` runs, honors `LARP_XESS_FG`.
 fn asked() -> u32 {
-    if crate::dlssfg::settings_seen() {
+    let mult = if crate::dlssfg::settings_seen() {
         crate::dlssfg::asked_xess_multiplier()
     } else {
         let env = env_multiplier();
         if env > 0 { env } else { crate::dlssfg::asked_xess_multiplier() }
+    };
+    if mult == 0 {
+        SWAPCHAIN_CREATE_FAILED.store(false, Relaxed);
     }
+    mult
 }
 
 /// XeSS frame generation is asked for in this run (the upscaler dispatch then gathers its inputs).
@@ -203,23 +217,38 @@ pub(crate) fn capped() -> Option<(u32, u32)> {
     (cap > 0 && req > cap).then(|| (req, cap))
 }
 
+fn has_xefg_pair(dir: &std::path::Path) -> bool {
+    dir.join("libxess_fg.dll").is_file() && dir.join("libxell.dll").is_file()
+}
+
 fn resolve_xess_dir() -> Result<std::path::PathBuf, String> {
-    if let Ok(p) = std::env::var("LARP_XESS_PATH") {
-        let trimmed = p.trim();
-        if !trimmed.is_empty() {
-            return Ok(std::path::PathBuf::from(trimmed));
+    for var in ["LARP_XESS_FG_PATH", "LARP_XESS_PATH"] {
+        if let Ok(p) = std::env::var(var) {
+            let trimmed = p.trim();
+            if !trimmed.is_empty() {
+                let candidate = std::path::PathBuf::from(trimmed);
+                if has_xefg_pair(&candidate) {
+                    return Ok(candidate);
+                }
+            }
         }
     }
     if let Ok(exe) = std::env::current_exe()
         && let Some(parent) = exe.parent()
     {
-        for candidate in [parent.join("xess"), parent.to_path_buf()] {
-            if candidate.join("libxess_fg.dll").is_file() && candidate.join("libxell.dll").is_file() {
+        for candidate in [
+            parent.join("xess"),
+            parent.join("xess_fg"),
+            parent.join("xefg"),
+            parent.join("runtimes").join("xess"),
+            parent.to_path_buf(),
+        ] {
+            if has_xefg_pair(&candidate) {
                 return Ok(candidate);
             }
         }
     }
-    Err("LARP_XESS_PATH unset (and libxess_fg.dll/libxell.dll not found beside exe or in xess\\)".to_owned())
+    Err("libxess_fg.dll/libxell.dll not found in LARP_XESS_PATH, xess\\, or beside exe".to_owned())
 }
 
 fn load() -> Result<Api, String> {
@@ -253,6 +282,7 @@ fn load() -> Result<Api, String> {
     }
     Ok(Api {
         create: f!(fg, c"xefgSwapChainD3D12CreateContext"),
+        destroy: f!(fg, c"xefgSwapChainDestroy"),
         set_logging: f!(fg, c"xefgSwapChainSetLoggingCallback"),
         set_latency: f!(fg, c"xefgSwapChainSetLatencyReduction"),
         init_from_desc: f!(fg, c"xefgSwapChainD3D12InitFromSwapChainDesc"),
@@ -265,6 +295,7 @@ fn load() -> Result<Api, String> {
         set_present_id: f!(fg, c"xefgSwapChainSetPresentId"),
         last_status: f!(fg, c"xefgSwapChainGetLastPresentStatus"),
         xell_create: f!(xell, c"xellD3D12CreateContext"),
+        xell_destroy: f!(xell, c"xellDestroyContext"),
         xell_sleep_mode: f!(xell, c"xellSetSleepMode"),
         xell_sleep: f!(xell, c"xellSleep"),
         xell_marker: f!(xell, c"xellAddMarkerData"),
@@ -390,6 +421,58 @@ fn held() -> std::sync::MutexGuard<'static, Option<Running>> {
 /// Intel's proxy swap chain for `hwnd` in place of a plain one, when XeSS FG is asked for; `None` (asked for or
 /// not) leaves the plain one to the caller. Depth inverted, motion vectors at render size without jitter: the
 /// title's; a frame of another kind is presented without generation.
+/// True when `Host::present` needs to recreate the swap chain: either because
+/// XeSS FG detected a depth/motion-vector flag mismatch, or because the user
+/// switched to/from XeSS Frame Generation via F10/Launcher settings.
+pub(crate) fn needs_swapchain_rebuild() -> bool {
+    if REBUILD_SWAPCHAIN.swap(false, Acquire) {
+        return true;
+    }
+    let want = on();
+    let active = presents();
+    (active && !want) || (!active && want && !SWAPCHAIN_CREATE_FAILED.load(Relaxed) && api().is_some())
+}
+
+/// Guard holding torn-down Intel XeSS FG & XeLL handles until `Host::present`
+/// drops the DXGI proxy swap chain (`*presenter = None`).
+///
+/// Intel requires the swap chain reference count to reach zero *before*
+/// `xefgSwapChainDestroy`; calling destroy earlier trips a critical integration
+/// error and dereferences freed state inside `libxell.dll`.
+pub(crate) struct PendingShutdown(Option<Running>);
+
+impl Drop for PendingShutdown {
+    fn drop(&mut self) {
+        if let (Some(r), Some(api)) = (self.0.take(), api()) {
+            // SAFETY: presenter & proxy swap chain were already dropped and GPU settled.
+            unsafe {
+                let _ = (api.destroy)(r.fg);
+                let _ = (api.xell_destroy)(r.xell);
+            }
+        }
+    }
+}
+
+/// Disables and detaches the active XeSS FG state before `Host::present` drops
+/// the old swap chain; dropping the returned guard destroys `fg` and `xell` once
+/// the proxy swap chain reference count is zero.
+#[must_use]
+pub(crate) fn begin_rebuild() -> PendingShutdown {
+    PRESENTS.store(false, Release);
+    SHOWN_EACH.store(0, Relaxed);
+    CAPPED_TO.store(0, Relaxed);
+    let old = held().take();
+    if let (Some(r), Some(api)) = (old.as_ref(), api())
+        && r.enabled
+    {
+        // SAFETY: live context disabled after GPU settle before swap-chain drop.
+        unsafe {
+            let _ = (api.set_enabled)(r.fg, 0);
+        }
+    }
+    PendingShutdown(old)
+}
+
 pub(crate) fn swap_chain(
     factory: &IDXGIFactory2,
     device: &ID3D12Device,
@@ -414,10 +497,12 @@ pub(crate) fn swap_chain(
     let mut fg = null_mut();
     // SAFETY: as above.
     if unsafe { (api.create)(device.as_raw(), &mut fg) } != SUCCESS || fg.is_null() {
+        unsafe { let _ = (api.xell_destroy)(xell); };
+        SWAPCHAIN_CREATE_FAILED.store(true, Relaxed);
         tracing::warn!("XeSS frame generation: not supported on this device; presenting without it");
         return None;
     }
-    let flags = INIT_INVERTED_DEPTH;
+    let flags = WANTED_INIT_FLAGS.load(Acquire);
     let params = InitParams {
         application_swap_chain: null_mut(),
         init_flags: flags,
@@ -442,6 +527,11 @@ pub(crate) fn swap_chain(
         if code == SUCCESS { (api.swap_chain_ptr)(fg, &IDXGISwapChain4::IID, &mut chain) } else { code }
     };
     if code != SUCCESS || chain.is_null() {
+        unsafe {
+            let _ = (api.destroy)(fg);
+            let _ = (api.xell_destroy)(xell);
+        }
+        SWAPCHAIN_CREATE_FAILED.store(true, Relaxed);
         tracing::warn!(code, "XeSS frame generation: its swap chain could not be made; presenting without it");
         return None;
     }
@@ -469,9 +559,17 @@ pub(crate) fn swap_chain(
     // SAFETY: as above.
     unsafe { (api.set_interpolated)(fg, interpolated) };
     // SAFETY: the SDK hands out an IDXGISwapChain4 with a reference for us.
-    let swap_chain: IDXGISwapChain3 = match unsafe { IDXGISwapChain4::from_raw(chain) }.cast() {
+    let sc4 = unsafe { IDXGISwapChain4::from_raw(chain) };
+    let swap_chain: IDXGISwapChain3 = match sc4.cast() {
         Ok(sc) => sc,
         Err(e) => {
+            drop(sc4);
+            // SAFETY: all swap-chain COM references were dropped before destroy.
+            unsafe {
+                let _ = (api.destroy)(fg);
+                let _ = (api.xell_destroy)(xell);
+            }
+            SWAPCHAIN_CREATE_FAILED.store(true, Relaxed);
             tracing::warn!(error = %e, "XeSS frame generation: swap chain did not cast to IDXGISwapChain3; presenting without it");
             return None;
         }
@@ -479,6 +577,7 @@ pub(crate) fn swap_chain(
     tracing::info!(
         version = VERSION.get().map_or("?", String::as_str),
         asked = initial_asked,
+        flags = format_args!("{flags:#x}"),
         most = props.max_supported_interpolations.saturating_add(1),
         multiplier = interpolated.saturating_add(1),
         "XeSS frame generation: its swap chain presents"
@@ -571,10 +670,13 @@ pub(crate) fn tag(
         | (if input.vectors_jittered { INIT_JITTERED_MV } else { 0 })
         | (if input.vectors_at_output { INIT_HIGH_RES_MV } else { 0 });
     if want != r.flags {
-        static SAID: AtomicBool = AtomicBool::new(false);
-        if !SAID.swap(true, Relaxed) {
-            tracing::warn!(made = r.flags, frame = want, "XeSS frame generation: the frame's motion vectors or depth are of another kind; presented as they are (said once)");
-        }
+        tracing::info!(
+            made = format_args!("{:#x}", r.flags),
+            frame = format_args!("{want:#x}"),
+            "XeSS frame generation: rebuilding swap chain to match game motion vectors/depth flags"
+        );
+        WANTED_INIT_FLAGS.store(want, Release);
+        REBUILD_SWAPCHAIN.store(true, Release);
         set_enabled(api, r, false);
         return None;
     }
@@ -600,7 +702,7 @@ pub(crate) fn tag(
     // SAFETY: a live context and an open list; the resources live until the list has run (the frame's copies are
     // kept by the next frame's dispatch only after this present).
     let code = unsafe {
-        let mut code = (api.tag_resource)(r.fg, raw, id, &tag(RES_DEPTH, &input.depth, input.vectors_size, rest));
+        let mut code = (api.tag_resource)(r.fg, raw, id, &tag(RES_DEPTH, &input.depth, input.render, rest));
         if code == SUCCESS {
             code = (api.tag_resource)(r.fg, raw, id, &tag(RES_MOTION_VECTOR, &input.vectors, input.vectors_size, rest));
         }

@@ -139,6 +139,7 @@ pub(crate) struct Picked<A> {
     pub(crate) asked: bool,
 }
 
+#[allow(dead_code)]
 pub(crate) fn make_with_fallback<A, T, E: std::fmt::Display>(
     picked: Option<Picked<A>>,
     mut make: impl FnMut(Option<&A>) -> Result<T, E>,
@@ -201,6 +202,7 @@ pub(crate) fn chosen_adapter() -> Option<Picked<IDXGIAdapter1>> {
 
 static MADE_ON: OnceLock<LUID> = OnceLock::new();
 
+#[allow(dead_code)]
 pub(crate) fn made_on(luid: LUID, fell_back: bool) {
     let _ = MADE_ON.set(luid);
     if fell_back {

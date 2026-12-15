@@ -1,6 +1,6 @@
 [package]
 name = "hyperport-launcher"
-version = "0.1.5"
+version = "0.1.6"
 edition = "2024"
 license = "GPL-3.0-or-later"
 
@@ -25,4 +25,4 @@ tempfile = "3"
 zip = { version = "4", default-features = false, features = ["deflate"] }
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_System_Registry", "Win32_System_SystemInformation", "Wdk_System_SystemServices"] }
+windows = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Storage_FileSystem", "Win32_System_Registry", "Win32_System_SystemInformation", "Wdk_System_SystemServices"] }

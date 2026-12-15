@@ -26,6 +26,7 @@ pub(crate) struct Tdr {
 }
 
 impl Tdr {
+    #[allow(dead_code)]
     pub(crate) fn read() -> Self {
         Tdr {
             level: dword("TdrLevel"),
@@ -85,6 +86,7 @@ fn shown(value: Option<u32>) -> String {
 
 /// Logs the values, and warns when a GPU hang would freeze the PC or stop
 /// it with a blue screen.
+#[allow(dead_code)]
 pub(crate) fn log() {
     let tdr = Tdr::read();
     tracing::info!(

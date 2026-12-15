@@ -281,6 +281,7 @@ pub(crate) fn frame_type(generated: bool) {
 }
 
 /// The log's line of what was counted since the last, while it is on.
+#[allow(dead_code)]
 pub(crate) fn line() {
     if !ACTIVE.load(Relaxed) {
         return;

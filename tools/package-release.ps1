@@ -56,6 +56,12 @@ try {
         }
     }
 
+    $CleanReleaseDir = Join-Path $ResolvedOut "Hyperport"
+    if (Test-Path -LiteralPath $CleanReleaseDir) {
+        Remove-Item -LiteralPath $CleanReleaseDir -Recurse -Force
+    }
+    Copy-Item -LiteralPath $StageRoot -Destination $CleanReleaseDir -Recurse -Force
+
     $ZipPath = Join-Path $ResolvedOut "Hyperport-win64.zip"
     if (Test-Path $ZipPath) {
         Remove-Item -LiteralPath $ZipPath -Force
@@ -67,6 +73,7 @@ try {
     $SumsPath = Join-Path $ResolvedOut "SHA256SUMS.txt"
     "$ZipHash  Hyperport-win64.zip`n" | Set-Content -LiteralPath $SumsPath -Encoding Ascii -NoNewline
 
+    Write-Output "Release folder: $CleanReleaseDir"
     Write-Output "Packaged: $ZipPath ($ZipHash)"
     Write-Output "Checksums: $SumsPath"
 }

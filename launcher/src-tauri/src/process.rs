@@ -75,8 +75,18 @@ pub fn command(path: impl AsRef<std::ffi::OsStr>) -> Command {
     command
 }
 
-fn ps_single_quote(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "''"))
+pub(crate) fn ps_single_quote(text: &str) -> String {
+    // PowerShell reads U+2018, U+2019, U+201A and U+201B as a single quote too.
+    let mut quoted = String::with_capacity(text.len() + 2);
+    quoted.push('\'');
+    for c in text.chars() {
+        quoted.push(c);
+        if matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}') {
+            quoted.push(c);
+        }
+    }
+    quoted.push('\'');
+    quoted
 }
 
 /// A declined UAC prompt exits 1223 (ERROR_CANCELLED), not `exit $null` (0).
@@ -246,6 +256,7 @@ const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_DLSS_PATH",
     "LARP_FSR_PATH",
     "LARP_XESS_PATH",
+    "LARP_XESS_FG_PATH",
     "LARP_STREAMLINE_DIR",
     "LARP_MNK_BINDINGS",
     "LARP_OVERLAY_THEME",
@@ -266,6 +277,7 @@ const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_VSYNC",
     "LARP_ASYNC_COMPUTE",
     "LARP_WEATHER_FIX",
+    "LARP_RAIN_FIX",
     "LARP_DS_TRIGGERS",
     "LARP_DS_HAPTICS",
     "LARP_DS_TRIGGER_STRENGTH",
@@ -281,6 +293,7 @@ const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_DUALSENSE",
     "LARP_HEAP_DIRECT",
     "LARP_OBJECT_DIRECT",
+    "LARP_FRAME_WARP_MAX_DEG",
     "HYPERPORT_REBAR",
     "HYPERPORT_VIRTUAL_MEMORY",
     "HYPERPORT_SAFE_MODE",
@@ -298,6 +311,19 @@ fn is_managed_larp_env(upper_name: &str) -> bool {
             .iter()
             .filter_map(|def| def.env)
             .any(|key| key.eq_ignore_ascii_case(upper_name))
+}
+
+pub(crate) fn ensure_agility_runtime(root: &Path, kind: Kind) -> Result<()> {
+    if !matches!(kind, Kind::Play | Kind::Shaders) {
+        return Ok(());
+    }
+    let dll = root.join("D3D12").join("D3D12Core.dll");
+    ensure!(
+        dll.is_file(),
+        "Missing D3D12\\D3D12Core.dll (Direct3D 12 Agility SDK 1.620.2) next to Hyperport.exe ({}). Open Runtimes and install Direct3D 12 Agility SDK 1.620.2 before launching.",
+        dll.display()
+    );
+    Ok(())
 }
 
 fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> {
@@ -404,12 +430,16 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     let xess_dir = resolve_runtime_dir(root, &paths.game_dir, "xess", "libxess.dll")
         .or_else(|| resolve_runtime_dir(root, &paths.game_dir, "xess", "libxess_fg.dll"))
         .unwrap_or_else(|| root.join("xess"));
+    let xess_fg_dir = resolve_runtime_dir(root, &paths.game_dir, "xess", "libxess_fg.dll")
+        .or_else(|| resolve_runtime_dir(root, &paths.game_dir, "xess", "libxell.dll"))
+        .unwrap_or_else(|| xess_dir.clone());
     let streamline_dir =
         resolve_runtime_dir(root, &paths.game_dir, "streamline", "sl.interposer.dll");
     child
         .env("LARP_DLSS_PATH", dlss_dir)
         .env("LARP_FSR_PATH", fsr_dir)
-        .env("LARP_XESS_PATH", &xess_dir);
+        .env("LARP_XESS_PATH", &xess_dir)
+        .env("LARP_XESS_FG_PATH", &xess_fg_dir);
     if let Some(ref dir) = streamline_dir {
         child.env("LARP_STREAMLINE_DIR", dir);
     }
@@ -447,7 +477,7 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
         match saved_settings.get("frame_generation").map(String::as_str) {
             Some("2x") => Some("2"),
             Some("3x") => Some("3"),
-            Some("4x") => Some("4"),
+            Some("4x" | "5x" | "6x") => Some("4"),
             _ => None,
         }
     } else {
@@ -493,11 +523,15 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
         child.env("LARP_OWNED", owned.join(","));
     }
 
+    if launch.subrender_workers == 0 {
+        child.env_remove("LARP_SUBRENDER_WORKERS");
+    } else {
+        child.env("LARP_SUBRENDER_WORKERS", launch.subrender_workers.to_string());
+    }
     child
-        .env("LARP_RT", "hardware")
         .env(
-            "LARP_SUBRENDER_WORKERS",
-            launch.subrender_workers.to_string(),
+            "LARP_RT",
+            "hardware",
         )
         .env(
             "LARP_LAZY_PIPELINES",
@@ -525,6 +559,11 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     }
     if launch.weather_fix {
         child.env("LARP_WEATHER_FIX", "1");
+    }
+    if launch.rain_fix {
+        child.env("LARP_RAIN_FIX", "1");
+    } else {
+        child.env_remove("LARP_RAIN_FIX");
     }
     // PlayStation controller routing: auto | native | sdl.
     let ps_input = match launch.ps_input.trim().to_ascii_lowercase().as_str() {
@@ -559,7 +598,9 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     }
     if let Some(bias) = launch.mip_bias {
         child.env("LARP_MIP_BIAS", bias.to_string());
-    } else if saved_settings.get("upscaler").map(String::as_str) != Some("off") {
+    } else {
+        // Always set auto-soft so switching from Native (TAAU) to DLSS/FSR/XeSS mid-run
+        // still applies proper negative texture LOD bias instead of staying blurry at 0.0.
         child.env("LARP_MIP_BIAS", "auto-soft");
     }
     if let Some(mb) = launch.kept_mips_mb {
@@ -683,6 +724,15 @@ impl Output {
     }
 }
 
+pub(crate) fn prepare_shader_args(mode: &str) -> [&'static str; 2] {
+    let normalized = match mode.trim().to_ascii_lowercase().as_str() {
+        "full" => "full",
+        "fast" => "fast",
+        _ => "balanced",
+    };
+    ["--prepare-mode", normalized]
+}
+
 impl Runner {
     pub fn busy(&self) -> bool {
         self.active.lock().unwrap().kind.is_some()
@@ -716,6 +766,7 @@ impl Runner {
             settings::save(&config.paths.data_dir, &changes)?;
         }
         let root = runtime_dir(&config.paths.larp_exe)?;
+        ensure_agility_runtime(&root, kind)?;
         let first = prepare_command(&config, &root, kind)?;
         let logs = base.join("logs");
         fs::create_dir_all(&logs)?;
@@ -846,24 +897,17 @@ impl Runner {
                         bindings.display()
                     ));
                 }
+                crate::pcsetup::repair_bundled_promoted_sidecars(config, root);
                 warn_foreign_shaders(config, root, output);
                 ensure_nvprofile(&config.paths.larp_exe, root, output);
             }
             Kind::Shaders => {
+                crate::pcsetup::repair_bundled_promoted_sidecars(config, root);
                 warn_foreign_shaders(config, root, output);
-                let mode = match config.launch.shader_prep_mode.trim().to_ascii_lowercase().as_str() {
-                    "full" => "full",
-                    "fast" => "fast",
-                    _ => "balanced",
-                };
                 first
                     .arg("prepare-shaders")
                     .arg(&config.paths.game_dir)
-                    .arg("--mode")
-                    .arg(mode);
-                if mode != "fast" {
-                    first.arg("--pipelines");
-                }
+                    .args(prepare_shader_args(&config.launch.shader_prep_mode));
             }
             Kind::Profile => {
                 first.arg("nvprofile");
@@ -1182,9 +1226,13 @@ fn diagnose_run(kind: Kind, code: Option<i32>, panic: Option<&str>, crash_tail: 
         }
         _ => {
             let lower_tail = crash_tail.to_ascii_lowercase();
-            if lower_tail.contains("0x887e0003") || lower_tail.contains("d3d12 sdk version configuration") {
+            if lower_tail.contains("0x887e0003")
+                || lower_tail.contains("0x887a002d")
+                || lower_tail.contains("d3d12 sdk version configuration")
+                || lower_tail.contains("d3d12core.dll")
+            {
                 format!(
-                    "{} stopped: D3D12 Agility SDK version mismatch (0x887E0003). Open Runtimes and Repair Direct3D 12 Agility SDK 1.620.2.",
+                    "{} stopped (0x887E0003): missing or mismatched D3D12\\D3D12Core.dll (Direct3D 12 Agility SDK 1.620.2). Open Runtimes and install Direct3D 12 Agility SDK 1.620.2.",
                     kind.label()
                 )
             } else {
@@ -1269,7 +1317,13 @@ pub fn repair_options_for_error(message: &str) -> Vec<RepairOption> {
     if lower.contains("nvidia") || lower.contains("887a") || lower.contains("gpu failure") || lower.contains("driver") {
         push(&mut out, "nv-profile", "Apply NVIDIA Profile", "apply-nv-profile", true);
     }
-    if lower.contains("agility") || lower.contains("dlss") || lower.contains("sdl3") || lower.contains("streamline") || lower.contains("887e0003") {
+    if lower.contains("agility")
+        || lower.contains("dlss")
+        || lower.contains("sdl3")
+        || lower.contains("streamline")
+        || lower.contains("887e0003")
+        || lower.contains("887a002d")
+    {
         let primary = out.is_empty();
         push(&mut out, "open-runtimes", "Verify Runtimes", "open-runtimes", primary);
     }
@@ -1622,6 +1676,8 @@ mod tests {
         launch.mip_bias = Some(-0.5);
         launch.kept_mips_mb = Some(1024);
         launch.dstorage_cache_gb = Some(4);
+        launch.rain_fix = true;
+        launch.subrender_workers = 5;
         let child = prepare_command(&config, &root, Kind::Play).unwrap();
         let set: Vec<String> = child
             .get_envs()
@@ -1636,6 +1692,8 @@ mod tests {
             "LARP_KEPT_MIPS_MB",
             "LARP_DSTORAGE_CACHE_GB",
             "LARP_SUBMIT_AHEAD",
+            "LARP_RAIN_FIX",
+            "LARP_SUBRENDER_WORKERS",
         ] {
             assert!(set.iter().any(|k| k == key), "{key} not set by the test launch");
         }
@@ -1663,5 +1721,39 @@ mod tests {
         // (a managed key matches whatever case the variable was set in)
         assert!(is_managed_larp_env("LARP_RESOLUTION"));
         assert!(is_managed_larp_env("LARP_CACHE_DIR"));
+    }
+
+    #[test]
+    fn prepare_shader_args_never_combines_pipelines_with_prepare_mode() {
+        for (input, expected) in [
+            ("fast", ["--prepare-mode", "fast"]),
+            ("balanced", ["--prepare-mode", "balanced"]),
+            ("FULL", ["--prepare-mode", "full"]),
+            ("unknown", ["--prepare-mode", "balanced"]),
+        ] {
+            let args = super::prepare_shader_args(input);
+            assert_eq!(args, expected);
+            assert!(!args.contains(&"--pipelines"));
+        }
+    }
+
+    #[test]
+    fn ensure_agility_runtime_blocks_missing_d3d12_core_for_play_and_shaders() {
+        let temp = tempfile::tempdir().unwrap();
+        let play_err = super::ensure_agility_runtime(temp.path(), Kind::Play).unwrap_err();
+        assert!(play_err.to_string().contains("Agility SDK"));
+        assert!(super::ensure_agility_runtime(temp.path(), Kind::Shaders).is_err());
+        assert!(super::ensure_agility_runtime(temp.path(), Kind::Profile).is_ok());
+
+        let repair = super::repair_options_for_error(&play_err.to_string());
+        assert!(repair.iter().any(|r| r.action == "open-runtimes"));
+        let sdk_repair = super::repair_options_for_error("Stopped with 0x887A002D");
+        assert!(sdk_repair.iter().any(|r| r.action == "open-runtimes"));
+
+        let d3d12 = temp.path().join("D3D12");
+        fs::create_dir_all(&d3d12).unwrap();
+        fs::write(d3d12.join("D3D12Core.dll"), b"dll").unwrap();
+        assert!(super::ensure_agility_runtime(temp.path(), Kind::Play).is_ok());
+        assert!(super::ensure_agility_runtime(temp.path(), Kind::Shaders).is_ok());
     }
 }

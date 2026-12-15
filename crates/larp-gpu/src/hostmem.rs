@@ -242,6 +242,7 @@ fn tag(object: &ID3D12Object, pool: Pool, place: Place, bytes: u64) {
             tracing::warn!(error = %e, pool = pool.name(), bytes, "memory account: a host object takes no private data and is not counted (said once; counted)");
         }
     }
+    crate::residency_priority::set(object, pool, place);
 }
 
 /// A counted object's pool, place and bytes: private data of the object, a

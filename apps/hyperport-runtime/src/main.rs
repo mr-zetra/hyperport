@@ -6,6 +6,7 @@ mod advisor;
 mod agility;
 mod census;
 mod copyback;
+mod first_person_fov;
 mod hardware;
 mod heap_events;
 mod hooks;
@@ -13,6 +14,7 @@ mod inspect;
 mod mips;
 mod mods;
 mod pieces;
+mod rain;
 mod run;
 mod safe_mode;
 mod shader;
@@ -126,10 +128,10 @@ enum Command {
     /// Pre-warm the gameplay disk shader cache (`%APPDATA%\Zetra\Launcher\cache\shaders`).
     PrepareShaders {
         paths: Vec<PathBuf>,
-        #[arg(long)]
+        #[arg(long, conflicts_with = "prepare_mode")]
         pipelines: bool,
-        #[arg(long, value_enum, default_value_t = PrepareMode::Balanced)]
-        mode: PrepareMode,
+        #[arg(long, visible_alias = "mode", value_enum)]
+        prepare_mode: Option<translate::PrepareMode>,
         #[arg(long)]
         jobs: Option<usize>,
     },
@@ -194,16 +196,6 @@ enum Command {
     },
 }
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq, ValueEnum)]
-pub enum PrepareMode {
-    /// Translate all shaders and compile all compute, graphics, and mesh pipelines up front.
-    Full,
-    /// Translate all shaders and compile compute shaders plus previously used graphics shaders.
-    Balanced,
-    /// Translate shaders only; reuse compatible driver pipelines.
-    Fast,
-}
-
 #[derive(Clone, Copy, ValueEnum)]
 pub enum Unimplemented {
     Trap,
@@ -256,9 +248,16 @@ fn main() -> Result<()> {
         Command::PrepareShaders {
             paths,
             pipelines,
-            mode,
+            prepare_mode,
             jobs,
-        } => translate::prepare_shaders(paths, pipelines, mode, jobs),
+        } => {
+            let mode = prepare_mode.unwrap_or(if pipelines {
+                translate::PrepareMode::Full
+            } else {
+                translate::PrepareMode::Balanced
+            });
+            translate::prepare_shaders(paths, mode, jobs)
+        }
         Command::Run {
             exe,
             unimplemented,
@@ -335,7 +334,7 @@ fn main() -> Result<()> {
                 Ok(())
             }
             None => {
-                anyhow::bail!("No discrete NVIDIA GeForce adapter detected.");
+                anyhow::bail!("No hardware Direct3D 12 GPU adapter detected.");
             }
         },
         Command::ValidateGame { path } => {

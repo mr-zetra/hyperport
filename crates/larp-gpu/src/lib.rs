@@ -36,6 +36,7 @@ pub mod nvprofile;
 mod pix;
 mod made;
 mod heaps;
+mod refill;
 mod sparse;
 pub mod cardmem;
 mod hostmem;
@@ -85,6 +86,7 @@ pub use copystat::Counting;
 pub mod descriptor;
 pub mod device;
 mod draw;
+mod mesh_rest;
 mod drivercache;
 pub mod dxgi;
 pub mod fence;
@@ -112,6 +114,7 @@ pub mod reflex;
 pub mod streamline;
 pub mod regions;
 mod residency;
+mod residency_priority;
 pub mod resource;
 pub mod root;
 pub mod rootsize;
@@ -139,6 +142,8 @@ mod texture;
 mod titleviews;
 mod planes;
 mod stall;
+#[cfg(feature = "diagnostics")]
+pub use stall::ticks;
 pub mod streamed;
 pub mod tablefill;
 mod vmcalls;
@@ -149,10 +154,12 @@ pub mod wcdemand;
 mod writers;
 
 pub use host::{
-    DisplayMode, alt_enter, ask_display_mode, ask_display_mode_kind, display_mode_status,
-    on_background_thread, on_every_report, on_failure, on_frame_thread, on_report,
-    on_window_input, set_frame_threads, window_input,
+    DisplayMode, alt_enter, ask_display_mode, ask_display_mode_kind, closes_game_window,
+    display_mode_status, mesh_shader_support, on_background_thread, on_every_report, on_failure,
+    on_frame_thread, on_report, on_window_gone, on_window_input, rebar_active,
+    require_gameplay_device, set_frame_threads, system_virtual_memory, window_input,
 };
+pub use capture::request_screenshot;
 pub use hostmem::title_wc_heap;
 pub use titleviews::title_memory_view;
 /// For the runtime's changes of mapping (`larp-hle` xmem): `f`, a call
@@ -221,11 +228,15 @@ pub use watch::{
     title_memory_view_again, title_memory_view_call, title_memory_view_cut, title_memory_view_short,
 };
 
-pub use host::{rebar_active, system_virtual_memory};
-
 fn enabled_by_default(name: &str) -> bool {
     !std::env::var(name).is_ok_and(|value| {
         let value = value.trim();
         value == "0" || value.eq_ignore_ascii_case("off")
+    })
+}
+
+pub(crate) fn switch_on(name: &str) -> bool {
+    !std::env::var(name).ok().is_some_and(|v| {
+        matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no")
     })
 }

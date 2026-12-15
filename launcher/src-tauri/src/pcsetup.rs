@@ -19,6 +19,70 @@ use crate::{config::Config, process::command};
 
 include!(concat!(env!("OUT_DIR"), "/shipped_shaders.rs"));
 
+pub(crate) const SHADOW_OD: &str = "nvidia-od/191ecaed66eea3b1.compute.dxil";
+
+macro_rules! promoted_sidecars {
+    (@file $name:expr) => {
+        ($name, include_bytes!(concat!("../../../shaders/replace/", $name)))
+    };
+    ($($stem:literal),+ $(,)?) => {
+        &[$(
+            promoted_sidecars!(@file concat!($stem, ".cbvs")),
+            promoted_sidecars!(@file concat!($stem, ".srvs")),
+            promoted_sidecars!(@file concat!($stem, ".tsrvs")),
+            promoted_sidecars!(@file concat!($stem, ".tuavs")),
+        )+]
+    };
+}
+
+const PROMOTED_SIDECARS: &[(&str, &[u8])] = promoted_sidecars!(
+    "2dc364df5d3278b8.compute",
+    "34fb51b8a0312e82.compute",
+    "940c2635dc1312f4.compute",
+    "f0c91b4d2578f5bf.compute",
+);
+
+fn unlinked_metadata(path: &Path) -> Option<fs::Metadata> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 {
+            return None;
+        }
+    }
+    (!meta.is_symlink()).then_some(meta)
+}
+
+fn restore_promoted_sidecars(dir: &Path) {
+    use std::io::{ErrorKind, Write};
+
+    if !unlinked_metadata(dir).is_some_and(|m| m.is_dir()) {
+        return;
+    }
+    for &(name, bytes) in PROMOTED_SIDECARS {
+        let dest = dir.join(name);
+        if RELEASE_SHADERS.binary_search(&name).is_err()
+            || !fs::symlink_metadata(&dest).is_err_and(|e| e.kind() == ErrorKind::NotFound)
+            || !unlinked_metadata(&dest.with_extension("dxil")).is_some_and(|m| m.is_file())
+        {
+            continue;
+        }
+        if let Ok(mut file) = tempfile::NamedTempFile::new_in(dir)
+            && file.write_all(bytes).is_ok()
+        {
+            let _ = file.persist_noclobber(dest);
+        }
+    }
+}
+
+pub(crate) fn repair_bundled_promoted_sidecars(config: &Config, root: &Path) {
+    let bundled = root.join("shader-replace");
+    if config.paths.shader_replace.as_os_str().is_empty() || config.paths.shader_replace == bundled {
+        restore_promoted_sidecars(&bundled);
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Status {
@@ -106,14 +170,18 @@ fn processes() -> Vec<String> {
         .collect()
 }
 
+fn elevated_powershell_command(script: &str) -> String {
+    let inner = crate::process::ps_single_quote(script);
+    format!(
+        "try {{ $p = Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ErrorAction Stop -ArgumentList '-NoProfile','-NonInteractive','-Command',{inner} }} catch {{ exit 1223 }}; if (-not $p) {{ exit 1223 }}; exit $p.ExitCode"
+    )
+}
+
 /// Runs `script` in an elevated PowerShell (one UAC prompt) and waits for it.
 /// A declined prompt (Start-Process fails, no process) exits 1223
 /// (ERROR_CANCELLED), not `exit $null`, which is 0.
 fn elevated_powershell(script: &str) -> Result<()> {
-    let inner = script.replace('\'', "''");
-    let outer = format!(
-        "try {{ $p = Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ErrorAction Stop -ArgumentList '-NoProfile','-NonInteractive','-Command','{inner}' }} catch {{ exit 1223 }}; if (-not $p) {{ exit 1223 }}; exit $p.ExitCode"
-    );
+    let outer = elevated_powershell_command(script);
     let status = command("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &outer])
         .status()
@@ -135,6 +203,8 @@ struct Facts {
     vram_gb: f64,
     /// NVIDIA's driver version (e.g. 572.16), from the user-mode driver version.
     nvidia_driver: Option<(u32, u32)>,
+    /// Raw DXGI UMD version (`a.b.c.d` packed u64) for any GPU vendor.
+    umd_version: Option<u64>,
     /// Hardware (non-software) adapters.
     adapters: usize,
     ram_gb: f64,
@@ -178,9 +248,11 @@ fn facts() -> Facts {
                 facts.gpu = String::from_utf16_lossy(&desc.Description).trim_end_matches('\0').to_owned();
                 facts.vendor = desc.VendorId;
                 facts.vram_gb = desc.DedicatedVideoMemory as f64 / (1u64 << 30) as f64;
-                if desc.VendorId == 0x10de {
-                    if let Ok(umd) = adapter.CheckInterfaceSupport(&IDXGIDevice::IID) {
-                        facts.nvidia_driver = Some(nvidia_version(umd as u64));
+                if let Ok(umd) = adapter.CheckInterfaceSupport(&IDXGIDevice::IID) {
+                    let raw = umd as u64;
+                    facts.umd_version = Some(raw);
+                    if desc.VendorId == 0x10de {
+                        facts.nvidia_driver = Some(nvidia_version(raw));
                     }
                 }
             }
@@ -369,21 +441,58 @@ fn check_gpu(facts: &Facts) -> Check {
     }
 }
 
+fn format_umd_version(umd: u64) -> String {
+    format!(
+        "{}.{}.{}.{}",
+        umd >> 48,
+        (umd >> 32) & 0xffff,
+        (umd >> 16) & 0xffff,
+        umd & 0xffff
+    )
+}
+
 fn check_driver(facts: &Facts) -> Option<Check> {
-    let (major, minor) = facts.nvidia_driver?;
-    let title = "NVIDIA driver";
-    let detail = format!("Version {major}.{minor:02}.");
-    Some(if (major, minor) >= MIN_NVIDIA_DRIVER {
-        Check::new("driver", title, Status::Ok, detail)
-    } else {
-        Check::new(
+    if facts.vendor == 0x10de {
+        let (major, minor) = facts.nvidia_driver?;
+        let title = "NVIDIA driver";
+        let detail = format!("Version {major}.{minor:02}.");
+        return Some(if (major, minor) >= MIN_NVIDIA_DRIVER {
+            Check::new("driver", title, Status::Ok, detail)
+        } else {
+            Check::new(
+                "driver",
+                title,
+                Status::Warn,
+                format!(
+                    "{detail} Older than {}.{:02}: update for DLSS 4 / Frame Generation and fewer driver resets.",
+                    MIN_NVIDIA_DRIVER.0, MIN_NVIDIA_DRIVER.1
+                ),
+            )
+            .fix("Get the latest driver", false, false)
+        });
+    }
+    let umd = facts.umd_version.map(format_umd_version);
+    match facts.vendor {
+        0x1002 => Some(Check::new(
             "driver",
-            title,
-            Status::Warn,
-            format!("{detail} Older than {}.{:02}: update for DLSS 4 / Frame Generation and fewer driver resets.", MIN_NVIDIA_DRIVER.0, MIN_NVIDIA_DRIVER.1),
-        )
-        .fix("Get the latest driver", false, false)
-    })
+            "AMD Radeon driver",
+            Status::Ok,
+            umd.map_or_else(
+                || "AMD Radeon D3D12 driver active (Anti-Lag 2 & RDNA rules ready).".to_owned(),
+                |v| format!("UMD {v} (Anti-Lag 2 & RDNA generation rules ready)."),
+            ),
+        )),
+        0x8086 => Some(Check::new(
+            "driver",
+            "Intel Arc / Xe driver",
+            Status::Ok,
+            umd.map_or_else(
+                || "Intel D3D12 driver active (XeSS & bitfield shader tuning ready).".to_owned(),
+                |v| format!("UMD {v} (XeSS & bitfield shader tuning ready)."),
+            ),
+        )),
+        _ => None,
+    }
 }
 
 fn check_preset(facts: &Facts, console: &str, texture: &str) -> Option<Check> {
@@ -609,11 +718,12 @@ fn check_game_files(game_dir: &Path) -> Check {
     }
 }
 
-/// Summary of files inside `shader-replace/` compared against VODKA's own shipped list.
+/// Summary of files inside `shader-replace/` compared against Hyperport's own shipped list.
 #[derive(Debug, Default)]
 pub struct ShaderPackAudit {
     pub vodka_files: usize,
-    /// Shader files and pack markers that are not VODKA's (see [`release_shader_name`]).
+    pub missing: std::collections::BTreeSet<&'static str>,
+    /// Shader files and pack markers that are not Hyperport's (see [`release_shader_name`]).
     pub foreign_files: Vec<PathBuf>,
     pub foreign_dxil: usize,
     pub has_victory_marker: bool,
@@ -631,19 +741,29 @@ pub fn resolve_shader_replace_dir(config: &Config, root: &Path) -> Option<PathBu
         .find(|p| p.is_dir())
 }
 
-/// Match the shader filenames packaged by scripts/build-release.ps1.
-pub(crate) fn release_shader_name(name: &str) -> bool {
+pub(crate) fn shader_extension(name: &str) -> Option<&str> {
     let mut parts = name.split('.');
-    let hash = parts.next().unwrap_or_default();
-    hash.len() == 16
-        && hash.bytes().all(|b| b.is_ascii_hexdigit())
-        && matches!(parts.next(), Some("compute" | "pixel" | "vertex" | "mesh"))
-        && matches!(parts.next(), Some("dxil" | "views" | "interface"))
-        && parts.next().is_none()
+    let hash = parts.next()?;
+    if hash.len() != 16
+        || !hash.bytes().all(|b| b.is_ascii_hexdigit())
+        || !matches!(parts.next()?, "compute" | "pixel" | "vertex" | "mesh")
+    {
+        return None;
+    }
+    let ext = parts.next()?;
+    parts.next().is_none().then_some(ext)
+}
+
+/// Match the shader filenames packaged by build scripts and self-updates.
+pub(crate) fn release_shader_name(name: &str) -> bool {
+    matches!(
+        shader_extension(name),
+        Some("dxil" | "views" | "interface" | "cbvs" | "srvs" | "tsrvs" | "tuavs")
+    )
 }
 
 /// Audits `dir` for foreign shader-pack files (e.g. Victory/ReVictory or LarpCity packs
-/// mixed into VODKA's `shader-replace/`).
+/// mixed into Hyperport's `shader-replace/`).
 pub fn audit_shader_replace(dir: &Path) -> ShaderPackAudit {
     let mut audit = ShaderPackAudit::default();
     let Ok(entries) = fs::read_dir(dir) else {
@@ -660,6 +780,7 @@ pub fn audit_shader_replace(dir: &Path) -> ShaderPackAudit {
         audit.vodka_files = files.len();
         return audit;
     }
+    audit.missing.extend(RELEASE_SHADERS.iter().copied());
     for path in files {
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
@@ -667,6 +788,7 @@ pub fn audit_shader_replace(dir: &Path) -> ShaderPackAudit {
         let lower = name.to_ascii_lowercase();
         if SHIPPED_SHADERS.binary_search(&lower.as_str()).is_ok() {
             audit.vodka_files += 1;
+            audit.missing.remove(name);
         } else if lower == ".shader-pack-version" || release_shader_name(&lower) {
             if lower == ".shader-pack-version" {
                 audit.has_victory_marker = true;
@@ -683,6 +805,11 @@ pub fn audit_shader_replace(dir: &Path) -> ShaderPackAudit {
 
 fn check_shader_replace(config: &Config, root: &Path) -> Check {
     let title = "Shader replacements";
+    let bundled = root.join("shader-replace");
+    let using_bundled = config.paths.shader_replace.as_os_str().is_empty();
+    if using_bundled {
+        restore_promoted_sidecars(&bundled);
+    }
     let Some(dir) = resolve_shader_replace_dir(config, root) else {
         return Check::new(
             "shaders",
@@ -721,6 +848,29 @@ fn check_shader_replace(config: &Config, root: &Path) -> Check {
             title,
             Status::Bad,
             "The shader-replace folder has no Hyperport shader files. Restore shader-replace from your Hyperport build.",
+        );
+    }
+    if using_bundled && !audit.is_source_tree && !audit.missing.is_empty() {
+        let missing = audit.missing.len();
+        let names = audit.missing.into_iter().collect::<Vec<_>>().join(", ");
+        let orphan_note = RELEASE_SHADERS
+            .iter()
+            .find(|name| !name.ends_with(".dxil") && dir.join(name).is_file() && !dir.join(name).with_extension("dxil").is_file())
+            .map(|name| format!(" Orphaned sidecar {name}."))
+            .unwrap_or_default();
+        return Check::new(
+            "shaders",
+            title,
+            Status::Warn,
+            format!("Incomplete bundled shader pack ({missing} missing). Restore shader-replace from the matching Hyperport build.{orphan_note} Missing files: {names}"),
+        );
+    }
+    if using_bundled && !audit.is_source_tree && !dir.join(SHADOW_OD).is_file() {
+        return Check::new(
+            "shaders",
+            title,
+            Status::Warn,
+            format!("Missing {SHADOW_OD} in shader-replace (required for safe RTX 40 sun-tile rendering). Restore shader-replace from the matching Hyperport build."),
         );
     }
     Check::new(
@@ -787,9 +937,19 @@ fn check_overlays(procs: &[String]) -> Option<Check> {
 
 #[cfg(windows)]
 fn free_gb(path: &Path) -> Option<f64> {
-    let drive = path.components().next()?.as_os_str().to_string_lossy().into_owned();
-    let text = run("powershell.exe", &["-NoProfile", "-NonInteractive", "-Command", &format!("(Get-PSDrive '{}').Free", drive.trim_end_matches(':'))])?;
-    text.trim().parse::<f64>().ok().map(|b| b / (1u64 << 30) as f64)
+    use std::os::windows::ffi::OsStrExt;
+    use windows::{Win32::Storage::FileSystem::GetDiskFreeSpaceExW, core::PCWSTR};
+
+    let dir = path.ancestors().find(|p| p.is_dir())?;
+    let mut wide: Vec<u16> = dir.as_os_str().encode_wide().collect();
+    if !wide.ends_with(&[b'\\' as u16]) && !wide.ends_with(&[b'/' as u16]) {
+        wide.push(b'\\' as u16);
+    }
+    wide.push(0);
+    let mut free_bytes = 0u64;
+    // SAFETY: `wide` is NUL-terminated UTF-16 and `free_bytes` is a valid out pointer.
+    unsafe { GetDiskFreeSpaceExW(PCWSTR(wide.as_ptr()), Some(&mut free_bytes), None, None) }.ok()?;
+    Some(free_bytes as f64 / (1u64 << 30) as f64)
 }
 
 #[cfg(not(windows))]
@@ -828,6 +988,40 @@ fn check_vcredist() -> Check {
             "Microsoft Visual C++ 2015-2022 Redistributable (x64) is missing or incomplete.",
         )
         .fix("Get VC++ x64", false, false),
+    }
+}
+
+fn check_agility(exe: &Path, root: &Path) -> Check {
+    let title = "Direct3D 12 Agility SDK";
+    let dir = if exe.is_file() {
+        exe.parent().unwrap_or(root)
+    } else {
+        root
+    };
+    let Some(state) = crate::runtimes::package_state(dir, "agility") else {
+        return Check::new("agility", title, Status::Info, "Could not be checked.");
+    };
+    match state {
+        crate::runtimes::State::Verified => Check::new(
+            "agility",
+            title,
+            Status::Ok,
+            "Installed (1.620.2, D3D12Core.dll SHA-256 verified).",
+        ),
+        crate::runtimes::State::Installed => Check::new(
+            "agility",
+            title,
+            Status::Warn,
+            "D3D12\\D3D12Core.dll is modified or version-mismatched. Install/repair Agility SDK 1.620.2 if Play hits 0x887E0003.",
+        )
+        .fix("Install Agility SDK", false, false),
+        crate::runtimes::State::Missing => Check::new(
+            "agility",
+            title,
+            Status::Bad,
+            "Missing D3D12\\D3D12Core.dll next to Hyperport.exe. Without Direct3D 12 Agility SDK 1.620.2, Play and Prepare Shaders fail with 0x887E0003.",
+        )
+        .fix("Install Agility SDK", false, false),
     }
 }
 
@@ -1008,6 +1202,7 @@ pub fn run_checks(config: &Config, root: &Path, console: &str, texture: &str) ->
     checks.push(check_pagefile(&facts));
     checks.push(check_tdr());
     checks.push(check_vcredist());
+    checks.push(check_agility(exe, root));
     if let Some(rebar) = check_rebar(&facts, exe, root) {
         checks.push(rebar);
     }
@@ -1023,15 +1218,20 @@ pub fn run_checks(config: &Config, root: &Path, console: &str, texture: &str) ->
     checks
 }
 
+fn pagefile_fix_script(sys_drive: &str) -> String {
+    let drive = extract_drive(sys_drive).unwrap_or_else(|| "C:".into());
+    format!(
+        "Set-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management' -Name PagingFiles -Type MultiString -Value '{drive}\\pagefile.sys 0 0'"
+    )
+}
+
 /// Applies the system fix of check `id` (the preset is the frontend's).
 pub fn apply(id: &str, config: &Config, root: &Path) -> Result<String> {
     let exe = &config.paths.larp_exe;
     match id {
         "pagefile" => {
-            let drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
-            elevated_powershell(&format!(
-                "Set-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management' -Name PagingFiles -Type MultiString -Value '{drive}\\pagefile.sys 0 0'"
-            ))?;
+            let sys_drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
+            elevated_powershell(&pagefile_fix_script(&sys_drive))?;
             Ok("Pagefile set to System Managed. Restart Windows to apply it.".into())
         }
         "tdr" => {
@@ -1335,5 +1535,130 @@ mod tests {
 
         let after = check_shader_replace(&cfg, temp.path());
         assert_eq!(after.status, Status::Ok);
+    }
+
+    #[test]
+    fn promoted_sidecars_are_shipped_and_restored_in_bundled_dir() {
+        let sidecars: Vec<_> = PROMOTED_SIDECARS.iter().map(|(n, _)| *n).collect();
+        assert_eq!(sidecars.len(), 16);
+        for name in &sidecars {
+            assert!(
+                SHIPPED_SHADERS.binary_search(name).is_ok(),
+                "{name} must be listed in SHIPPED_SHADERS"
+            );
+            assert!(
+                RELEASE_SHADERS.binary_search(name).is_ok(),
+                "{name} must be listed in RELEASE_SHADERS"
+            );
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("shader-replace");
+        fs::create_dir_all(dir.join("nvidia-od")).unwrap();
+        fs::write(dir.join(SHADOW_OD), b"od").unwrap();
+        for name in RELEASE_SHADERS {
+            fs::write(dir.join(name), b"shader").unwrap();
+        }
+        // Simulate an older install whose 16 promoted sidecars were removed.
+        for name in &sidecars {
+            fs::remove_file(dir.join(name)).unwrap();
+        }
+        let cfg = Config::default();
+        let check = check_shader_replace(&cfg, temp.path());
+        assert_eq!(check.status, Status::Ok, "{}", check.detail);
+        for name in &sidecars {
+            assert!(dir.join(name).is_file(), "{name} should be auto-restored");
+        }
+    }
+
+    #[test]
+    fn agility_check_flags_missing_and_mismatched_dll() {
+        let temp = tempfile::tempdir().unwrap();
+        let exe = temp.path().join("Hyperport.exe");
+        let missing = check_agility(&exe, temp.path());
+        assert_eq!(missing.id, "agility");
+        assert_eq!(missing.status, Status::Bad);
+        assert_eq!(missing.fix, Some("Install Agility SDK"));
+
+        let dll = temp.path().join("D3D12").join("D3D12Core.dll");
+        fs::create_dir_all(dll.parent().unwrap()).unwrap();
+        fs::write(&dll, b"fixture").unwrap();
+        fs::write(dll.parent().unwrap().join("LICENSE.txt"), b"fixture").unwrap();
+        let modified = check_agility(&exe, temp.path());
+        assert_eq!(modified.status, Status::Warn);
+        assert_eq!(modified.fix, Some("Install Agility SDK"));
+    }
+
+    #[test]
+    fn check_driver_supports_amd_and_intel_vendors() {
+        let amd = Facts {
+            vendor: 0x1002,
+            umd_version: Some((32u64 << 48) | (23033 << 16) | 1002),
+            ..Default::default()
+        };
+        let amd_check = check_driver(&amd).expect("AMD driver check");
+        assert_eq!(amd_check.status, Status::Ok);
+        assert_eq!(amd_check.title, "AMD Radeon driver");
+        assert!(amd_check.detail.contains("32.0.23033.1002"));
+
+        let intel = Facts {
+            vendor: 0x8086,
+            umd_version: Some((32u64 << 48) | (101 << 16) | 6559),
+            ..Default::default()
+        };
+        let intel_check = check_driver(&intel).expect("Intel driver check");
+        assert_eq!(intel_check.status, Status::Ok);
+        assert_eq!(intel_check.title, "Intel Arc / Xe driver");
+        assert!(intel_check.detail.contains("32.0.101.6559"));
+    }
+
+    #[test]
+    fn free_gb_handles_verbatim_paths_missing_leaf_dirs_and_rejects_shell_metachars() {
+        let dir = tempfile::tempdir().unwrap();
+        let nested_missing = dir.path().join("uncreated").join("cache");
+        assert!(free_gb(&nested_missing).is_some_and(|gb| gb >= 0.0));
+
+        let verbatim = dir.path().canonicalize().unwrap();
+        assert!(verbatim.to_string_lossy().starts_with(r"\\?\"));
+        assert!(free_gb(&verbatim).is_some_and(|gb| gb >= 0.0));
+
+        assert_eq!(free_gb(Path::new("C'); Start-Process calc; #")), None);
+        assert_eq!(free_gb(Path::new("")), None);
+    }
+
+    #[test]
+    fn pagefile_fix_script_sanitizes_system_drive_and_elevated_quotes_unicode() {
+        let clean = pagefile_fix_script(r"d:\");
+        assert!(clean.contains(r"-Value 'D:\pagefile.sys 0 0'"), "{clean}");
+
+        let tainted = pagefile_fix_script("'; calc.exe; #");
+        assert!(tainted.contains(r"-Value 'C:\pagefile.sys 0 0'"), "{tainted}");
+        assert!(!tainted.contains("calc.exe"), "{tainted}");
+
+        let outer = elevated_powershell_command("Write-Host 'a' \u{2019}b");
+        assert!(outer.contains("''a''"), "{outer}");
+        assert!(outer.contains("\u{2019}\u{2019}b"), "{outer}");
+    }
+
+    #[test]
+    fn bundled_warning_lists_only_files_still_missing_after_sidecar_repair() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("shader-replace");
+        fs::create_dir(&dir).unwrap();
+        let mut config = Config::default();
+        config.paths.shader_replace.clear();
+        let stem = "2dc364df5d3278b8.compute.";
+        fs::write(dir.join(format!("{stem}dxil")), b"fixture").unwrap();
+
+        let check = check_shader_replace(&config, temp.path());
+        assert_eq!(check.status, Status::Warn);
+        assert!(check.fix.is_none());
+        let missing: Vec<_> = RELEASE_SHADERS
+            .iter()
+            .copied()
+            .filter(|name| !dir.join(name).is_file())
+            .collect();
+        assert!(!missing.iter().any(|name| name.starts_with(stem)));
+        assert!(check.detail.ends_with(&format!("Missing files: {}", missing.join(", "))));
     }
 }

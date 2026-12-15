@@ -525,16 +525,23 @@ fn sanitize_user_paths(line: &str) -> String {
 }
 
 fn looks_like_error(line: &str) -> bool {
-    let lower = line.to_ascii_lowercase();
-    lower.contains("error")
-        || lower.contains("[err]")
-        || lower.contains("panic")
-        || lower.contains("unhandled exception")
-        || lower.contains("failed")
-        || lower.contains("0x887a")
-        || lower.contains("0xc000")
-        || lower.contains("fatal")
-        || lower.contains("device removed")
+    let sanitized = line
+        .to_ascii_lowercase()
+        .replace("write_failed=0", "")
+        .replace("shader_store_failures=0", "")
+        .replace("failures=0", "")
+        .replace("failed=0", "")
+        .replace("errors=0", "")
+        .replace("error=0", "");
+    sanitized.contains("error")
+        || sanitized.contains("[err]")
+        || sanitized.contains("panic")
+        || sanitized.contains("unhandled exception")
+        || sanitized.contains("failed")
+        || sanitized.contains("0x887a")
+        || sanitized.contains("0xc000")
+        || sanitized.contains("fatal")
+        || sanitized.contains("device removed")
 }
 
 fn collect_log_files(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -1259,7 +1266,7 @@ fn ensure_launcher_dirs(base: &Path) -> Result<()> {
 
 fn main() {
     std::hint::black_box(BUILD_ID);
-    tauri::Builder::default()
+    let result = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             updater::cleanup_old_launcher();
@@ -1342,8 +1349,46 @@ fn main() {
             find_saves,
             import_saves,
         ])
-        .run(tauri::generate_context!())
-        .expect("HYPERPORT Launcher failed to start");
+        .run(tauri::generate_context!());
+    if let Err(error) = result {
+        show_startup_error(&format!("{error:#}"));
+        std::process::exit(1);
+    }
+}
+
+#[cfg(windows)]
+fn show_startup_error(detail: &str) {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn MessageBoxW(hwnd: *mut std::ffi::c_void, text: *const u16, caption: *const u16, kind: u32) -> i32;
+    }
+    const MB_OK: u32 = 0x0000_0000;
+    const MB_ICONERROR: u32 = 0x0000_0010;
+
+    let lower = detail.to_ascii_lowercase();
+    let hint = if lower.contains("webview2") || lower.contains("edge") || lower.contains("0x80070002") {
+        "\n\nMicrosoft Edge WebView2 Runtime appears missing or blocked.\nInstall the Evergreen WebView2 Runtime from https://developer.microsoft.com/en-us/microsoft-edge/webview2/ and try again."
+    } else {
+        "\n\nMake sure you extracted the entire Hyperport ZIP into a writable folder and have Microsoft Edge WebView2 Runtime installed."
+    };
+    let message = format!("Hyperport Launcher could not start.\n\nDetails: {detail}{hint}\0")
+        .encode_utf16()
+        .collect::<Vec<u16>>();
+    let title: Vec<u16> = "Hyperport Launcher — Startup Error\0".encode_utf16().collect();
+    // SAFETY: both pointers are null-terminated UTF-16 buffers valid for the duration of the call.
+    unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            message.as_ptr(),
+            title.as_ptr(),
+            MB_OK | MB_ICONERROR,
+        );
+    }
+}
+
+#[cfg(not(windows))]
+fn show_startup_error(detail: &str) {
+    eprintln!("Hyperport Launcher could not start: {detail}");
 }
 
 fn portable_directory(dir: &Path) -> bool {
