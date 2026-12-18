@@ -4,6 +4,15 @@ All notable changes to **Hyperport** are documented below. Full per-version note
 
 ---
 
+## [v0.2.0](docs/releases/v0.2.0.md) — Main Stable Release (v0.1.6 → v0.2.0 Convergence)
+
+- **8 GB+ VRAM & Memory Overhaul**: Added slot-reusing 4 MiB producer-segregated copy slabs (`LARP_COPY_SLAB_REUSE`), wait-free prebuilt BLAS compaction, dedicated 4 MiB RT slabs, `CardGeometryTiles` (16/32 MiB), `32 MiB` small card heaps, `LARP_COPY_ADMIT_RESERVE_MB`, 60-frame calm promotion gate, `0.5 s` over-budget sparse tile unmap (`PRESSURE_IDLE_US`), elastic pager shrink (`#3521`), eliminated the progressive `2.4 GB` `AliasPool` upscaler-switch leak, and added `VirtualFree` allocator guards (`hostheap` + `vmem`).
+- **Three Waves of CPU/GPU Draw & Descriptor Speedups**: Integrated `StagedMemo`, `TransientTableCache`, `FlatBundleCache`, `BundleRecordCache`, `FedTableSrvCache`, `read_records_table_batch`, `raw_at_fast`, static Root Signature 1.1 `Sent` tracking, empty state-only thin command list elision, async compute prelude split (`split_async_prelude`), lock-free paged `RangeSet`, per-stage root-signature overflow retry (`#2810`), and non-blocking device-removal diagnostics (`#2752`).
+- **Focus Mode, Mobile Case, Lighting, Shaders & Sync Fixes**: Replaced pass-skipping DoF detours with clean lens-closing DoF (`f-number = 1000.0`), fixed `wide_tiles` bit-0 corruption, unified water transmission shader (`6f225b641c5b0708`), added Wave32 pixel lane masking (`#2573`), native AMD `LARP_JOIN_EDGES` empty join-edge bypass (`#164`) + tinted-glass exclusion (`#1928`) + `hash_amd_settings` isolation, fixed XeSS FG teardown crashes & native 1440p crashes, and added hardware-verified **G-SYNC / FreeSync / Adaptive Sync (`vrr_mode`)** + **NVIDIA Reflex 2.0 / Frame Warp** pacing.
+- **DirectStorage, Audio, Input & Main Server Focus**: Added persistent 8 GiB plain-ZLIB DirectStorage decode cache with uninitialized `libdeflate` buffers & OOM eviction retry, upgraded `xma.rs` (64-bit bit reservoir, SIMD `to_i16`, `#1020`), added `SM_SWAPBUTTON` swapped mouse support, upgraded to Clay/Glassmorphism Royal Green UI + 3-in-1 Main Server focus with one-time `migratedV020Main` config migration.
+
+---
+
 ## [v0.1.6](docs/releases/v0.1.6.md) — Neural Rendering, XeSS Frame Gen & Shadow Tile Fix (Stable)
 
 - **Daylight 16×16 Shadow Tile Fix (Full FPS Preserved)**: Routed the two affected sun-tile compute shaders through unpromoted bindings while keeping promoted-binding FPS gains everywhere else, fixed promoted-binding write-ordering/cache hazards, added automatic `gi_ultra` startup repair, added experimental `Rain Fix` (`LARP_RAIN_FIX`), and hardened `shader-replace/` recursive pruning + `.cbvs`/`.srvs`/`.tsrvs`/`.tuavs` handling.

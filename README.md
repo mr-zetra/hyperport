@@ -28,16 +28,16 @@
 
 ## Supported Hardware & Features
 
-| Component | Support in Hyperport v0.1.6 |
+| Component | Support in Hyperport v0.2.0 |
 | --- | --- |
-| **CPUs** | **Intel** & **AMD** x64 (`SSE4.2`, `AVX`, `AVX2`, `FMA`, `BMI1`, `BMI2`, Hybrid P/E, `insertq` thunks, parachute exception guards) |
-| **GPUs** | **NVIDIA** (GTX & RTX), **AMD Radeon** (RDNA 1–4), & **Intel Arc / Xe** via DXGI discrete adapter selection |
-| **Graphics API** | **DirectX 12** + Agility SDK `1.620.2` + **Resizable BAR** (`GPUUploadHeapSupported`) + `LARP_SUBMIT_AHEAD` queue threading |
-| **Upscalers & Neural Rendering** | **NVIDIA DLSS 310.9.16**, **DLSS 5 Neural Rendering** (scale `100%`/`75%`/`50%`), **AMD FidelityFX 2.4.0**, **Intel XeSS 3.0.2**, & **Game Default (TAAU)** |
-| **Frame Generation** | **2× Frame Generation** & **3×–6× Multi-Frame Generation** (`DLSS-G` / `FSR 2×` / `XeSS-FG 2×–4×`) + **NVIDIA Reflex / Anti-Lag** pacing |
-| **Storage I/O** | **Windows 11 `IoRing`** & **Windows 10 `Overlapped`** async DirectStorage streaming across **NVMe, SATA SSD, and HDD** |
-| **Captures, FOV & Display** | **Fullscreen / Borderless / Windowed**, **First-Person FOV (`70°–120°`)**, **`VI-Ultrawide v0.1.11`**, **`F9` Overlay Scaling (`75%–200%`)**, & **`F3` Lossless Screenshots** |
-| **Launcher UX** | **Royal Green & Black** UI, `F11` fullscreen, Auto-Admin elevation, 12 languages, Discord RPC, Mods manager & GitHub Updater |
+| **CPUs** | **Intel** & **AMD** x64 (`SSE4.2`, `AVX`, `AVX2`, `FMA`, `BMI1`, `BMI2`, Hybrid P/E, `insertq` thunks, parachute guards, `Mode::Low` D3D12 background scheduling) |
+| **GPUs** | **NVIDIA** (GTX & RTX 20–50), **AMD Radeon** (RDNA 1–4 + `LARP_JOIN_EDGES`), & **Intel Arc / Xe** (`mesh_rest` + `Ubfe`) |
+| **Graphics API & Memory** | **DirectX 12** + Agility SDK `1.620.2` + **Resizable BAR** + **8 GB+ VRAM Overhaul** (`LARP_COPY_SLAB_REUSE`, 32 MiB heaps, 0.5 s sparse unmap, wait-free BLAS compaction) |
+| **Upscalers & Neural Rendering** | **NVIDIA DLSS 310.9.16**, **DLSS 5 Neural Rendering** (RTX 20–50), **Ray Reconstruction**, **AMD FidelityFX 2.4.0**, **Intel XeSS 3.0.2**, & **Game Default (TAAU)** |
+| **Frame Generation & VRR** | **2×–6× FG / MFG** (`DLSS-G` / `FSR` / `XeSS-FG`), **NVIDIA Reflex 2.0 & Frame Warp**, **G-SYNC / FreeSync / Adaptive Sync (`vrr_mode`)**, & **60+ FPS pacing** |
+| **Storage & Audio** | **Windows 11 `IoRing`** & **Windows 10 `Overlapped`** DirectStorage with **persistent 8 GiB plain-ZLIB decode cache** + **64-bit XMA SIMD mixer** |
+| **Captures, FOV & Display** | **Fullscreen / Borderless / Windowed**, **First-Person FOV (`70°–120°`)**, **`VI-Ultrawide v0.1.11`**, **Swapped Mouse (`SM_SWAPBUTTON`)**, **`F9` Overlay (`75%–200%`)**, & **`F3` PNG** |
+| **Launcher & Server** | **Royal Green & Black Clay/Glassmorphism UI**, Auto-Admin elevation, Main Server telemetry/bug portal, **Clear Cache**, 12 languages, Mods manager & Auto-Updater |
 
 ---
 
@@ -101,7 +101,7 @@ hyperport/
 
 ## Documentation
 
-- [Changelog & Release Archive](CHANGELOG.md) ([`v0.1.6` Notes](docs/releases/v0.1.6.md))
+- [Changelog & Release Archive](CHANGELOG.md) ([`v0.2.0` Notes](docs/releases/v0.2.0.md))
 - [Architecture Overview](docs/ARCHITECTURE.md)
 - [Build & Test Report](docs/BUILD_AND_TEST.md)
 - [Read-Only Game Protection Policy](docs/READ_ONLY_GAME_PROTECTION.md)
