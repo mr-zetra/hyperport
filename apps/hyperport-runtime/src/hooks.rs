@@ -1446,7 +1446,24 @@ pub fn reflex(blake3_hex: &str, base: usize) {
 static GLOBAL_TABLE_BINDS: [AtomicUsize; 2] = [const { AtomicUsize::new(0) }; 2];
 static GLOBAL_TABLE_WRITTEN: [AtomicUsize; 2] = [const { AtomicUsize::new(0) }; 2];
 static GLOBAL_TABLE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static GLOBAL_TABLE_BLOCK_LOCKS: [std::sync::Mutex<()>; 64] = [const { std::sync::Mutex::new(()) }; 64];
+static GLOBAL_TABLE_NESTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static GLOBAL_TABLE_COUNTS: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
+fn table_locks_per_block() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let off = ["HYPERPORT_TABLE_LOCKS", "PALMLINE_TABLE_LOCKS"]
+            .iter()
+            .any(|v| std::env::var(v).is_ok_and(|val| val.trim().eq_ignore_ascii_case("one")));
+        let on = !off;
+        tracing::info!(
+            on,
+            "global tables: per-block mutex stripes active (HYPERPORT_TABLE_LOCKS=one reverts to single lock)"
+        );
+        on
+    })
+}
 thread_local! {
     /// This thread is inside a bind that holds the lock (a block's setter
     /// may bind another block).
@@ -1477,10 +1494,23 @@ fn global_table_bound<const N: usize>(context: u64, block: u64) -> u64 {
     let written = index < GLOBAL_TABLE_WRITTEN[1].load(Ordering::Relaxed)
         // SAFETY: the title's array of a byte per block, in its image.
         && unsafe { ((GLOBAL_TABLE_WRITTEN[0].load(Ordering::Relaxed) + index) as *const u8).read_volatile() } & 1 != 0;
-    if written || GLOBAL_TABLE_INSIDE.get() {
+    if written {
         return original(context, block);
     }
-    let held = match GLOBAL_TABLE_LOCK.try_lock() {
+    if GLOBAL_TABLE_INSIDE.get() {
+        let nested = GLOBAL_TABLE_NESTED.fetch_add(1, Ordering::Relaxed) + 1;
+        if nested.is_power_of_two() {
+            tracing::info!(nested, block = index, "global tables: nested first bind");
+        }
+        return original(context, block);
+    }
+    let per_block = table_locks_per_block() && !larp_hle::thin_on();
+    let table_lock = if per_block {
+        &GLOBAL_TABLE_BLOCK_LOCKS[index % 64]
+    } else {
+        &GLOBAL_TABLE_LOCK
+    };
+    let held = match table_lock.try_lock() {
         Ok(held) => held,
         Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
         Err(std::sync::TryLockError::WouldBlock) => {
@@ -1492,7 +1522,7 @@ fn global_table_bound<const N: usize>(context: u64, block: u64) -> u64 {
                     GLOBAL_TABLE_COUNTS[0].load(Ordering::Relaxed) + 1
                 );
             }
-            GLOBAL_TABLE_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+            table_lock.lock().unwrap_or_else(|e| e.into_inner())
         }
     };
     GLOBAL_TABLE_COUNTS[0].fetch_add(1, Ordering::Relaxed);
@@ -2050,7 +2080,10 @@ extern "system" fn fsr_render_size(fsr: usize, width: *mut i32, height: *mut i32
     // SAFETY: what the detour stored before this could be reached: the
     // function as it was.
     let original: Original = unsafe { std::mem::transmute(FSR_RENDER_SIZE.load(Ordering::Acquire)) };
-    original(fsr, width, height, out_width, out_height);
+    let result = original(fsr, width, height, out_width, out_height);
+    if !larp_hle::dlss::answers() {
+        return result;
+    }
     let (w, h) = larp_hle::dlss::render_size(out_width, out_height);
     // SAFETY: the two results the title's function has just written.
     unsafe {
@@ -2058,6 +2091,27 @@ extern "system" fn fsr_render_size(fsr: usize, width: *mut i32, height: *mut i32
         height.write(h);
     }
     h
+}
+
+#[test]
+fn taau_keeps_the_original_render_size_and_return_value() {
+    extern "system" fn original(_: usize, width: *mut i32, height: *mut i32, _: i32, _: i32) -> i32 {
+        // SAFETY: the test passes two live, distinct integers.
+        unsafe {
+            width.write(1280);
+            height.write(720);
+        }
+        42
+    }
+    let previous = FSR_RENDER_SIZE.swap(original as *const () as usize, Ordering::AcqRel);
+    larp_hle::dlss::ask_upscaler(Some(larp_hle::dlss::OWN));
+    larp_hle::dlss::ask_scale(Some(0.5));
+    let (mut w, mut h) = (0, 0);
+    let result = fsr_render_size(0, &mut w, &mut h, 1920, 1080);
+    FSR_RENDER_SIZE.store(previous, Ordering::Release);
+    larp_hle::dlss::ask_scale(None);
+    larp_hle::dlss::ask_upscaler(None);
+    assert_eq!((result, w, h), (42, 1280, 720));
 }
 
 /// Detours the title's upscaler pick in the image at `base` so that the

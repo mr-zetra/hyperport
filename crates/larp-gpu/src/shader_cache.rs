@@ -288,6 +288,7 @@ pub(crate) fn hash_amd_settings(hash: &mut blake3::Hasher) {
         // RDNA 2 needs per-lane descriptor indices in one additional program,
         // even if a kill-policy override makes both generations look identical.
         hash.update(&[larp_shader::emit::host_is_rdna2() as u8]);
+        hash.update(&[larp_shader::emit::join_edges() as u8]);
         if let Some(value) = larp_shader::emit::kills_go_on_key() {
             hash.update(b"LARP_KILLS_GO_ON=");
             hash.update(value.as_bytes());
@@ -296,7 +297,7 @@ pub(crate) fn hash_amd_settings(hash: &mut blake3::Hasher) {
     }
 }
 
-fn build() -> &'static [u8; 32] {
+pub(crate) fn build() -> &'static [u8; 32] {
     static BUILD: OnceLock<[u8; 32]> = OnceLock::new();
     BUILD.get_or_init(|| {
         let limit = larp_shader::emit::loop_limit();
@@ -514,8 +515,7 @@ fn strips_of(depth_of_field: bool, vignette: bool, dark_edges: bool, heat_haze: 
 }
 
 /// The screen effects left out, read once at the first translation (the settings ask before
-/// the title runs, [`ask_depth_of_field`]) and said then when any is. Ported from Darner's
-/// `darner-gpu` `shader_cache` (GPL-3.0-or-later, release v2026.12.04.01). The translator reads
+/// the title runs, [`ask_depth_of_field`]) and said then when any is. The translator reads
 /// none of them, so they are not in `larp_shader::SWITCHES`: only the programs they change get
 /// keys of their own ([`postfx_key`]).
 pub(crate) fn postfx_asked() -> Strips {

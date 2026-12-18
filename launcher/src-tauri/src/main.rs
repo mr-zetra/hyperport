@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod bindings;
+mod budget;
 mod config;
 mod discord;
 mod hardware;
@@ -9,8 +10,10 @@ mod pcsetup;
 mod process;
 mod runtimes;
 mod save_import;
+mod server_sync;
 mod settings;
 mod updater;
+mod window_state;
 
 use std::{
     fs,
@@ -314,11 +317,20 @@ fn sync_discord_presence(enabled: bool, app_id: String, playing: bool) -> discor
 }
 
 #[tauri::command]
-async fn check_update(channel: Option<String>, larp_exe: Option<PathBuf>) -> Reply<updater::UpdateInfo> {
+async fn check_update(
+    state: State<'_, Launcher>,
+    channel: Option<String>,
+    larp_exe: Option<PathBuf>,
+    server_env: Option<String>,
+    server_url: Option<String>,
+) -> Reply<updater::UpdateInfo> {
+    let cfg = Config::load(&state.base).unwrap_or_else(|_| Config::initial(&state.base));
+    let env_name = server_env.unwrap_or(cfg.server_env);
+    let url = server_url.unwrap_or(cfg.server_url);
     async_runtime::spawn_blocking(move || {
         let ch = channel.unwrap_or_else(|| "stable".into());
         let client_ver = larp_exe.as_deref().and_then(query_client_version);
-        reply(updater::check(&ch, client_ver.as_deref()))
+        reply(updater::check_with_server(&ch, client_ver.as_deref(), &env_name, &url))
     })
     .await
     .map_err(|error| error.to_string())?
@@ -330,6 +342,8 @@ async fn install_update(
     state: State<'_, Launcher>,
     larp_exe: PathBuf,
     channel: Option<String>,
+    server_env: Option<String>,
+    server_url: Option<String>,
 ) -> Reply<updater::UpdateInfo> {
     let state = state.inner().clone();
     async_runtime::spawn_blocking(move || {
@@ -342,10 +356,74 @@ async fn install_update(
                 !state.runner.busy(),
                 "Stop HYPERPORT before installing an update"
             );
+            let cfg = Config::load(&state.base).unwrap_or_else(|_| Config::initial(&state.base));
+            let env_name = server_env.unwrap_or(cfg.server_env);
+            let url = server_url.unwrap_or(cfg.server_url);
             let ch = channel.unwrap_or_else(|| "stable".into());
             let client_ver = query_client_version(&larp_exe);
-            updater::install_and_restart(&app, &state.base, &larp_exe, &ch, client_ver.as_deref())
+            updater::install_and_restart_with_server(
+                &app,
+                &state.base,
+                &larp_exe,
+                &ch,
+                client_ver.as_deref(),
+                &env_name,
+                &url,
+            )
         })())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+fn evaluate_budget(config: Config, values: Values) -> budget::ConfigFit {
+    let hw = hardware::detect();
+    budget::evaluate_config_fit(&hw, &config, &values)
+}
+
+#[tauri::command]
+async fn server_overview(state: State<'_, Launcher>, config: Config) -> Reply<server_sync::ServerOverview> {
+    let base = state.base.clone();
+    let playing = state.runner.busy();
+    async_runtime::spawn_blocking(move || {
+        let hw = hardware::detect();
+        let client_ver = query_client_version(&config.paths.larp_exe);
+        Ok(server_sync::fetch_overview_and_heartbeat(
+            &base,
+            &config,
+            &hw,
+            client_ver.as_deref(),
+            playing,
+        ))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn submit_bug_report(
+    state: State<'_, Launcher>,
+    config: Config,
+    title: String,
+    description: String,
+    console_text: String,
+    crash_summary: Option<String>,
+) -> Reply<server_sync::ReportReceipt> {
+    let base = state.base.clone();
+    async_runtime::spawn_blocking(move || {
+        let hw = hardware::detect();
+        let client_ver = query_client_version(&config.paths.larp_exe);
+        reply(server_sync::submit_bug_report(
+            &base,
+            &config,
+            &hw,
+            client_ver.as_deref(),
+            &title,
+            &description,
+            &console_text,
+            crash_summary.as_deref(),
+        ))
     })
     .await
     .map_err(|error| error.to_string())?
@@ -459,6 +537,8 @@ async fn import_vodka_data(
 
 /// Community links the launcher may open. Only these fixed URLs are accepted.
 const COMMUNITY_LINKS: &[(&str, &str)] = &[
+    ("gtahub-repo", "https://git.gtahub.st/zetra_x/hyperport"),
+    ("hyperport-website", "http://fr3.plugged.host:43840"),
     ("support-zetra", "https://ko-fi.com/zetrax472"),
     ("get-game", "https://gtahub.st/a/ddls"),
     ("github", "https://github.com/mr-zetra/hyperport"),
@@ -525,21 +605,25 @@ fn sanitize_user_paths(line: &str) -> String {
 }
 
 fn looks_like_error(line: &str) -> bool {
-    let sanitized = line
-        .to_ascii_lowercase()
+    let lower = line.to_ascii_lowercase();
+    // Skip informational telemetry lines unless they actually report an exception or failure.
+    let sanitized = lower
         .replace("write_failed=0", "")
         .replace("shader_store_failures=0", "")
         .replace("failures=0", "")
         .replace("failed=0", "")
         .replace("errors=0", "")
         .replace("error=0", "");
+    let has_ntstatus = sanitized
+        .match_indices("0xc000")
+        .any(|(idx, _)| sanitized[idx + 6..].chars().take(4).filter(|c| c.is_ascii_hexdigit()).count() == 4);
     sanitized.contains("error")
         || sanitized.contains("[err]")
         || sanitized.contains("panic")
         || sanitized.contains("unhandled exception")
         || sanitized.contains("failed")
         || sanitized.contains("0x887a")
-        || sanitized.contains("0xc000")
+        || has_ntstatus
         || sanitized.contains("fatal")
         || sanitized.contains("device removed")
 }
@@ -1116,8 +1200,32 @@ fn clear_shader_cache(state: State<'_, Launcher>, config: Config) -> Reply<Strin
         for sub in ["shaders/translated", "shaders/replacement", "shaders/compiled"] {
             let _ = fs::create_dir_all(cache_dir.join(sub));
         }
+        let mut rotated_nvph = 0usize;
+        if let Some(local_appdata) = std::env::var_os("LOCALAPPDATA") {
+            let dxcache = PathBuf::from(local_appdata).join("NVIDIA").join("DXCache");
+            if dxcache.is_dir() {
+                if let Ok(entries) = fs::read_dir(&dxcache) {
+                    for entry in entries.flatten() {
+                        let p = entry.path();
+                        if p.is_file()
+                            && p.extension()
+                                .and_then(|e| e.to_str())
+                                .is_some_and(|e| e.eq_ignore_ascii_case("nvph") || e.eq_ignore_ascii_case("bin"))
+                            && fs::remove_file(&p).is_ok()
+                        {
+                            rotated_nvph += 1;
+                        }
+                    }
+                }
+            }
+        }
+        let nvph_note = if rotated_nvph > 0 {
+            format!(" Rotated {rotated_nvph} unlocked NVIDIA DXCache file(s).")
+        } else {
+            String::new()
+        };
         Ok(format!(
-            "Cleared {cleared} shader cache item(s). Saves, mods, and GTA VI files remain untouched; shaders will re-prepare cleanly on next launch."
+            "Cleared {cleared} shader cache item(s).{nvph_note} Saves, mods, and GTA VI files remain untouched; shaders will re-prepare cleanly on next launch."
         ))
     })())
 }
@@ -1289,15 +1397,11 @@ fn main() {
                 settings_io: Arc::default(),
                 runner: process::Runner::default(),
             });
-            let window = &app.config().app.windows[0];
-            tauri::WebviewWindowBuilder::from_config(app, window)?
-                .maximizable(true)
-                .fullscreen(false)
-                .data_directory(webview_data)
-                .build()?;
+            window_state::open(app.handle(), webview_data)?;
             Ok(())
         })
         .on_window_event(|window, event| {
+            window_state::event(window, event);
             if matches!(event, WindowEvent::CloseRequested { .. }) {
                 let _ = window.state::<Launcher>().runner.stop();
             }
@@ -1348,6 +1452,9 @@ fn main() {
             pc_fix,
             find_saves,
             import_saves,
+            evaluate_budget,
+            server_overview,
+            submit_bug_report,
         ])
         .run(tauri::generate_context!());
     if let Err(error) = result {

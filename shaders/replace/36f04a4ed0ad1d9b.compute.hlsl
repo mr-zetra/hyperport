@@ -149,11 +149,21 @@
 //   instance's +52, +60 and +48 and its triangle's +48; nothing after X reads
 //   structure memory.
 
+#include "ray_safe.hlsli"
+
 static uint _291;
 
+#include "ray_safe.hlsli"
+
 ByteAddressBuffer table_lists : register(t252, space1);
+#include "ray_safe.hlsli"
+
 ByteAddressBuffer view_shifts : register(t253, space1);
+#include "ray_safe.hlsli"
+
 ByteAddressBuffer view_strides : register(t255, space1);
+#include "ray_safe.hlsli"
+
 cbuffer _57_59 : register(b0, space0)
 {
     float4 _59_m0[5] : packoffset(c0);
@@ -163,10 +173,14 @@ cbuffer _57_59 : register(b0, space0)
 uniform RaytracingAccelerationStructure _48 : register(t248, space1);
 // The host top level of structure view 1 (table at root parameter 1, dword 24; sites 2, 4).
 uniform RaytracingAccelerationStructure _49 : register(t249, space1);
+#include "ray_safe.hlsli"
+
 SamplerState _62 : register(s0, space0);
 
 // The views the code takes from the view heap by index, typed as the translation's handles.
 Buffer<float4> heap_Buffer_float4(uint i) { Buffer<float4> r = ResourceDescriptorHeap[i]; return r; }
+#include "ray_safe.hlsli"
+
 ByteAddressBuffer heap_ByteAddressBuffer(uint i) { ByteAddressBuffer r = ResourceDescriptorHeap[i]; return r; }
 RWBuffer<float4> heap_RWBuffer_float4(uint i) { RWBuffer<float4> r = ResourceDescriptorHeap[i]; return r; }
 RWByteAddressBuffer heap_RWByteAddressBuffer(uint i) { RWByteAddressBuffer r = ResourceDescriptorHeap[i]; return r; }
@@ -174,8 +188,14 @@ RWTexture3D<float4> heap_RWTexture3D_float4(uint i) { RWTexture3D<float4> r = Re
 Texture1D<float4> heap_Texture1D_float4(uint i) { Texture1D<float4> r = ResourceDescriptorHeap[i]; return r; }
 Texture2D<float4> heap_Texture2D_float4(uint i) { Texture2D<float4> r = ResourceDescriptorHeap[i]; return r; }
 
+#include "ray_safe.hlsli"
+
 static uint3 gl_WorkGroupID;
+#include "ray_safe.hlsli"
+
 static uint gl_LocalInvocationIndex;
+#include "ray_safe.hlsli"
+
 struct SPIRV_Cross_Input
 {
     uint3 gl_WorkGroupID : SV_GroupID;
@@ -183,9 +203,17 @@ struct SPIRV_Cross_Input
 };
 
 groupshared uint _66[512];
+#include "ray_safe.hlsli"
+
 static RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> _770;
+#include "ray_safe.hlsli"
+
 static RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> _1237;
+#include "ray_safe.hlsli"
+
 static RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> _1372;
+#include "ray_safe.hlsli"
+
 static RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> _3034;
 
 uint spvTextureSize(Texture1D<float4> Tex, uint Level, out uint Param)
@@ -575,7 +603,7 @@ void comp_main()
                                 {
                                     RayDesc _8ident = {float3(_503, _498, _519), 0.0f, float3(_644, _639, _510), _767};
                                     // Site 1 (console entry 0x518): structure view 0, flags RAY_FLAG_FORCE_NON_OPAQUE, mask 0x48; its candidate body runs in the Proceed() loop; told by the diagnostics build's counters.
-                                    _770.TraceRayInline(_48, 2u, 72u, _8ident);
+                                    _770.TraceRayInline(_48, 2u, 72u, ray_safe(_8ident));
                                 }
                                 uint _807;
                                 uint _809;
@@ -1394,7 +1422,7 @@ void comp_main()
                                     {
                                         RayDesc _9ident = {float3(_503, _498, _519), 0.0f, float3(_1158, _1135, _1181), _1236};
                                         // Site 2 (console entry 0x1418): structure view 1, flags RAY_FLAG_FORCE_NON_OPAQUE, mask 0x48; its candidate body runs in the Proceed() loop.
-                                        _1237.TraceRayInline(_49, 2u, 72u, _9ident);
+                                        _1237.TraceRayInline(_49, 2u, 72u, ray_safe(_9ident));
                                     }
                                     uint _1273;
                                     uint _1275;
@@ -1800,7 +1828,7 @@ void comp_main()
                                                 {
                                                     RayDesc _10ident = {float3(_1369, _1370, _1371), 0.0f, float3(_1158, _1135, _1181), _1355};
                                                     // Site 3 (console entry 0x2020): structure view 0, flags RAY_FLAG_FORCE_NON_OPAQUE, mask 0x48; its candidate body runs in the Proceed() loop; told by the diagnostics build's counters.
-                                                    _1372.TraceRayInline(_48, 2u, 72u, _10ident);
+                                                    _1372.TraceRayInline(_48, 2u, 72u, ray_safe(_10ident));
                                                 }
                                                 uint _1396;
                                                 uint _1398;
@@ -2929,7 +2957,7 @@ void comp_main()
                             {
                                 RayDesc _11ident = {float3(_503, _498, _519), 0.0f, float3(0.0f, 0.0f, 1.0f), _3033};
                                 // Site 4 (console entry 0x3a58): structure view 1, flags RAY_FLAG_CULL_BACK_FACING_TRIANGLES, mask 0x58; its candidate body runs in the Proceed() loop.
-                                _3034.TraceRayInline(_49, 16u, 88u, _11ident);
+                                _3034.TraceRayInline(_49, 16u, 88u, ray_safe(_11ident));
                             }
                             uint _3056;
                             uint _3058;

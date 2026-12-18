@@ -81,6 +81,7 @@ export interface Theme {
 }
 
 export type UpdateChannel = 'stable' | 'rc'
+export type ServerEnv = 'main' | 'testing'
 
 export interface Config {
   paths: Paths
@@ -89,6 +90,9 @@ export interface Config {
   language: Language
   updateChannel: UpdateChannel
   preparedRuntimeStamp: string
+  serverEnv: ServerEnv
+  serverUrl: string
+  telemetryOptIn: boolean
 }
 
 export interface Definition {
@@ -179,6 +183,28 @@ export interface Hardware {
   vramBytes: number | null
   logicalCores: number
   os: string
+  arch?: string
+  vendorId?: number | null
+  driver?: string | null
+}
+
+export interface ServerOverview {
+  online: boolean
+  channel: ServerEnv
+  serverUrl: string
+  playersOnline: number
+  mainPlayers: number
+  testingPlayers: number
+  latestVersion: string | null
+  mirrorHealthy: boolean
+  message: string | null
+}
+
+export interface ReportReceipt {
+  ticketId: string
+  channel: ServerEnv
+  serverUrl: string
+  message: string
 }
 
 export interface RepairOption {

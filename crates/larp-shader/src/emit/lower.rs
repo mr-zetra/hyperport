@@ -5997,6 +5997,16 @@ impl<'a> Lower<'a> {
         Ok(())
     }
 
+    /// Whether console offset `offset` falls inside this program's `LOCAL_WAVE_BODY`
+    /// range on a Wave32 host (`exchange.is_some()` and not already `self.local`).
+    fn in_local_wave_body(&self, offset: usize) -> bool {
+        self.exchange.is_some()
+            && !self.local
+            && super::by_hash::current_lowering()
+                .local_wave_body
+                .is_some_and(|(from, to)| (from..to).contains(&offset))
+    }
+
     /// A dword of a lane mask as a number: the ballot of the lanes' bits,
     /// taken in the block that writes the mask (see [`MaskData`]).
     fn mask_dword(&mut self, v: Value) -> Result<V, Why> {
@@ -6009,8 +6019,12 @@ impl<'a> Lower<'a> {
         // say) is the ballot of the lanes that are there: all of them, where two exchanging
         // host waves know every lane runs that block.
         let made = self.def_block.get(&lo).copied();
-        let whole = self.exchange.is_some() && !self.local && made.is_none_or(|b| self.all_lanes(b));
-        if !self.x.st.active.contains(&lo) && !whole {
+        let local_body = made.is_some_and(|b| self.in_local_wave_body(self.x.p.blocks[b].offset));
+        let whole = self.exchange.is_some()
+            && !self.local
+            && !local_body
+            && made.is_none_or(|b| self.all_lanes(b));
+        if !self.x.st.active.contains(&lo) && !whole && !local_body {
             if self.exchange.is_some() && !self.local {
                 need(made.unwrap_or(0));
             }
@@ -6039,18 +6053,29 @@ impl<'a> Lower<'a> {
                 self.s.flags |= flags::WAVE_OPS;
                 let mut xy = (self.s.m.extract(at, r, 0), self.s.m.extract(at, r, 1));
                 if self.exchange.is_some() {
-                    // a host wave's ballot is its half's 32 bits: the halves exchange them
-                    let b = self.def_block.get(&lo).copied();
-                    if self.local {
-                        if !self.local_ok && !self.local_any {
-                            return Err("a lane mask read as data in a half-wave");
+                    // a host wave's ballot is its half's 32 bits: the halves exchange them,
+                    // unless this block falls inside a `LOCAL_WAVE_BODY` range
+                    if local_body {
+                        let cl = self.console_lane();
+                        let (k32, z) = (self.s.m.i32(32), self.s.m.i32(0));
+                        let upper = self.s.m.cmp(at, pred::IUGE, cl, k32);
+                        xy = (
+                            self.s.m.select(at, upper, z, xy.0),
+                            self.s.m.select(at, upper, xy.0, z),
+                        );
+                    } else {
+                        let b = self.def_block.get(&lo).copied();
+                        if self.local {
+                            if !self.local_ok && !self.local_any {
+                                return Err("a lane mask read as data in a half-wave");
+                            }
+                        } else if !self.exchange.as_ref().is_some_and(|e| e.1) && !b.is_none_or(|b| self.all_lanes(b)) {
+                            // (a group of 32 or fewer has no other half to exchange with)
+                            need(b.unwrap_or(0));
+                            return Err("a lane mask exchanged where not every lane runs");
                         }
-                    } else if !self.exchange.as_ref().is_some_and(|e| e.1) && !b.is_none_or(|b| self.all_lanes(b)) {
-                        // (a group of 32 or fewer has no other half to exchange with)
-                        need(b.unwrap_or(0));
-                        return Err("a lane mask exchanged where not every lane runs");
+                        xy = self.exchange_halves(at, xy.0);
                     }
-                    xy = self.exchange_halves(at, xy.0);
                 }
                 self.ballots.insert(lo, xy);
                 xy
@@ -7285,7 +7310,9 @@ impl<'a> Lower<'a> {
         let (i1t, i32t) = (self.s.t.i1, self.s.t.i32);
         let some = self.s.op(at, "waveAnyTrue", Attr::NoUnwind, i1t, 113, &[bit]);
         self.s.flags |= flags::WAVE_OPS;
-        if !self.exchange.as_ref().is_some_and(|e| !e.1) {
+        if !self.exchange.as_ref().is_some_and(|e| !e.1)
+            || made.is_some_and(|b| self.in_local_wave_body(self.x.p.blocks[b].offset))
+        {
             return Ok(some);
         }
         if !made.is_none_or(|b| self.all_lanes(b)) {
@@ -14171,7 +14198,7 @@ impl<'a> Lower<'a> {
                     self.cross_lane(false)?;
                 }
                 if let Some(slot) = self.exchange.as_ref().map(|e| e.0) {
-                    if self.local && self.local_any {
+                    if (self.local && self.local_any) || self.in_local_wave_body(inst.machine.offset) {
                         // this host wave's lane of that number (lanes 32..63 are 0..31 here)
                         let k31 = self.s.m.i32(31);
                         let here = self.s.m.bin(self.cur, Bin::And, lane, k31);
@@ -14248,7 +14275,11 @@ impl<'a> Lower<'a> {
                 if self.local && !self.local_any {
                     return Err("a lane write in a half-wave");
                 }
-                let me = self.console_lane();
+                let mut me = self.console_lane();
+                if self.in_local_wave_body(inst.machine.offset) {
+                    let k31 = self.s.m.i32(31);
+                    me = self.s.m.bin(c, Bin::And, me, k31);
+                }
                 let is = self.s.m.cmp(c, pred::EQ, me, lane);
                 let r = self.s.m.select(c, is, a, old);
                 int(self, r)
@@ -14314,7 +14345,9 @@ impl<'a> Lower<'a> {
                     return int(self, a);
                 }
                 let (mine, any) = self.first_lane(a, guard);
-                let halves = self.exchange.as_ref().is_some_and(|e| !e.1) && !self.local;
+                let halves = self.exchange.as_ref().is_some_and(|e| !e.1)
+                    && !self.local
+                    && !self.in_local_wave_body(inst.machine.offset);
                 let r = if halves && !alike {
                     if !self.all_lanes(self.cur_ir) {
                         // shortcut: this takes the host wave's own first lane, exact when
@@ -15484,13 +15517,17 @@ impl<'a> Lower<'a> {
                 let (a, b) = (s(self, 0)?, s(self, 1)?);
                 // Mesh lanes are the console's by construction; pixel and
                 // vertex lanes are the host's, as their masks are.
+                let mut every_lane = false;
                 if self.mask_data == MaskData::Host {
                     // Host lanes: the mask must be one (a ballot) or all lanes.
                     let Fields::Valu(v) = &inst.fields else {
                         unreachable!()
                     };
                     let host = match v.src.first() {
-                        Some(&Operand::Const(193)) => true,
+                        Some(&Operand::Const(193)) => {
+                            every_lane = true;
+                            true
+                        }
                         Some(&Operand::Scalar { code, .. }) => {
                             inst.read(Reg::S(code)).is_some_and(|m| {
                                 self.x.st.masks.contains_key(&m) || self.x.st.highs.contains_key(&m)
@@ -15505,7 +15542,12 @@ impl<'a> Lower<'a> {
                 } else if self.s.mesh.is_none() {
                     self.cross_lane(false)?;
                 }
-                let lane = self.console_lane();
+                let mut lane = self.console_lane();
+                if every_lane && self.s.pixel && !self.x.native.wave64 && host_max_wave() > 32 {
+                    // #2573: a wide pixel wave contains two console waves. Only
+                    // literal -1 asks for the local lane number.
+                    lane = m31(self, lane);
+                }
                 let below = if name == "v_mbcnt_lo_u32_b32" {
                     lane
                 } else {
@@ -19335,6 +19377,131 @@ pub(super) mod int_image_load_tests {
         ]));
         assert!(names.iter().any(|n| n == "dx.op.textureLoad.f32"), "{names:?}");
         assert!(!names.iter().any(|n| n == "dx.op.textureLoad.i32"), "{names:?}");
+    }
+
+    fn lane_output(dxil: &[u8], lane: u32) -> u32 {
+        let mut values = Vec::<u32>::new();
+        let mut output = None;
+        dxil_records(dxil, |block, code, ops| {
+            if output.is_some() { return; }
+            let arg = |i: usize| values[values.len() - ops[i] as usize];
+            let value = match (block, code) {
+                (8, 7 | 8) | (11, 3 | 7) => 0,
+                (11, 4) => {
+                    let magnitude = (ops[0] >> 1) as u32;
+                    if ops[0] & 1 != 0 { magnitude.wrapping_neg() } else { magnitude }
+                }
+                (11, 6) => ops[0] as u32,
+                (12, 2) => match ops[2] {
+                    0 => arg(0).wrapping_add(arg(1)),
+                    1 => arg(0).wrapping_sub(arg(1)),
+                    7 => arg(0) << arg(1),
+                    10 => arg(0) & arg(1),
+                    op => panic!("unexpected lane operation {op}"),
+                },
+                (12, 3) if ops[2] == 5 => (arg(0) as f32).to_bits(),
+                (12, 28) => match ops[2] {
+                    35 => u32::from(arg(0) >= arg(1)),
+                    36 => u32::from(arg(0) < arg(1)),
+                    op => panic!("unexpected lane compare {op}"),
+                },
+                (12, 29) => if arg(2) != 0 { arg(0) } else { arg(1) },
+                (12, 34) => match arg(4) {
+                    111 => lane,
+                    31 => arg(5).count_ones(),
+                    5 => { output = Some(f32::from_bits(arg(8)) as u32); return; }
+                    op => panic!("unexpected lane intrinsic {op}"),
+                },
+                _ => return,
+            };
+            values.push(value);
+        });
+        output.expect("pixel export")
+    }
+
+    fn emit_lane_number_ps(wave64: bool, lo: bool, hi: bool, add: u16) -> Vec<u8> {
+        let mut words = Vec::new();
+        if lo {
+            words.extend_from_slice(&vop3(0x365, 4, 193, 128 + add, 128));
+        }
+        if hi {
+            words.extend_from_slice(&vop3(0x366, 4, 193, if lo { 256 + 4 } else { 128 + add }, 128));
+        }
+        words.extend_from_slice(&[vop1(0x006, 4, 256 + 4), 0xF800_180F, 0x0404_0404, S_ENDPGM]);
+        let native = NativeProgram {
+            stage: HwStage::Ps,
+            wave64,
+            vgprs: 8,
+            layout: Vec::new(),
+            used: Vec::new(),
+            io: StageIo::Ps {
+                inputs: Vec::new(),
+                input_addr: 0,
+                db_shader_control: 0,
+                cb_shader_mask: 0xF,
+                patches: Vec::new(),
+            },
+            code: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
+        };
+        let p = ir::build(&native.code, native.wave64, native.vgprs).expect("ir::build");
+        let st = structure::structure(&p).expect("structure");
+        let res = resource::track(&p, &native.layout, native.stage, Some(&st))
+            .expect("resource::track");
+        let stage_io = io::raise(&p, &native).expect("io::raise");
+        let target = super::SigElement {
+            name: "SV_Target".into(),
+            index: 0,
+            kind: 16,
+            comp: 9,
+            interp: 0,
+            row: Some(0),
+            col: 0,
+            cols: 4,
+            usage: 15,
+            half: false,
+        };
+        let lowered = super::lower(&super::Parts {
+            native: &native,
+            p: &p,
+            st: &st,
+            io: &stage_io,
+            res: &res,
+            inputs: Vec::new(),
+            outputs: vec![target],
+            prims: Vec::new(),
+            mesh_stride: 0,
+        })
+        .expect("lower");
+        lowered.dxil
+    }
+
+    #[test]
+    fn wave32_pixel_lane_number_stays_in_the_console_wave() {
+        struct Restore(Option<bool>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                super::TEST_HOST_WAVE32.set(self.0);
+            }
+        }
+        let _restore = Restore(super::TEST_HOST_WAVE32.replace(Some(false)));
+        for add in [0, 7] {
+            for (lo, hi) in [(true, false), (false, true), (true, true)] {
+                let emit = |host32, wave64| {
+                    super::TEST_HOST_WAVE32.set(Some(host32));
+                    emit_lane_number_ps(wave64, lo, hi, add)
+                };
+                let wide = emit(false, false);
+                let original = emit(false, true);
+                assert_eq!(emit(true, false), emit(true, true));
+                for lane in [0u32, 31, 32, 63] {
+                    let base = u32::from(add);
+                    assert_eq!(lane_output(&wide, lane), base + if lo { lane & 31 } else { 0 });
+                    let low = if lo { lane.min(32) } else { 0 };
+                    let high = if hi { lane.saturating_sub(32) } else { 0 };
+                    assert_eq!(lane_output(&original, lane), base + low + high);
+                }
+            }
+        }
     }
 }
 

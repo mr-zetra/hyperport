@@ -55,6 +55,95 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+fn env_switch_default_on(name: &str) -> bool {
+    match std::env::var(name) {
+        Ok(v) => {
+            let v = v.trim();
+            v.is_empty()
+                || (v != "0"
+                    && !v.eq_ignore_ascii_case("off")
+                    && !v.eq_ignore_ascii_case("false"))
+        }
+        Err(_) => true,
+    }
+}
+
+/// Keeps APU XMA heap pages locked in the process working set (`LARP_AUDIO_LOCK`
+/// / `HYPERPORT_AUDIO_LOCK`, on by default) so new audio voices do not stall on
+/// page faults under RAM pressure.
+fn audio_lock() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        env_switch_default_on("HYPERPORT_AUDIO_LOCK") && env_switch_default_on("LARP_AUDIO_LOCK")
+    })
+}
+
+static AUDIO_LOCKED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+const AUDIO_LOCK_CAP: usize = 1 << 30;
+
+fn lock_audio_pages(ptr: *mut u8, size: usize) -> bool {
+    if !audio_lock() || size == 0 {
+        return false;
+    }
+    let held = AUDIO_LOCKED.load(Ordering::Relaxed);
+    if held.saturating_add(size) > AUDIO_LOCK_CAP {
+        tracing::warn!(size, held, "audio heap block not locked: 1 GiB cap");
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Memory::VirtualLock;
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentProcess, GetProcessWorkingSetSize, SetProcessWorkingSetSize,
+        };
+        // SAFETY: pseudo-handle to current process.
+        let process = unsafe { GetCurrentProcess() };
+        let (mut min, mut max) = (0usize, 0usize);
+        // SAFETY: queries current process working-set bounds before raising quota for VirtualLock.
+        let got = unsafe { GetProcessWorkingSetSize(process, &mut min, &mut max) } != 0;
+        if got {
+            let need = size.saturating_mul(2).max(64 << 20);
+            let min = min.saturating_add(need);
+            let max = max.max(min).saturating_add(need);
+            // SAFETY: raises working-set soft quota by the locked block size.
+            unsafe { SetProcessWorkingSetSize(process, min, max) };
+        }
+        // SAFETY: `ptr..ptr+size` is a freshly allocated live APU block.
+        let ok = unsafe { VirtualLock(ptr.cast(), size) } != 0;
+        if ok {
+            AUDIO_LOCKED.fetch_add(size, Ordering::Relaxed);
+            if size >= 1 << 20 {
+                tracing::info!(
+                    mb = size >> 20,
+                    "audio heap kept in working set (LARP_AUDIO_LOCK)"
+                );
+            }
+        } else {
+            tracing::warn!(size, "VirtualLock of audio heap block refused");
+        }
+        ok
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = ptr;
+        false
+    }
+}
+
+fn unlock_audio_pages(ptr: *mut u8, size: usize) {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Memory::VirtualUnlock;
+        // SAFETY: matches an earlier VirtualLock in lock_audio_pages.
+        unsafe { VirtualUnlock(ptr.cast(), size) };
+        AUDIO_LOCKED.fetch_sub(size, Ordering::Relaxed);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (ptr, size);
+    }
+}
+
 // The APU heap.
 
 struct Block {
@@ -62,6 +151,7 @@ struct Block {
     size: usize,
     apu: u32,
     layout: Layout,
+    locked: bool,
     /// Pinned packet ranges. Also serializes short writes to this allocation
     /// with pin registration and with each other, even for aliased rings.
     inputs: Mutex<Vec<Range<usize>>>,
@@ -69,6 +159,9 @@ struct Block {
 
 impl Drop for Block {
     fn drop(&mut self) {
+        if self.locked {
+            unlock_audio_pages(self.host as *mut u8, self.layout.size());
+        }
         // SAFETY: heap_alloc owns this allocation. Unmapping drops the heap's
         // Arc, but the storage survives until the last frame copy ends.
         unsafe { std::alloc::dealloc(self.host as *mut u8, self.layout) };
@@ -223,11 +316,13 @@ fn heap_alloc(size: usize, align: usize) -> Option<(*mut u8, u32)> {
         heap.give_back(apu, apu + bytes);
         return None;
     }
+    let locked = lock_audio_pages(ptr, layout.size());
     let block = Arc::new(Block {
         host: ptr as usize,
         size,
         apu,
         layout,
+        locked,
         inputs: Mutex::new(Vec::new()),
     });
     heap.blocks.insert(block.host, block);
@@ -484,27 +579,6 @@ fn tuning() -> &'static Tuning {
             refill: enabled("LARP_XMA_REFILL"),
         }
     })
-}
-
-/// Requests time-critical priority and MMCSS Pro Audio for the calling thread.
-fn raise_for_audio() {
-    use windows_sys::Win32::System::Threading::{
-        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
-    };
-
-    // SAFETY: the pseudo-handle refers to the calling thread.
-    let critical = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) != 0 };
-    let mmcss = crate::host::function("avrt.dll", "AvSetMmThreadCharacteristicsW").is_some_and(|address| {
-        type SetCharacteristics = unsafe extern "system" fn(*const u16, *mut u32) -> *mut c_void;
-        // SAFETY: the resolved System32 export has this signature. The class
-        // name is NUL-terminated and the registration lasts for this thread.
-        unsafe {
-            let set: SetCharacteristics = std::mem::transmute(address);
-            let mut index = 0;
-            !set(windows_sys::w!("Pro Audio"), &mut index).is_null()
-        }
-    });
-    tracing::info!(critical, mmcss, "XMA decoder thread priority");
 }
 
 type VoiceBuffers = (VecDeque<i16>, Vec<i16>, Vec<u8>);
@@ -1279,10 +1353,11 @@ fn wake_decoder_slot(index: u32) {
                 .name(format!("larp XMA decoder {worker}"))
                 .spawn(move || {
                     let workers = DECODERS.wait().len();
-                    super::placement::console_float_mode();
-                    if tuning().priority {
-                        raise_for_audio();
-                    }
+                    use windows_sys::Win32::System::Threading::THREAD_PRIORITY_TIME_CRITICAL;
+                    // LARP_AUDIO_PRIORITY controls both priority and Pro Audio for XMA.
+                    let enabled = tuning().priority;
+                    let priority = enabled.then_some(THREAD_PRIORITY_TIME_CRITICAL);
+                    let _audio = super::placement::audio_thread(priority, "XMA", enabled);
                     #[cfg(feature = "diagnostics")]
                     if worker == 0 {
                         larp_gpu::on_report(count::report);

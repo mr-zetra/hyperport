@@ -922,8 +922,14 @@ struct Pipeline {
     quad: OnceLock<Arc<make::Pending>>,
     /// One of the ray-tracing structure builder's ([`of_builder`]): never made nor run.
     builder: bool,
+    /// Pre-evaluated `LARP_SKIP_PIPELINES` match for this pipeline's shaders.
+    skipped: bool,
+    /// Runtime DoF toggle classification when `LARP_DOF=0` / toggled off.
+    dof_action: crate::dof::Action,
 }
 const _: () = assert!(offset_of!(Pipeline, packet) == 0x10);
+
+static DOF_SKIP_COMPOSITE: OnceLock<Arc<make::Pending>> = OnceLock::new();
 
 /// Stage names, in description order.
 const GRAPHICS_STAGES: [&str; 5] = ["vertex", "pixel", "domain", "hull", "geometry"];
@@ -960,7 +966,13 @@ pub(crate) fn host_pipeline<'a>(this: This) -> Option<&'a host::HostPipeline> {
     if this.is_null() {
         return None;
     }
-    make::ready(&pipeline(this).host)
+    let p = pipeline(this);
+    if !crate::dof::enabled() && p.dof_action == crate::dof::Action::SubstituteSkipComposite {
+        if let Some(sub) = DOF_SKIP_COMPOSITE.get().and_then(|pending| make::ready(pending)) {
+            return Some(sub);
+        }
+    }
+    make::ready(&p.host)
 }
 
 /// [`host_pipeline`] for an indirect execution: waited for in full ([`make::ready_in_full`]).
@@ -1046,8 +1058,27 @@ fn skipped_shader(shaders: &[Arc<Shader>]) -> Option<&str> {
         .map(|shader| shader.hash.as_str())
 }
 
+fn dof_skip_composite_ready() -> bool {
+    DOF_SKIP_COMPOSITE.get().is_some_and(|pending| make::is_ready(pending))
+}
+
+fn dof_should_skip(action: crate::dof::Action, dof_enabled: bool, skip_composite_ready: bool) -> bool {
+    if dof_enabled {
+        return false;
+    }
+    match action {
+        crate::dof::Action::Skip => true,
+        crate::dof::Action::SkipWhenComputeCompositeReady => skip_composite_ready,
+        crate::dof::Action::Keep | crate::dof::Action::SubstituteSkipComposite => false,
+    }
+}
+
 pub(crate) fn is_skipped(this: This) -> bool {
-    !this.is_null() && skipped_shader(&pipeline(this).shaders).is_some()
+    if this.is_null() {
+        return false;
+    }
+    let p = pipeline(this);
+    p.skipped || dof_should_skip(p.dof_action, crate::dof::enabled(), dof_skip_composite_ready())
 }
 
 /// Counts a draw or dispatch of `this` intentionally skipped or dropped
@@ -1060,6 +1091,10 @@ pub(crate) fn note_drop(this: This) {
         let p = pipeline(this);
         skipped_shader(&p.shaders)
             .map(|hash| format!("skipped shader {hash}"))
+            .or_else(|| {
+                dof_should_skip(p.dof_action, crate::dof::enabled(), dof_skip_composite_ready())
+                    .then(|| "depth of field disabled (LARP_DOF=0)".to_owned())
+            })
             .or_else(|| {
                 let why = make::missing(&p.host);
                 if why.as_deref() == Some("being made") {
@@ -1131,6 +1166,8 @@ fn hand_out(
     out: *mut This,
 ) -> HRESULT {
     tracing::trace!(?shaders, "pipeline: created");
+    let rt0_blend = graphics.as_deref().is_some_and(host::GraphicsState::rt0_blend_enabled);
+    let dof_action = crate::dof::action_for_hashes(shaders.iter().map(|s| s.hash.as_str()), rt0_blend);
     let host = make::Pending::new(shaders.clone(), graphics);
     let builder = of_builder(&shaders);
     // The structure builder's are never made; every other is queued for
@@ -1144,13 +1181,19 @@ fn hand_out(
         created::note(host.key(), &record, &shaders);
         make::created(host)
     };
+    if shaders.len() == 1 && shaders[0].hash == crate::dof::SKIP_COMPOSITE_HASH {
+        let _ = DOF_SKIP_COMPOSITE.set(host.clone());
+    }
     let quad = OnceLock::new();
+    let skipped = skipped_shader(&shaders).is_some();
     let pipeline = Box::new(Pipeline {
         object: Object::new(&FUNCTIONS),
         packet: [0; 8],
         host,
         quad,
         builder,
+        skipped,
+        dof_action,
         shaders,
         bound: std::sync::atomic::AtomicBool::new(false),
     });
@@ -1308,9 +1351,14 @@ static FUNCTIONS: Table<24> = {
 };
 
 mod blobs;
+mod crashed;
 mod created;
 pub use created::drawn_shader_hashes;
 pub(crate) mod host;
+pub(crate) fn total_ram_gib() -> Option<u64> {
+    make::total_ram_gib()
+}
+
 pub(crate) mod samplers;
 mod make;
 mod manifest;
@@ -1737,5 +1785,17 @@ mod shed_tests {
         };
         assert_eq!(r.shed_unreplaced_if_safe_with(true, &persisted), Some(1));
         rebalance(r.translated().unwrap());
+    }
+
+    #[test]
+    fn dof_compute_blur_only_skips_when_skip_composite_is_ready() {
+        use crate::dof::Action;
+        assert!(!dof_should_skip(Action::Skip, true, true));
+        assert!(!dof_should_skip(Action::SkipWhenComputeCompositeReady, true, true));
+        assert!(!dof_should_skip(Action::SkipWhenComputeCompositeReady, false, false));
+        assert!(dof_should_skip(Action::SkipWhenComputeCompositeReady, false, true));
+        assert!(dof_should_skip(Action::Skip, false, false));
+        assert!(!dof_should_skip(Action::Keep, false, true));
+        assert!(!dof_should_skip(Action::SubstituteSkipComposite, false, true));
     }
 }

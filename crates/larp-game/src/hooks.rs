@@ -1278,6 +1278,7 @@ pub struct Hooks {
     pub constant_alignments: &'static [usize],
     /// The aim and speed vignette's two blocks (`apps/larp` `hooks.rs` `aim_vignette`).
     pub aim_vignette: Option<AimVignette>,
+    pub depth_of_field: Option<DepthOfField>,
     pub population: Option<Population>,
 }
 
@@ -2005,6 +2006,39 @@ const HOOKS: &[Hooks] = &[Hooks {
         view_state: 0x507_3C20,
         view_mode_at: 0x98,
     }),
+    depth_of_field: Some(DepthOfField {
+        // push rsi, rdi, rbx; sub rsp, 20h.
+        update: Function { rva: 0x98_3660, entry: &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20], rip_relative: &[] },
+        // push r15, r14, rsi, rdi, rbx.
+        focus_range: Function { rva: 0x1FB_3EE0, entry: &[0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x53], rip_relative: &[] },
+        // push r14, rsi, rdi, rbx.
+        focus_planes: Function { rva: 0x9D_8300, entry: &[0x41, 0x56, 0x56, 0x57, 0x53], rip_relative: &[] },
+        // mov rax, [rip+disp32] (the depth of field renderer).
+        bokeh_enabled: Function { rva: 0x1FB_3DD0, entry: &[0x48, 0x8B, 0x05, 0xF1, 0x05, 0xBE, 0x05], rip_relative: &[3] },
+        focus_planes_enabled: Function {
+            rva: 0x9D_8420,
+            entry: &[0x48, 0x8B, 0x05, 0xA1, 0xBF, 0x1B, 0x07],
+            rip_relative: &[3],
+        },
+        heads: [
+            // mov ebx, [rcx+1B8h]; mov rsi, rcx; mov rdi, rdx; mov ecx, ebx; call; test al, al; je.
+            &[
+                0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x8B, 0x99, 0xB8, 0x01, 0x00, 0x00, 0x48, 0x89, 0xCE, 0x48,
+                0x89, 0xD7, 0x89, 0xD9, 0xE8, 0xF6, 0x2A, 0x68, 0xFF, 0x84, 0xC0, 0x74, 0x1F,
+            ],
+            // sub rsp, 20h; mov rax, [rip+...].
+            &[0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B, 0x05, 0x7E, 0x86],
+            // sub rsp, 78h; vmovaps [rsp+60h], xmm7.
+            &[0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x78, 0xC5, 0xF8, 0x29, 0x7C, 0x24, 0x60, 0xC5],
+            // mov cl, [rax+179h]; jmp.
+            &[0x48, 0x8B, 0x05, 0xF1, 0x05, 0xBE, 0x05, 0x8A, 0x88, 0x79, 0x01, 0x00, 0x00, 0xE9, 0x8E, 0x1B],
+            // mov cl, [rax+17Ah]; jmp.
+            &[0x48, 0x8B, 0x05, 0xA1, 0xBF, 0x1B, 0x07, 0x8A, 0x88, 0x7A, 0x01, 0x00, 0x00, 0xE9, 0x3E, 0xD5],
+        ],
+        configured_mode_at: 0xA4,
+        active_mode_at: 0x1B8,
+        prepared_at: 0x278,
+    }),
     // ja +326h becomes nops (fast mouse turns keep full motion vectors).
     turn_limit: Some(Load { rva: 0x87_52D4, old: &[0x0F, 0x87, 0x26, 0x03, 0, 0], new: &[0x90; 6] }),
     weather: Some(Weather {
@@ -2302,6 +2336,28 @@ impl AimVignette {
 
 /// Population density getter functions in the title executable (`larp_hle::population`),
 /// scaled on return to adjust ambient pedestrian crowds and road/parked traffic live.
+/// Five depth-of-field entry points detoured to allow clean live toggling
+/// (`larp_hle::dof`) without corrupting downstream tile or bokeh buffers.
+#[derive(Debug, Clone, Copy)]
+pub struct DepthOfField {
+    pub update: Function,
+    pub focus_range: Function,
+    pub focus_planes: Function,
+    pub bokeh_enabled: Function,
+    pub focus_planes_enabled: Function,
+    pub heads: [&'static [u8]; 5],
+    pub configured_mode_at: usize,
+    pub active_mode_at: usize,
+    pub prepared_at: usize,
+}
+
+impl DepthOfField {
+    /// Returns the five target functions in `heads` order.
+    pub fn functions(&self) -> [Function; 5] {
+        [self.update, self.focus_range, self.focus_planes, self.bokeh_enabled, self.focus_planes_enabled]
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct Population {
     /// `CPedPopulation` desired active ped count fraction (`0..=1.0` returned in `xmm0`).

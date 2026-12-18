@@ -44,8 +44,58 @@ fn sleep_spin_split(wait: Duration) -> (Duration, Duration) {
     }
 }
 
-/// Hybrid sleep + `SPIN_MARGIN` spin tail wait; returns immediately when
-/// `wait` is zero.
+/// Private thread-local high-resolution waitable timer so frame-pacing coarse
+/// sleeps avoid 1-15 ms Windows `sleep()` overshoots under heavy background load.
+#[cfg(windows)]
+fn high_res_wait(step: Duration) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
+    use windows_sys::Win32::System::Threading::{
+        CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateWaitableTimerExW, SYNCHRONIZATION_SYNCHRONIZE,
+        SetWaitableTimer, TIMER_MODIFY_STATE, WaitForSingleObject,
+    };
+
+    struct Timer(HANDLE);
+    impl Timer {
+        fn new() -> Option<Self> {
+            // SAFETY: unnamed private timer with default security descriptor.
+            let handle = unsafe {
+                CreateWaitableTimerExW(
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                    SYNCHRONIZATION_SYNCHRONIZE | TIMER_MODIFY_STATE,
+                )
+            };
+            (!handle.is_null()).then_some(Self(handle))
+        }
+
+        fn wait(&self, step: Duration) -> bool {
+            let due = -(step.as_nanos().div_ceil(100).clamp(1, i64::MAX as u128) as i64);
+            let timeout_ms = step.as_nanos().div_ceil(1_000_000).clamp(1, 50) as u32 + 2;
+            // SAFETY: valid timer handle owned exclusively by this thread.
+            unsafe {
+                SetWaitableTimer(self.0, &due, 0, None, std::ptr::null(), 0) != 0
+                    && matches!(WaitForSingleObject(self.0, timeout_ms), WAIT_OBJECT_0 | WAIT_TIMEOUT)
+            }
+        }
+    }
+    impl Drop for Timer {
+        fn drop(&mut self) {
+            // SAFETY: exclusive owner closing timer on thread exit.
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+
+    thread_local! {
+        static TIMER: Option<Timer> = Timer::new();
+    }
+    TIMER
+        .try_with(|t| t.as_ref().is_some_and(|timer| timer.wait(step)))
+        .unwrap_or(false)
+}
+
+/// Hybrid high-resolution waitable-timer sleep + `SPIN_MARGIN` spin tail wait;
+/// returns immediately when `wait` is zero.
 fn sleep_then_spin(wait: Duration) {
     if wait.is_zero() {
         return;
@@ -55,7 +105,13 @@ fn sleep_then_spin(wait: Duration) {
     };
     let (coarse, _) = sleep_spin_split(wait);
     if !coarse.is_zero() {
-        std::thread::sleep(coarse);
+        #[cfg(windows)]
+        let waited = high_res_wait(coarse);
+        #[cfg(not(windows))]
+        let waited = false;
+        if !waited {
+            std::thread::sleep(coarse);
+        }
     }
     while Instant::now() < deadline {
         std::hint::spin_loop();

@@ -55,10 +55,18 @@
 // Not established: the value of the title's cap, and so whether any ray of this pass reached it; what the
 // program that reads the records does with the cap's geometry 0x3ff.
 
+#include "ray_safe.hlsli"
+
 static uint _203;
 
+#include "ray_safe.hlsli"
+
 ByteAddressBuffer table_lists : register(t252, space1);
+#include "ray_safe.hlsli"
+
 ByteAddressBuffer view_shifts : register(t253, space1);
+#include "ray_safe.hlsli"
+
 cbuffer _44_46 : register(b0, space0)
 {
     float4 _46_m0[3] : packoffset(c0);
@@ -66,16 +74,28 @@ cbuffer _44_46 : register(b0, space0)
 
 
 // The views the code takes from the view heap by index, typed as the translation's handles.
+#include "ray_safe.hlsli"
+
 ByteAddressBuffer heap_ByteAddressBuffer(uint i) { ByteAddressBuffer r = ResourceDescriptorHeap[i]; return r; }
 RWBuffer<float4> heap_RWBuffer_float4(uint i) { RWBuffer<float4> r = ResourceDescriptorHeap[i]; return r; }
 Texture2D<float4> heap_Texture2D_float4(uint i) { Texture2D<float4> r = ResourceDescriptorHeap[i]; return r; }
 
 // The host top level of structure view 0 (table at root parameter 1, dword 8: console table +0x20; site 1).
+#include "ray_safe.hlsli"
+
 RaytracingAccelerationStructure _scene0 : register(t248, space1);
+#include "ray_safe.hlsli"
+
 static RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> _q1;
 // The committed hit's fields the code after site 1 reads (set on a hit only; read only then).
+#include "ray_safe.hlsli"
+
 static uint _geometry1;
+#include "ray_safe.hlsli"
+
 static uint _instance1;
+#include "ray_safe.hlsli"
+
 static uint _primitive1;
 
 // The translator's guard of a substituted site: no NaN among t min, t max, origin and direction, and
@@ -85,7 +105,11 @@ bool ray_valid(RayDesc r)
     return !(isnan(r.TMin) || isnan(r.TMax) || any(isnan(r.Origin)) || any(isnan(r.Direction))) && r.TMin <= r.TMax;
 }
 
+#include "ray_safe.hlsli"
+
 static uint3 gl_WorkGroupID;
+#include "ray_safe.hlsli"
+
 struct SPIRV_Cross_Input
 {
     uint3 gl_WorkGroupID : SV_GroupID;
@@ -594,7 +618,7 @@ void comp_main()
                                 bool _5158 = false;
                                 if (ray_valid(_ray1))
                                 {
-                                    _q1.TraceRayInline(_scene0, 17u, 192u, _ray1);
+                                    _q1.TraceRayInline(_scene0, 17u, 192u, ray_safe(_ray1));
                                     while (_q1.Proceed())
                                     {
                                     }

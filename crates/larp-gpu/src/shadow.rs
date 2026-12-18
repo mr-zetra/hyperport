@@ -2099,7 +2099,7 @@ fn let_go_idle_with<T>(
     if !have_windows {
         return;
     }
-    let idle_ms = crate::host::ram_idle_ms(available);
+    let idle_ms = crate::lowram::idle_ms(crate::host::ram_idle_ms(available));
     // Pre-filter under the shared read lock so active sweeps never stall
     // recording threads on `LOOSE.write()` when zero windows are eligible,
     // and only candidate keys are re-verified under the exclusive write lock.
@@ -2316,8 +2316,14 @@ impl Shadow {
     /// an open lock is asked here, or follows an ask in the same list made
     /// while that lock was open (`crate::bufobj::opened`).
     pub(crate) fn owned_use(self: &Arc<Self>, list: &HostList, address: u64, asked: u64, ask: crate::askwhy::Ask) -> bool {
-        let len = asked.min(self.start + self.len - address);
         let first = list.hold_copy(self);
+        self.note_owned_use(list, address, asked, ask);
+        first
+    }
+
+    /// The list already holds this copy. Record reads outside its deferred lock.
+    pub(crate) fn note_owned_use(&self, list: &HostList, address: u64, asked: u64, ask: crate::askwhy::Ask) {
+        let len = asked.min(self.start + self.len - address);
         // A buffer object's copy: its truth is title memory, which is not
         // the GPU's. A list that uses it while a write lock on it is open is
         // noted (the open-lock count), and the first use of each list said
@@ -2329,7 +2335,7 @@ impl Shadow {
             }
             #[cfg(not(feature = "diagnostics"))]
             let _ = (address, len, asked, ask);
-            return first;
+            return;
         }
         // The fed heap: its truth is title memory, not the GPU's. With the
         // feed's check the list notes the read, for its submission.
@@ -2338,13 +2344,12 @@ impl Shadow {
             if crate::heapfeed::check_on() {
                 list.fed_read(address, len, ask);
             }
-            return first;
+            return;
         }
         #[cfg(feature = "diagnostics")]
         crate::regions::kept(address as usize, len as usize);
         #[cfg(not(feature = "diagnostics"))]
         let _ = (address, len);
-        first
     }
 
     /// Brings exactly `len` bytes at `address` up to date when `list` is
@@ -2486,14 +2491,10 @@ impl Shadow {
             }
             buffer
         });
-        // Else placed with other copies (`crate::ownedslab`), zeroed as a
-        // committed buffer is.
+        // Else placed with other copies (`crate::ownedslab`), zeroed via copy-queue clear on slot reuse.
         let mut slab = None;
         let pooled = pooled.or_else(|| {
-            let (heap, offset, placed) = crate::ownedslab::place(size)?;
-            let buffer = host()?
-                .owned_title_buffer(size, Some((&heap, offset)))
-                .filter(|buffer| crate::poolheap::hold(buffer, &heap))?;
+            let (buffer, placed) = crate::ownedslab::owned_buffer(size)?;
             slab = Some(placed);
             Some(buffer)
         });
@@ -6302,7 +6303,7 @@ mod idle_sweep_tests {
                 |_| available,
                 |window, idle_ms| {
                     assert!(loose.try_read().is_err());
-                    assert_eq!(idle_ms, expected_ms);
+                    assert_eq!(idle_ms, crate::lowram::idle_ms(expected_ms));
                     *window != 8
                 },
                 |gone| {

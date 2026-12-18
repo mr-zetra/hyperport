@@ -520,6 +520,42 @@ pub fn set_captured(hwnd: *mut std::ffi::c_void, on: bool) {
     }
 }
 
+fn lean_batch_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = !matches!(
+            std::env::var("LARP_KBM_LEAN").ok().as_deref().map(str::trim),
+            Some("0" | "off" | "OFF" | "false" | "FALSE" | "no" | "NO")
+        );
+        tracing::info!(
+            on,
+            "mouse aiming: high-polling GetRawInputBuffer batching (LARP_KBM_LEAN=0 restores GetMessageW)"
+        );
+        on
+    })
+}
+
+fn record_raw_mouse_motion(dx: i32, dy: i32, travel: u32) {
+    if dx == 0 && dy == 0 {
+        return;
+    }
+    crate::vehicle::note_mouse_motion();
+    // Require at least 4 raw counts in a packet/batch so nudging the desk
+    // does not switch live prompts back to keyboard/mouse.
+    if travel >= 4 {
+        crate::modules::gameinput::note_input(crate::modules::gameinput::LastInput::KeyboardMouse);
+    }
+    if STICK_ROUTED.load(Ordering::Relaxed) {
+        STICK_DELTA.add(dx, dy);
+    } else {
+        // Serialize the pair of writes with the drain in take_delta.
+        let _guard = larp_gpu::framewarp::active()
+            .then(|| LATCH.lock().unwrap_or_else(|e| e.into_inner()));
+        RAW_DELTA.add(dx, dy, now_us());
+        larp_gpu::framewarp::record_mouse_counts(dx, dy);
+    }
+}
+
 fn raw_thread_enabled() -> bool {
     !matches!(
         std::env::var("LARP_MOUSE_RAW_THREAD").ok().as_deref().map(str::trim),
@@ -649,16 +685,20 @@ fn start_raw_input_thread() {
                 }
                 RAW_THREAD_ACTIVE.store(true, Ordering::Release);
                 let _ = tx.send(Ok(()));
-                let mut msg: MSG = unsafe { std::mem::zeroed() };
-                // SAFETY: blocking message loop dedicated solely to our hidden raw-input window.
-                while unsafe { GetMessageW(&mut msg, hwnd, 0, 0) } > 0 {
-                    if msg.message == WM_TIMER && msg.wParam == RAW_OWNER_TIMER {
-                        if !raw_mouse_still_ours(hwnd) {
-                            break;
+                if lean_batch_enabled() {
+                    pump_batched_raw_mouse(hwnd);
+                } else {
+                    let mut msg: MSG = unsafe { std::mem::zeroed() };
+                    // SAFETY: blocking message loop dedicated solely to our hidden raw-input window.
+                    while unsafe { GetMessageW(&mut msg, hwnd, 0, 0) } > 0 {
+                        if msg.message == WM_TIMER && msg.wParam == RAW_OWNER_TIMER {
+                            if !raw_mouse_still_ours(hwnd) {
+                                break;
+                            }
+                            continue;
                         }
-                        continue;
+                        unsafe { DispatchMessageW(&msg) };
                     }
-                    unsafe { DispatchMessageW(&msg) };
                 }
                 // Force registration even if the game window had already taken
                 // over during a slow startup of the dedicated thread.
@@ -772,6 +812,109 @@ fn raw_mouse_still_ours(ours: *mut std::ffi::c_void) -> bool {
     false
 }
 
+fn pump_batched_raw_mouse(hwnd: *mut std::ffi::c_void) {
+    use std::time::{Duration, Instant};
+    use windows_sys::Win32::Foundation::WAIT_FAILED;
+    use windows_sys::Win32::System::Threading::INFINITE;
+    use windows_sys::Win32::UI::Input::{
+        GetRawInputBuffer, MOUSE_MOVE_ABSOLUTE, RAWINPUTHEADER, RAWMOUSE, RIM_TYPEMOUSE,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        DispatchMessageW, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_REMOVE,
+        PeekMessageW, QS_POSTMESSAGE, QS_RAWINPUT, QS_SENDMESSAGE, QS_TIMER, WM_QUIT, WM_TIMER,
+    };
+
+    const PACE: Duration = Duration::from_millis(1);
+    let mut room = vec![0u64; 8192];
+    let room_bytes = size_of_val(room.as_slice());
+    let head = size_of::<RAWINPUTHEADER>();
+    let body = size_of::<RAWMOUSE>();
+
+    loop {
+        // SAFETY: zero WaitFor handles, waits on raw input, timers and messages for our thread.
+        let waited = unsafe {
+            MsgWaitForMultipleObjectsEx(
+                0,
+                std::ptr::null(),
+                INFINITE,
+                QS_RAWINPUT | QS_POSTMESSAGE | QS_SENDMESSAGE | QS_TIMER,
+                MWMO_INPUTAVAILABLE,
+            )
+        };
+        if waited == WAIT_FAILED {
+            std::thread::sleep(PACE);
+        }
+        let woke = Instant::now();
+        let mut reports = 0u32;
+        let mut dx_sum = 0i32;
+        let mut dy_sum = 0i32;
+        let mut travel_sum = 0u32;
+        loop {
+            let mut size = room_bytes as u32;
+            // SAFETY: aligned buffer sized in bytes, header size matches RAWINPUTHEADER.
+            let count = unsafe {
+                GetRawInputBuffer(room.as_mut_ptr().cast(), &mut size, head as u32)
+            };
+            if count == 0 || count == u32::MAX {
+                break;
+            }
+            // SAFETY: room backs `room_bytes` initialized bytes written by GetRawInputBuffer.
+            let bytes = unsafe { std::slice::from_raw_parts(room.as_ptr().cast::<u8>(), room_bytes) };
+            let mut at = 0usize;
+            for _ in 0..count {
+                let Some(hdr_bytes) = bytes.get(at..at.saturating_add(head)) else {
+                    break;
+                };
+                // SAFETY: bounded slice of `size_of::<RAWINPUTHEADER>()` bytes.
+                let header = unsafe { hdr_bytes.as_ptr().cast::<RAWINPUTHEADER>().read_unaligned() };
+                let packet_size = header.dwSize as usize;
+                if packet_size < head {
+                    break;
+                }
+                if header.dwType == RIM_TYPEMOUSE && packet_size >= head + body {
+                    let Some(mouse_bytes) = bytes.get(at + head..at + head + body) else {
+                        break;
+                    };
+                    // SAFETY: bounded slice of `size_of::<RAWMOUSE>()` bytes.
+                    let mouse = unsafe { mouse_bytes.as_ptr().cast::<RAWMOUSE>().read_unaligned() };
+                    if mouse.usFlags & MOUSE_MOVE_ABSOLUTE as u16 == 0 {
+                        reports = reports.saturating_add(1);
+                        dx_sum = dx_sum.wrapping_add(mouse.lLastX);
+                        dy_sum = dy_sum.wrapping_add(mouse.lLastY);
+                        travel_sum = travel_sum
+                            .saturating_add(mouse.lLastX.unsigned_abs())
+                            .saturating_add(mouse.lLastY.unsigned_abs());
+                    }
+                }
+                at = at.saturating_add(packet_size).saturating_add(7) & !7;
+            }
+        }
+        if reports > 0 && CAPTURED.load(Ordering::Relaxed) {
+            record_raw_mouse_motion(dx_sum, dy_sum, travel_sum);
+        }
+        let mut msg: MSG = unsafe { std::mem::zeroed() };
+        // SAFETY: draining all queued window/timer messages on this thread.
+        while unsafe { PeekMessageW(&mut msg, hwnd, 0, 0, PM_REMOVE) } != 0 {
+            if msg.message == WM_QUIT {
+                return;
+            }
+            if msg.message == WM_TIMER && msg.wParam == RAW_OWNER_TIMER {
+                if !raw_mouse_still_ours(hwnd) {
+                    return;
+                }
+                continue;
+            }
+            unsafe { DispatchMessageW(&msg) };
+        }
+        if reports > 0
+            && let Some(rest) = PACE.checked_sub(Instant::now().saturating_duration_since(woke))
+            && !rest.is_zero()
+        {
+            std::thread::sleep(rest);
+        }
+    }
+}
+
 /// A window message for the look: when the dedicated raw-input thread is not
 /// active, raw input is registered on the game window and `WM_INPUT` counts are
 /// gathered while captured. Every message goes on to the window.
@@ -826,23 +969,11 @@ fn raw_input(lparam: isize) {
     let mouse = unsafe { &raw.data.mouse };
     // Relative motion only (a tablet's absolute positions are left out).
     if mouse.usFlags & MOUSE_MOVE_ABSOLUTE as u16 == 0 {
-        if mouse.lLastX != 0 || mouse.lLastY != 0 {
-            crate::vehicle::note_mouse_motion();
-        }
-        // Require at least 4 raw counts in a single packet so nudging the desk
-        // does not switch live prompts back to keyboard/mouse.
-        if mouse.lLastX.saturating_abs().saturating_add(mouse.lLastY.saturating_abs()) >= 4 {
-            crate::modules::gameinput::note_input(crate::modules::gameinput::LastInput::KeyboardMouse);
-        }
-        if STICK_ROUTED.load(Ordering::Relaxed) {
-            STICK_DELTA.add(mouse.lLastX, mouse.lLastY);
-        } else {
-            // Serialize the pair of writes with the drain in take_delta.
-            let _guard = larp_gpu::framewarp::active()
-                .then(|| LATCH.lock().unwrap_or_else(|e| e.into_inner()));
-            RAW_DELTA.add(mouse.lLastX, mouse.lLastY, now_us());
-            larp_gpu::framewarp::record_mouse_counts(mouse.lLastX, mouse.lLastY);
-        }
+        let travel = mouse
+            .lLastX
+            .unsigned_abs()
+            .saturating_add(mouse.lLastY.unsigned_abs());
+        record_raw_mouse_motion(mouse.lLastX, mouse.lLastY, travel);
     }
 }
 

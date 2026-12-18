@@ -2288,6 +2288,7 @@ impl Module {
             self.narrow_raw_loads();
         }
         if passes & DEAD != 0 {
+            self.dedup_discards();
             self.drop_dead();
             self.dedup_barriers();
             self.narrow_barrier_modes();
@@ -2361,6 +2362,37 @@ impl Module {
             self.rewrite_values(&repl);
         }
         changed
+    }
+
+    /// #2512: a discard is idempotent for the exact same SSA predicate
+    /// in one block. Keep its first position relative to every side effect.
+    fn dedup_discards(&mut self) {
+        if !self.pixel_stage {
+            return;
+        }
+        let Some(discard) = self.funcs.iter().position(|f| f.name == "dx.op.discard") else {
+            return;
+        };
+        let mut seen = Vec::new();
+        for b in 0..self.blocks.len() {
+            seen.clear();
+            let mut body = std::mem::take(&mut self.blocks[b].body);
+            body.retain(|&id| {
+                let Op::Call(f, args) = &self.insts[id as usize].op else { return true };
+                if *f as usize != discard || args.len() != 2 {
+                    return true;
+                }
+                let cond = args[1];
+                if self.int_k(cond) == Some((1, 0)) || seen.contains(&cond) {
+                    return false;
+                }
+                if matches!(cond, V::Inst(_)) {
+                    seen.push(cond);
+                }
+                true
+            });
+            self.blocks[b].body = body;
+        }
     }
 
     fn barrier_mode(&self, inst_idx: u32) -> Option<u32> {
@@ -15304,6 +15336,19 @@ mod tests {
                 assert_eq!(stored, expected, "{cast:?} passes={passes}");
             }
         }
+    }
+
+    #[test]
+    fn discard_cleanup_does_not_change_a_clean_pixel_shader() {
+        let mut s = Shader::new(true);
+        let b = s.entry;
+        let zero = s.m.i32(0);
+        let col = s.m.i8(0);
+        s.op(b, "storeOutput.i32", Attr::NoUnwind, s.t.void, 5, &[zero, zero, col, zero]);
+        s.m.terminate(b, Term::Ret);
+        let before = s.m.write();
+        s.m.dedup_discards();
+        assert_eq!(before, s.m.write());
     }
 
     #[test]

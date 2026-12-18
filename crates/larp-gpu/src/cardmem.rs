@@ -182,14 +182,32 @@ const RESERVE_MOST: u64 = 1 << 30;
 const HELD: Duration = Duration::from_millis(50);
 
 /// The last look at the system: the frame and the time of it, what it
-/// gave, and the bytes of the streamed textures' heaps then.
+/// gave, and the published texture and copy heap bytes then.
+#[derive(Clone, Copy)]
 struct Look {
     frame: u64,
     at: Option<Instant>,
     figures: Option<Figures>,
     heaps: u64,
+    slabs: u64,
     placed: u64,
+    over_since: Option<u64>,
     governor: DynamicGovernor,
+}
+
+impl Default for Look {
+    fn default() -> Self {
+        Self {
+            frame: 0,
+            at: None,
+            figures: None,
+            heaps: 0,
+            slabs: 0,
+            placed: 0,
+            over_since: None,
+            governor: DynamicGovernor::new(),
+        }
+    }
 }
 
 static LOOK: Mutex<Look> = Mutex::new(Look {
@@ -197,19 +215,21 @@ static LOOK: Mutex<Look> = Mutex::new(Look {
     at: None,
     figures: None,
     heaps: 0,
+    slabs: 0,
     placed: 0,
+    over_since: None,
     governor: DynamicGovernor::new(),
 });
 
-/// The figures of this frame and the streamed textures' heaps' bytes at the
+/// The figures of this frame and the published texture/copy heap bytes at the
 /// look that gave them; the system is asked at the first call of a frame
 /// (and after [`HELD`] where none begins). `None`: the system reports none.
-fn look() -> (Option<Figures>, u64) {
+fn look() -> Look {
     let mut l = LOOK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let gov_change = refresh_look(&mut l);
-    let res = (l.figures, l.heaps);
+    let res = *l;
     drop(l);
-    apply_governor_change(gov_change, res.0);
+    apply_governor_change(gov_change, res.figures);
     res
 }
 
@@ -218,20 +238,28 @@ fn refresh_look(l: &mut Look) -> Option<(u32, u32, &'static str)> {
     if l.at.is_some_and(|at| l.frame == frame && at.elapsed() < HELD) {
         return None;
     }
-    l.figures = fresh_figures();
+    // Only published slabs may be absorbed by this sample. Reservations
+    // still in CreateHeap remain charged across a frame boundary.
+    l.slabs = crate::ownedslab::stats().1;
+    l.record(frame, fresh_figures());
     l.heaps = crate::texheap::bytes().map_or(0, |[heaps, _]| heaps);
     l.placed = 0;
     let now = Instant::now();
-    (l.frame, l.at) = (frame, Some(now));
+    l.at = Some(now);
     add(LOOKS, 1);
-    if l.figures.is_some_and(|f| f.used > f.target()) {
+    if pressure_figures(l.figures).is_some_and(|f| f.used > f.target()) {
         add(LOOKS_OVER, 1);
     }
     if dynamic_vram_enabled() {
-        l.governor.step(l.figures, now)
+        l.governor.step(pressure_figures(l.figures), now)
     } else {
         None
     }
+}
+
+/// A zero budget gives no pressure signal. Keep the raw sample for accounting.
+fn pressure_figures(card: Option<Figures>) -> Option<Figures> {
+    card.filter(|f| f.budget != 0)
 }
 
 fn apply_governor_change(gov_change: Option<(u32, u32, &'static str)>, figures: Option<Figures>) {
@@ -266,7 +294,7 @@ pub(crate) fn fresh_figures() -> Option<Figures> {
 /// The card's memory as the layer goes by it this frame; `None`: the
 /// system reports no figures.
 pub(crate) fn figures() -> Option<Figures> {
-    look().0
+    look().figures
 }
 
 /// The texture detail the player asked for (`larp_game` `settings.rs`
@@ -662,7 +690,9 @@ pub(crate) fn pressure_tick(frame: u64) {
     let (p, seen, window) = &mut *g;
     let delta = seen.sample(budget_total, space_total);
     let refused = delta.budget.saturating_add(delta.space);
-    let next_budget = card.and_then(|f| crate::pager::elastic_tick(f.used, texture_heap_room(), f.residency_target(upscaler_on()), delta.budget));
+    // Without a usable budget, keep the pool size and count real refusals.
+    let next_budget = pressure_figures(card)
+        .and_then(|f| crate::pager::elastic_tick(f.used, texture_heap_room(), f.residency_target(upscaler_on()), delta.budget));
     let card_floor = card.as_ref().map_or(0, Figures::pressure_floor);
     let pool_milli = if budget == 0 { 0 } else { (u128::from(used) * 1000 / u128::from(budget)) as u64 };
     let shortage = shortage(refused, delta.space, budget, next_budget);
@@ -804,18 +834,39 @@ pub fn texture_drop_status() -> String {
     }
 }
 
-/// Whether the streamed textures' heaps may grow by `bytes`: the use, with
-/// what those heaps grew by since the frame's look, stays at or under the
-/// target. With no figures, they may.
+/// Price both texture and DEFAULT copy heap growth since the DXGI sample.
+/// Published and in-flight slab capacity are counted once in reserved().
 pub(crate) fn may_grow(bytes: u64) -> bool {
-    let (Some(f), at_look) = look() else { return true };
-    let grown = crate::texheap::bytes().map_or(0, |[heaps, _]| heaps.saturating_sub(at_look));
-    f.used + grown + bytes <= f.residency_target(upscaler_on())
+    may_grow_after(
+        look(),
+        crate::texheap::bytes().map(|[heaps, _]| heaps),
+        crate::ownedslab::reserved(),
+        bytes,
+        upscaler_on(),
+    )
+}
+
+/// [`may_grow`] given the look, the texture heaps' bytes now, and published + in-flight slab bytes.
+fn may_grow_after(
+    l: Look,
+    heaps: Option<u64>,
+    slabs: u64,
+    bytes: u64,
+    upscaler: bool,
+) -> bool {
+    let Some(f) = l.figures else { return true };
+    let grown = heaps.map_or(0, |heaps| heaps.saturating_sub(l.heaps));
+    fits_growth(f.residency_target(upscaler), f.used, l.placed, grown, slabs.saturating_sub(l.slabs), bytes)
+}
+
+fn fits_growth(target: u64, used: u64, placed: u64, grown: u64, slabs: u64, bytes: u64) -> bool {
+    u128::from(used) + u128::from(placed) + u128::from(grown) + u128::from(slabs) + u128::from(bytes)
+        <= u128::from(target)
 }
 
 /// Whether a copy of title memory of `bytes` may be made in the card's
 /// memory instead of the PC's (`crate::shadow`): with it the use stays
-/// under four fifths of the budget ([`placement_cap`]). Copies are made as
+/// under the copy admission limit ([`copy_placement_cap`]). Copies are made as
 /// the world loads, before its textures and targets are on the card: the
 /// fifth is theirs.
 /// With no figures, it may. What was allowed since the frame's look is
@@ -825,7 +876,7 @@ pub(crate) fn may_place(bytes: u64) -> bool {
     let gov_change = refresh_look(&mut look);
     let figures = look.figures;
     let allowed = match figures {
-        Some(f) if bytes > placement_room_since(f, look.placed, upscaler_on()) => false,
+        Some(f) if bytes > look.room(f) => false,
         Some(_) => {
             look.placed += bytes;
             true
@@ -837,8 +888,75 @@ pub(crate) fn may_place(bytes: u64) -> bool {
     allowed
 }
 
+impl Look {
+    fn record(&mut self, frame: u64, figures: Option<Figures>) {
+        if frame < self.frame || frame > self.frame.saturating_add(1) {
+            self.over_since = None;
+        }
+        if pressure_figures(figures).is_some_and(|f| f.used > f.target()) {
+            self.over_since.get_or_insert(frame);
+        } else {
+            self.over_since = None;
+        }
+        self.frame = frame;
+        self.figures = figures;
+    }
+
+    fn demote_due(&self, pending: u64, force: bool) -> bool {
+        let Some(f) = pressure_figures(self.figures) else { return false };
+        let sustained = self.over_since.is_some_and(|first| self.frame.saturating_sub(first) >= 2);
+        (force || f.budget < SHARE_UNDER)
+            && (f.used >= f.budget || sustained)
+            && f.used.saturating_sub(pending) > f.target().saturating_sub(128 << 20)
+    }
+
+    fn room(&self, f: Figures) -> u64 {
+        static RESERVE: std::sync::LazyLock<Option<u64>> = std::sync::LazyLock::new(|| {
+            std::env::var("LARP_COPY_ADMIT_RESERVE_MB")
+                .ok()?
+                .trim()
+                .parse::<u64>()
+                .ok()
+                .map(|mib| mib.saturating_mul(1 << 20))
+        });
+        let upscaler = upscaler_on();
+        let cap = copy_placement_cap(f.budget, upscaler, *RESERVE);
+        let slabs = crate::ownedslab::reserved().saturating_sub(self.slabs);
+        cap.saturating_sub(f.used).saturating_sub(self.placed).saturating_sub(slabs)
+    }
+}
+
+/// Keep the placement reserve separate from texture pressure and compaction.
+/// An explicit zero restores the original cap, including its RR/FG allowance.
+fn copy_placement_cap(budget: u64, upscaler: bool, reserve: Option<u64>) -> u64 {
+    let room = match reserve {
+        Some(0) => return placement_cap(budget, upscaler),
+        Some(bytes) => bytes,
+        None if budget >= SHARE_UNDER => 0,
+        None if upscaler => 768 << 20,
+        None => 512 << 20,
+    };
+    (budget / 10 * 8).saturating_sub(room).max(budget / 2)
+}
+
+#[allow(dead_code)]
 fn placement_room_since(f: Figures, placed: u64, upscaler: bool) -> u64 {
     placement_cap(f.budget, upscaler).saturating_sub(f.used.saturating_add(placed))
+}
+
+/// Nonblocking recheck for the shadow owner. The caller owns the mode
+/// switch and supplies bytes already scheduled for release.
+#[allow(dead_code)]
+pub(crate) fn demote_due(pending: u64, force: bool) -> bool {
+    LOOK.try_lock().is_ok_and(|l| {
+        l.frame == crate::frame::current() && l.at.is_some_and(|at| at.elapsed() < HELD) && l.demote_due(pending, force)
+    })
+}
+
+/// Arm the promotion cooldown after publishing a cold mirror demotion.
+#[allow(dead_code)]
+pub(crate) fn note_demotion(frame: u64) {
+    placeline::COOLDOWN_UNTIL.fetch_max(frame.saturating_add(600), Relaxed);
 }
 
 /// What the copies leave on a card under [`SHARE_UNDER`] for Ray
@@ -881,7 +999,7 @@ fn placement_room() -> u64 {
     let mut look = LOOK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let gov_change = refresh_look(&mut look);
     let figures = look.figures;
-    let room = figures.map_or(0, |f| placement_room_since(f, look.placed, upscaler_on()));
+    let room = figures.map_or(0, |f| look.room(f));
     drop(look);
     apply_governor_change(gov_change, figures);
     room
@@ -1014,6 +1132,54 @@ mod tests {
     /// A Series S-like budget: what the system gives an 8 GB card.
     const EIGHT_GB_BUDGET: u64 = 71 * GIB / 10;
 
+    #[test]
+    fn zero_budget_skips_pressure_sampling_but_keeps_refusals() {
+        let invalid = Figures { budget: 0, system: 0, used: 4 * GIB };
+        let sample = pressure_figures(Some(invalid));
+        assert!(sample.is_none());
+        assert_eq!(shortage(7, 2, GIB, sample.map(|f| f.target())), 7);
+        let valid = Figures { budget: 3 * GIB, system: 3 * GIB, ..invalid };
+        assert!(pressure_figures(Some(valid)).is_some_and(|f| f.used > f.target()));
+    }
+
+    #[test]
+    fn growth_counts_copies_since_sample() {
+        assert!(fits_growth(100, 70, 10, 15, 0, 5));
+        assert!(!fits_growth(100, 70, 10, 15, 0, 6));
+        assert!(fits_growth(100, 70, 0, 15, 0, 6));
+        assert!(!fits_growth(u64::MAX, u64::MAX, 1, 0, 0, 1));
+    }
+
+    #[test]
+    fn heap_growth_check_counts_copies_admitted_since_the_look() {
+        let f = Figures { budget: 8 * GIB, system: 8 * GIB, used: 6 * GIB };
+        let room = f.residency_target(false) - f.used;
+        // 64 MiB of heap growth since the look, and copies admitted since.
+        let grown = 64 << 20;
+        let at_look = GIB;
+        let heaps = Some(at_look + grown);
+        let mut l = Look { figures: Some(f), heaps: at_look, ..Look::default() };
+        assert!(may_grow_after(l, heaps, 0, room - grown, false));
+        l.placed = 1;
+        assert!(!may_grow_after(l, heaps, 0, room - grown, false));
+        assert!(may_grow_after(l, heaps, 0, room - grown - 1, false));
+        // No figures: the system reports none, so growth is allowed.
+        assert!(may_grow_after(Look::default(), heaps, u64::MAX, u64::MAX, false));
+    }
+
+    #[test]
+    fn slab_growth_and_in_flight_capacity_are_priced_once() {
+        let slab = 16 << 20;
+        let mut f = Figures { budget: 8 * GIB, system: 8 * GIB, used: 0 };
+        f.used = f.residency_target(false) - slab - 3;
+        let l = Look { figures: Some(f), slabs: GIB, heaps: GIB, placed: 1, ..Look::default() };
+        assert!(may_grow_after(l, Some(GIB + 2), GIB, slab, false));
+        assert!(!may_grow_after(l, Some(GIB + 2), GIB + slab, slab, false));
+        assert!(may_grow_after(l, Some(GIB + 2), GIB + slab, 0, false));
+        assert!(!may_grow_after(l, Some(GIB + 2), GIB + slab, 1, false));
+        assert!(may_grow_after(l, Some(GIB + 2), 0, slab, false));
+    }
+
     #[cfg(windows)]
     #[test]
     fn summary_samples_process_and_system_memory() {
@@ -1077,6 +1243,49 @@ mod tests {
             assert_eq!(placement_cap(budget, true), budget / 10 * 8, "budget {} MB", budget >> 20);
             assert_eq!(placement_cap(budget, false), budget / 10 * 8);
         }
+    }
+
+    #[test]
+    fn demotion_needs_consecutive_samples_and_stops_at_projected_headroom() {
+        let mut l = Look::default();
+        let mut f = Figures { budget: 6 * GIB, system: 6 * GIB, used: 0 };
+        f.used = f.target() + 1;
+        for frame in [1, 1, 2, 4, 5] {
+            l.record(frame, Some(f));
+            assert!(!l.demote_due(0, false));
+        }
+        l.record(6, Some(f));
+        assert!(l.demote_due(128 << 20, false));
+        assert!(!l.demote_due((128 << 20) + 1, false));
+        l.record(7, None);
+        assert!(!l.demote_due(0, true));
+        l.record(8, Some(Figures { used: f.budget, ..f }));
+        assert!(l.demote_due(0, false));
+        l.record(9, Some(Figures { used: SHARE_UNDER, budget: SHARE_UNDER, ..f }));
+        assert!(!l.demote_due(0, false));
+        assert!(l.demote_due(0, true));
+        l.record(10, Some(Figures { budget: 0, ..f }));
+        assert!(!l.demote_due(0, true));
+    }
+
+    #[test]
+    fn tight_copy_reserve_does_not_move_pressure_or_compaction() {
+        for budget in [5226 << 20, 7064 << 20, SHARE_UNDER, 11500 << 20] {
+            let f = Figures { budget, system: budget, used: 0 };
+            let base = budget / 10 * 8;
+            for upscaler in [false, true] {
+                let tight = budget < SHARE_UNDER;
+                let reserve = if !tight { 0 } else if upscaler { 768 << 20 } else { 512 << 20 };
+                let legacy = base - if tight && upscaler { UPSCALER_ROOM } else { 0 };
+                assert_eq!(copy_placement_cap(budget, upscaler, None), base - reserve);
+                assert_eq!(copy_placement_cap(budget, upscaler, Some(0)), legacy);
+                assert_eq!(copy_placement_cap(budget, upscaler, Some(u64::MAX)), budget / 2);
+                assert_eq!(copy_placement_cap(budget, upscaler, Some(1 << 20)), base - (1 << 20));
+                assert_eq!(compaction_threshold_for(f, upscaler), legacy);
+                assert_eq!(f.target(), budget - budget / 32);
+            }
+        }
+        assert_eq!(copy_placement_cap(GIB, true, None), GIB / 2);
     }
 
     #[test]

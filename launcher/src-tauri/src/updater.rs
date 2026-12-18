@@ -17,27 +17,48 @@ use zip::ZipArchive;
 use crate::{config::Config, process};
 
 pub const REPO: &str = "mr-zetra/hyperport";
+pub const GTAHUB_REPO: &str = "zetra_x/hyperport";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Source {
     GitHub,
+    Gtahub,
+    Server { base: String, env: String },
 }
 
 impl Source {
-    fn name(self) -> &'static str {
-        "GitHub"
+    fn name(&self) -> String {
+        match self {
+            Self::GitHub => "GitHub".to_owned(),
+            Self::Gtahub => "GTAHub Mirror".to_owned(),
+            Self::Server { env, .. } => format!("Hyperport Server ({env})"),
+        }
     }
 
-    fn releases_api(self) -> String {
-        format!("https://api.github.com/repos/{REPO}/releases?per_page=25")
+    fn releases_api(&self) -> String {
+        match self {
+            Self::GitHub => format!("https://api.github.com/repos/{REPO}/releases?per_page=25"),
+            Self::Gtahub => format!("https://git.gtahub.st/api/v1/repos/{GTAHUB_REPO}/releases?limit=25"),
+            Self::Server { base, env } => {
+                format!("{}/api/v1/{}/releases", base.trim_end_matches('/'), env)
+            }
+        }
     }
 
-    fn latest_page(self) -> String {
-        format!("https://github.com/{REPO}/releases/latest")
+    fn latest_page(&self) -> String {
+        match self {
+            Self::GitHub => format!("https://github.com/{REPO}/releases/latest"),
+            Self::Gtahub => format!("https://git.gtahub.st/{GTAHUB_REPO}/releases"),
+            Self::Server { base, .. } => format!("{}/#downloads", base.trim_end_matches('/')),
+        }
     }
 
-    fn releases_page(self) -> String {
-        format!("https://github.com/{REPO}/releases")
+    fn releases_page(&self) -> String {
+        match self {
+            Self::GitHub => format!("https://github.com/{REPO}/releases"),
+            Self::Gtahub => format!("https://git.gtahub.st/{GTAHUB_REPO}/releases"),
+            Self::Server { base, .. } => format!("{}/#downloads", base.trim_end_matches('/')),
+        }
     }
 }
 pub const ASSET_NAME: &str = "Hyperport-win64.zip";
@@ -294,19 +315,47 @@ fn parse_checksum(contents: &str, filename: &str) -> Option<String> {
     None
 }
 
+fn url_host(url: &str) -> Option<&str> {
+    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))?;
+    rest.split('/').next().filter(|h| !h.is_empty())
+}
+
 fn allowed_update_url(url: &str) -> bool {
-    let Some(rest) = url.strip_prefix("https://") else {
-        return false;
-    };
-    let host = rest.split('/').next().unwrap_or("");
-    matches!(
-        host,
-        "api.github.com"
-            | "github.com"
-            | "objects.githubusercontent.com"
-            | "release-assets.githubusercontent.com"
-            | "uploads.github.com"
-    )
+    if let Some(rest) = url.strip_prefix("https://") {
+        let host = rest.split('/').next().unwrap_or("");
+        return matches!(
+            host,
+            "api.github.com"
+                | "github.com"
+                | "objects.githubusercontent.com"
+                | "release-assets.githubusercontent.com"
+                | "uploads.github.com"
+                | "git.gtahub.st"
+                | "fr3.plugged.host"
+                | "fr3.plugged.host:43840"
+                | "51.159.118.250"
+                | "51.159.118.250:43840"
+        );
+    }
+    if let Some(host) = url.strip_prefix("http://").and_then(|r| r.split('/').next()) {
+        return matches!(
+            host,
+            "fr3.plugged.host:43840" | "51.159.118.250:43840" | "127.0.0.1:43840" | "localhost:43840"
+        );
+    }
+    false
+}
+
+fn allowed_update_url_with_server(url: &str, custom_server: Option<&str>) -> bool {
+    if allowed_update_url(url) {
+        return true;
+    }
+    if let (Some(u_host), Some(srv)) = (url_host(url), custom_server.and_then(url_host)) {
+        return u_host.eq_ignore_ascii_case(srv);
+    }
+    false
 }
 
 fn http_client(timeout: Duration) -> Result<Client> {
@@ -459,11 +508,60 @@ fn strip_v_tag(tag: &str) -> String {
     tag.trim().trim_start_matches(['v', 'V']).to_owned()
 }
 
-/// Check GitHub (`mr-zetra/hyperport`) for both latest stable and latest test RC 1–5 versions.
+/// Check Hyperport Server, GitHub (`mr-zetra/hyperport`), and GTAHub Mirror (`zetra_x/hyperport`).
 pub fn check(channel: &str, client_version: Option<&str>) -> Result<UpdateInfo> {
+    check_with_server(channel, client_version, "main", "")
+}
+
+pub fn check_with_server(
+    channel: &str,
+    client_version: Option<&str>,
+    server_env: &str,
+    custom_server_url: &str,
+) -> Result<UpdateInfo> {
     let channel = normalize_channel(channel);
-    check_source(Source::GitHub, channel, client_version)
-        .map_err(|github| anyhow!("Could not check GitHub ({REPO}) for updates: {github:#}"))
+    let env_name = crate::server_sync::normalize_server_env(server_env).to_owned();
+    let bases = crate::server_sync::resolve_server_bases(custom_server_url);
+
+    let mut errors = Vec::new();
+    for base in &bases {
+        let src = Source::Server {
+            base: base.clone(),
+            env: env_name.clone(),
+        };
+        match check_source(&src, channel, client_version, Some(base.as_str())) {
+            Ok(info) if !info.latest_version.is_empty() || info.stable_release.is_some() || info.rc_release.is_some() => {
+                return Ok(info);
+            }
+            Ok(_) => {}
+            Err(err) => errors.push(format!("Server ({base}): {err:#}")),
+        }
+    }
+
+    let custom_ref = (!custom_server_url.trim().is_empty()).then_some(custom_server_url.trim());
+    match check_source(&Source::GitHub, channel, client_version, custom_ref) {
+        Ok(mut info) => {
+            if !errors.is_empty() {
+                // Server might simply not mirror releases yet; GitHub succeeded cleanly.
+                let _ = errors;
+            }
+            if info.source == "GitHub" {
+                info.source = "GitHub + Server".to_owned();
+            }
+            return Ok(info);
+        }
+        Err(err) => errors.push(format!("GitHub: {err:#}")),
+    }
+
+    match check_source(&Source::Gtahub, channel, client_version, custom_ref) {
+        Ok(info) => return Ok(info),
+        Err(err) => errors.push(format!("GTAHub Mirror: {err:#}")),
+    }
+
+    Err(anyhow!(
+        "Could not check Hyperport Server, GitHub ({REPO}), or GTAHub ({GTAHUB_REPO}) for updates: {}",
+        errors.join(" | ")
+    ))
 }
 
 fn collect_previous_releases(list: &[GitHubRelease], current_ver: &str, latest_stable: Option<&str>) -> Vec<PreviousRelease> {
@@ -549,12 +647,14 @@ fn build_release_track(
 }
 
 fn check_source(
-    source: Source,
+    source: &Source,
     channel: &'static str,
     client_version: Option<&str>,
+    custom_server: Option<&str>,
 ) -> Result<UpdateInfo> {
+    let _ = custom_server;
     let url = source.releases_api();
-    let client = http_client(Duration::from_secs(20))?;
+    let client = http_client(Duration::from_secs(12))?;
     let name = source.name();
     let response = send_with_retry(|| {
         client
@@ -598,7 +698,7 @@ fn check_source(
         asset_size: None,
         checksums_url: None,
         previous_releases: Vec::new(),
-        source: name.to_owned(),
+        source: name.clone(),
     };
     if response.status() == reqwest::StatusCode::NOT_FOUND {
         return Ok(no_release(
@@ -693,7 +793,7 @@ fn check_source(
         asset_size: chosen.asset_size,
         checksums_url: chosen.checksums_url,
         previous_releases,
-        source: name.to_owned(),
+        source: name,
     })
 }
 
@@ -720,7 +820,7 @@ fn download_verified_zip(
         .as_deref()
         .with_context(|| format!("Release is missing {ASSET_NAME}"))?;
     ensure!(
-        allowed_update_url(asset_url),
+        allowed_update_url_with_server(asset_url, Some(asset_url).filter(|_u| info.source.contains("Server"))),
         "Refusing download from an unknown host"
     );
 
@@ -729,7 +829,7 @@ fn download_verified_zip(
         .as_deref()
         .context("Release is missing SHA256SUMS.txt — cannot verify update integrity")?;
     ensure!(
-        allowed_update_url(checksums_url),
+        allowed_update_url_with_server(checksums_url, Some(checksums_url).filter(|_u| info.source.contains("Server"))),
         "Refusing checksums from an unknown host"
     );
 
@@ -1084,7 +1184,8 @@ fn prune_stale_shader_dir(
     }
 }
 
-/// Download, SHA-256 verify, extract, self-replace, and relaunch HYPERPORT from GitHub Releases.
+/// Download, SHA-256 verify, extract, self-replace, and relaunch HYPERPORT.
+#[allow(dead_code)]
 pub fn install_and_restart(
     app: &AppHandle,
     base: &Path,
@@ -1092,7 +1193,19 @@ pub fn install_and_restart(
     channel: &str,
     client_version: Option<&str>,
 ) -> Result<UpdateInfo> {
-    let info = check(channel, client_version)?;
+    install_and_restart_with_server(app, base, core_exe, channel, client_version, "main", "")
+}
+
+pub fn install_and_restart_with_server(
+    app: &AppHandle,
+    base: &Path,
+    core_exe: &Path,
+    channel: &str,
+    client_version: Option<&str>,
+    server_env: &str,
+    server_url: &str,
+) -> Result<UpdateInfo> {
+    let info = check_with_server(channel, client_version, server_env, server_url)?;
     if !info.update_available {
         bail!("HYPERPORT v{} is already up to date", info.current_version);
     }

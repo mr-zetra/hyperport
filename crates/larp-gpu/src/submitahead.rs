@@ -47,7 +47,7 @@ use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::Instant;
 
 /// Maximum queued calls before the title thread waits for room (counted).
-const MOST_QUEUED: usize = 64;
+const MOST_QUEUED: usize = 16;
 
 /// Whether an opt-in switch value enables the feature (`1`, `on`, `true`).
 fn opted_value(v: &str) -> bool {

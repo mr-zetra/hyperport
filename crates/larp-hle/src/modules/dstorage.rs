@@ -39,6 +39,7 @@ use windows_sys::Win32::System::Threading::{
 mod destinations;
 mod inflate_cache;
 mod io;
+mod prefetch;
 mod scratch;
 mod stats;
 mod store;
@@ -311,6 +312,7 @@ struct File {
     #[cfg(test)]
     readers: Mutex<Vec<std::fs::File>>,
     no_readers: AtomicBool,
+    mapping: prefetch::Mapping,
     /// What the decoded-result store knows it by (`None`: its size and
     /// time could not be read; nothing of it is stored).
     id: Option<store::FileId>,
@@ -327,6 +329,7 @@ impl File {
             #[cfg(test)]
             readers: Mutex::new(Vec::new()),
             no_readers: AtomicBool::new(false),
+            mapping: prefetch::Mapping::default(),
             id,
         }
     }
@@ -529,7 +532,7 @@ struct Job {
     into: Option<Destination>,
     staging: u64,
     queued: Stamp,
-    boost: bool,
+    boost: ReadBoost,
 }
 
 // SAFETY: as for `Lane`.
@@ -716,7 +719,7 @@ fn scheduler() -> Option<&'static Scheduler> {
                 .name(name)
                 .spawn(move || {
                     READER_SLOT.set(reader);
-                    work(scheduler, helper, reader.0 < 2);
+                    work(scheduler, helper, reader.0);
                 })
                 .is_ok();
             slot += usize::from(started);
@@ -778,20 +781,35 @@ fn depth_now() -> (usize, usize) {
         .fold((0, 0), |(w, r), l| (w + l.reads.len(), r + l.running.len()))
 }
 
-// Overflow workers have already passed burst_needed(). Let them compete
-// at normal priority. Limit matching frame-thread priority to two primaries
-// on >16T hosts so <=8C/16T CPUs do not let I/O decompression preempt
-// Host::submit, thin translators, or audio. An explicit priority keeps the
-// existing fixed policy, including translator matching.
-fn active_priority(base: i32, burst: bool, adaptive: bool, boost: bool, allow_above_normal: bool) -> i32 {
-    if adaptive && boost {
-        base.max(if !burst && allow_above_normal {
-            THREAD_PRIORITY_ABOVE_NORMAL
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ReadBoost {
+    None,
+    Normal,
+    Urgent,
+}
+
+impl ReadBoost {
+    fn for_read(burst: bool, waiting: usize, class: usize, age: Duration, stream_yield: bool) -> Self {
+        if stream_yield && (age >= Duration::from_millis(30) || class >= 2 && age >= Duration::from_millis(10)) {
+            Self::Urgent
+        } else if burst || waiting >= 8 || age >= Duration::from_millis(4) {
+            Self::Normal
         } else {
-            THREAD_PRIORITY_NORMAL
-        })
+            Self::None
+        }
+    }
+}
+
+// On shared CPUs only reader zero may match the frame threads, and only
+// for an aged read. Preserve the two leading primaries on larger hosts.
+fn active_priority(base: i32, burst: bool, adaptive: bool, boost: ReadBoost, large: bool, reader: usize) -> i32 {
+    if !adaptive || boost == ReadBoost::None {
+        return base;
+    }
+    if !burst && (large && reader < 2 || reader == 0 && boost == ReadBoost::Urgent) {
+        base.max(THREAD_PRIORITY_ABOVE_NORMAL)
     } else {
-        base
+        base.max(THREAD_PRIORITY_NORMAL)
     }
 }
 
@@ -808,7 +826,7 @@ fn set_worker_priority(priority: i32, burst: bool) -> bool {
 }
 
 /// Run the next read of the most deserving queue.
-fn work(scheduler: &'static Scheduler, burst: bool, leading: bool) {
+fn work(scheduler: &'static Scheduler, burst: bool, reader: usize) {
     crate::modules::placement::bind_background_ecores(true);
     static PRIORITY: OnceLock<(i32, bool)> = OnceLock::new();
     let (primary, auto) = *PRIORITY.get_or_init(|| {
@@ -823,8 +841,10 @@ fn work(scheduler: &'static Scheduler, burst: bool, leading: bool) {
     } else {
         primary
     };
-    let adaptive = auto && (burst || leading);
+    let adaptive = auto && (burst || reader < 2);
     let allow_above_normal = crate::modules::placement::effective_frame_threads() > 16;
+    let prefetch = !std::env::var("LARP_DSTORAGE_PREFETCH")
+        .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false"));
     let mut current = base;
     let _ = set_worker_priority(base, burst);
     let mut lanes = scheduler.lock();
@@ -856,13 +876,33 @@ fn work(scheduler: &'static Scheduler, burst: bool, leading: bool) {
                 }
             }
         };
+        let next = if prefetch {
+            lanes
+                .lanes
+                .get(&job.lane)
+                .and_then(|l| l.reads.front())
+                .map(|r| r.1.request)
+        } else {
+            None
+        };
         drop(lanes);
-        let priority = active_priority(base, burst, adaptive, job.boost, allow_above_normal);
+        let priority = active_priority(base, burst, adaptive, job.boost, allow_above_normal, reader);
         if priority != current && set_worker_priority(priority, burst) {
             current = priority;
         }
         stats::started(job.queued);
-        let result = execute(&job.request, job.into.as_ref());
+        let result = execute_with_prefetch(
+            &job.request,
+            job.into.as_ref(),
+            next.as_ref().map(|next| (&job.request, next)),
+        );
+        // Only the shared-core starvation escape ends here. On larger hosts
+        // both leading primaries keep their boost through staging and landing.
+        if !allow_above_normal && adaptive && current > base && current > THREAD_PRIORITY_NORMAL
+            && set_worker_priority(base, burst)
+        {
+            current = base;
+        }
         // Release source staging budget before synchronous mip landing so another
         // queued read can enter staging without waiting on GPU upload scheduling.
         if matches!(job.into, Some(Destination::Buffer(_))) && job.staging > 0 {
@@ -976,6 +1016,7 @@ impl Lanes {
                     stats::capped_probe();
                 }
                 self.starved = true;
+                self.publish_pressure();
                 stats::refused();
                 return None;
             };
@@ -1007,6 +1048,7 @@ impl Lanes {
         self.clock[class] += size * COST[class];
         self.lane_now[class] = lane.clock;
         lane.clock += size;
+        let (_, stream_yield) = self.publish_pressure();
         Some(Job {
             lane: id,
             seq,
@@ -1015,7 +1057,7 @@ impl Lanes {
             into,
             staging,
             queued: submitted.stamp,
-            boost: burst || waiting >= 8 || submitted.at.elapsed() >= Duration::from_millis(4),
+            boost: ReadBoost::for_read(burst, waiting, class, submitted.at.elapsed(), stream_yield),
         })
     }
 
@@ -1037,6 +1079,7 @@ impl Lanes {
             }
             lane.flush();
         }
+        self.publish_pressure();
     }
 
     /// Moves a queue's enqueued commands to the workers (on the title's
@@ -1085,7 +1128,26 @@ impl Lanes {
         batch.limit = lane.room();
         drop(batch);
         lane.flush();
-        stats::depth(self.lanes.values().map(|l| l.reads.len()).sum());
+        stats::depth(self.publish_pressure().0);
+    }
+
+    // The scheduler lock already serializes lane fronts. Publish only scalars,
+    // never call into the GPU device or take a second queue lock here.
+    // Return queue depth and the GPU scheduler's cached opt-in together so
+    // readers and translators always use the same streaming policy.
+    fn publish_pressure(&self) -> (usize, bool) {
+        let mut waiting = 0;
+        let mut oldest = None;
+        let mut urgent = false;
+        for lane in self.lanes.values() {
+            if let Some((_, _, submitted, _)) = lane.reads.front() {
+                waiting += lane.reads.len();
+                oldest = Some(submitted.at.min(oldest.unwrap_or(submitted.at)));
+                urgent |= lane.class >= 2;
+            }
+        }
+        let enabled = larp_gpu::list::update_dstorage_pressure(waiting, oldest, urgent);
+        (waiting, enabled)
     }
 }
 
@@ -1211,6 +1273,7 @@ impl Scheduler {
             had_reads
         };
         if had_reads {
+            lanes.publish_pressure();
             // A removed front may have been holding back other lanes. Wake
             // them before waiting for this lane's own outstanding reads.
             self.wake_staging(&mut lanes);
@@ -1295,6 +1358,29 @@ impl QueuedRequest {
             self.request.source = std::ptr::null();
             release(file);
         }
+    }
+
+    fn prefetch_next(&self, next: &Request) {
+        let Some(file) = self.file_source() else {
+            return;
+        };
+        if next.file_source() != Some(file)
+            || next.destination.is_null()
+            || (next.options == 0 && next.source_size > next.destination_size)
+        {
+            return;
+        }
+        // SAFETY: this queued request holds the file reference until release_file.
+        let entry = &unsafe { &*file }.state;
+        let Some(size) = entry.length else {
+            return;
+        };
+        if store::wanted(next, entry.id.as_ref()).is_some_and(|w| w.may_be_cached()) {
+            return;
+        }
+        entry
+            .mapping
+            .hint(&entry.file, size, next.offset, next.source_size);
     }
 }
 
@@ -1547,7 +1633,16 @@ fn fail_with_read(request: &Request, hr: HRESULT, why: &str, read: Option<usize>
 
 /// Reads, inflates and/or unpacks, and writes one request; how it was
 /// served.
+#[allow(dead_code)]
 fn execute(request: &Request, into: Option<&Destination>) -> Result<Served, HRESULT> {
+    execute_with_prefetch(request, into, None)
+}
+
+fn execute_with_prefetch(
+    request: &Request,
+    into: Option<&Destination>,
+    prefetch: Option<(&QueuedRequest, &Request)>,
+) -> Result<Served, HRESULT> {
     let _zone = larp_tracy::zone!("dstorage: request", "{} B", request.destination_size);
     let options = request.options;
     let fail = |hr: HRESULT, why: &str| fail(request, hr, why);
@@ -1605,16 +1700,16 @@ fn execute(request: &Request, into: Option<&Destination>) -> Result<Served, HRES
         .map(|()| Served::Plain)
         .map_err(|hr| fail(hr, "copying"));
     }
-    if let Some(result) = inflate_cache::serve(request) {
-        let entry = result?;
-        stats::timed(Phase::Write, || {
-            into_destination(request, into, size, |out| entry.fill(request, out))
-        })?;
-        return Ok(Served::Decoded);
-    }
+    let miss = match inflate_cache::lookup(request) {
+        inflate_cache::Lookup::Hit(bytes) => {
+            let entry = inflate_cache::Entry::Decoded(bytes);
+            return write_decoded(request, into, None, |out| entry.fill(request, out));
+        }
+        inflate_cache::Lookup::Miss(miss) => Some(miss),
+        inflate_cache::Lookup::Direct => None,
+    };
     let tables = if bc != 0 { Some(bcpack_tables()?) } else { None };
-    // The store: a BCPack request from a file it holds is written from
-    // there, through the same destination path as a decode.
+    // Probe the store before reading the archive or allocating decode space.
     let wanted = store::wanted(request, file_id(request));
     let stored = wanted.as_ref().and_then(|w| stats::timed(Phase::Store, || w.get()));
     if let (Some(wanted), Some(stored)) = (&wanted, stored) {
@@ -1633,13 +1728,33 @@ fn execute(request: &Request, into: Option<&Destination>) -> Result<Served, HRES
                 Ok(n)
             })
         })?;
+        if let Some(miss) = miss {
+            miss.remember_stored(bytes);
+        }
         return Ok(Served::Stored);
     }
     let source = unpacked_source(request, bc)?;
+    if let Some((running, next)) = prefetch {
+        running.prefetch_next(next);
+    }
+    if let Some(miss) = miss {
+        let entry = miss.serve(request, source)?;
+        return write_decoded(request, into, wanted, |out| entry.fill(request, out));
+    }
+    write_decoded(request, into, wanted, |out| unpack(request, bc, tables, &source, out))
+}
+
+fn write_decoded(
+    request: &Request,
+    into: Option<&Destination>,
+    wanted: Option<store::Wanted<'_>>,
+    fill: impl FnOnce(&mut [u8]) -> Result<usize, HRESULT>,
+) -> Result<Served, HRESULT> {
+    let size = request.destination_size as usize;
     let mut kept = None;
     stats::timed(Phase::Write, || {
         into_destination(request, into, size, |out| {
-            let n = unpack(request, bc, tables, &source, out)?;
+            let n = fill(out)?;
             if let Some(wanted) = &wanted {
                 kept = stats::timed(Phase::Store, || wanted.keep(&out[..n]));
             }
@@ -1650,7 +1765,7 @@ fn execute(request: &Request, into: Option<&Destination>) -> Result<Served, HRES
         wanted.put(kept);
     }
     tracing::trace!(
-        options = format_args!("{options:#x}"),
+        options = format_args!("{:#x}", request.options),
         offset = request.offset,
         size,
         "dstorage: request done"
@@ -1748,11 +1863,12 @@ fn inflate_into(source: &[u8], out: &mut [u8]) -> Result<usize, HRESULT> {
     inflate_zlib(source, out).map_err(|_| INVALID_DATA)
 }
 
+thread_local! {
+    static DECOMP: std::cell::RefCell<Option<larp_deflate::Decompressor>> =
+        std::cell::RefCell::new(larp_deflate::Decompressor::new());
+}
+
 fn inflate_libdeflate(source: &[u8], out: &mut [u8]) -> Result<usize, HRESULT> {
-    thread_local! {
-        static DECOMP: std::cell::RefCell<Option<larp_deflate::Decompressor>> =
-            std::cell::RefCell::new(larp_deflate::Decompressor::new());
-    }
     DECOMP.with_borrow_mut(|slot| {
         let Some(d) = slot.as_mut() else {
             return inflate_zlib(source, out).map_err(|_| INVALID_DATA);
@@ -1925,10 +2041,16 @@ fn read_from(request: &Request, out: &mut [u8]) -> Result<(), HRESULT> {
 #[inline]
 pub(super) fn read_exact_at(file: &std::fs::File, out: &mut [u8], offset: u64) -> Result<(), (usize, HRESULT)> {
     let mut waited = 0;
+    let mut reclaimed = false;
     loop {
         match io::read_exact_at_counted(file, out, offset) {
             Ok(()) => return Ok(()),
             Err((_, error)) if transient_read_error(&error) && waited < RETRY_WAITS.len() => {
+                if !reclaimed {
+                    reclaimed = true;
+                    inflate_cache::release_decoded();
+                    continue;
+                }
                 note_retried_read(&error);
                 std::thread::sleep(std::time::Duration::from_millis(RETRY_WAITS[waited]));
                 waited += 1;
@@ -2301,6 +2423,29 @@ mod queue_tests {
     }
 
     #[test]
+    fn urgent_yield_escalation_and_shared_core_bound_only_affect_leading_readers() {
+        for (age, class, opt_in, expected) in [
+            (29, 1, true, ReadBoost::Normal),
+            (30, 1, true, ReadBoost::Urgent),
+            (10, 2, true, ReadBoost::Urgent),
+            (30, 3, false, ReadBoost::Normal),
+        ] {
+            assert_eq!(
+                ReadBoost::for_read(false, 8, class, Duration::from_millis(age), opt_in),
+                expected
+            );
+        }
+        assert_eq!(active_priority(0, false, true, ReadBoost::Urgent, false, 0), 1);
+        assert_eq!(active_priority(0, false, true, ReadBoost::Urgent, false, 1), 0);
+        assert_eq!(active_priority(0, false, true, ReadBoost::Normal, false, 0), 0);
+        for reader in 0..3 {
+            for boost in [ReadBoost::Normal, ReadBoost::Urgent] {
+                assert_eq!(active_priority(0, false, true, boost, true, reader), i32::from(reader < 2));
+            }
+        }
+    }
+
+    #[test]
     fn priority_boost_is_bounded_by_work_and_explicit_settings() {
         let mut lanes = test_lanes(STAGING);
         lanes.lanes.insert(1, Lane::new(0, 16));
@@ -2308,22 +2453,22 @@ mod queue_tests {
             push_read(&mut lanes, 1, 4096);
         }
         let first = lanes.start().unwrap();
-        assert!(first.boost);
-        assert_eq!(active_priority(0, false, true, first.boost, true), 1);
-        assert_eq!(active_priority(0, false, true, first.boost, false), 0);
-        assert_eq!(active_priority(0, false, false, first.boost, true), 0);
-        assert_eq!(active_priority(2, false, false, first.boost, true), 2);
+        assert_ne!(first.boost, ReadBoost::None);
+        assert_eq!(active_priority(0, false, true, first.boost, true, 1), 1);
+        assert_eq!(active_priority(0, false, true, first.boost, false, 1), 0);
+        assert_eq!(active_priority(0, false, false, first.boost, true, 1), 0);
+        assert_eq!(active_priority(2, false, false, first.boost, true, 1), 2);
         let helper = lanes.start_for(true, &Condvar::new()).unwrap();
-        assert_eq!(active_priority(-1, true, true, helper.boost, true), 0);
-        assert_eq!(active_priority(-1, true, true, helper.boost, false), 0);
-        assert_eq!(active_priority(-1, true, false, helper.boost, true), -1);
+        assert_eq!(active_priority(-1, true, true, helper.boost, true, 2), 0);
+        assert_eq!(active_priority(-1, true, true, helper.boost, false, 2), 0);
+        assert_eq!(active_priority(-1, true, false, helper.boost, true, 2), -1);
         lanes.finish(&helper, Ok(()));
         lanes.finish(&first, Ok(()));
         let front = lanes.lanes.get_mut(&1).unwrap().reads.front_mut().unwrap();
         front.2.at -= Duration::from_millis(5);
-        assert!(lanes.start().unwrap().boost);
-        assert_eq!(active_priority(-1, true, true, false, true), -1);
-        assert_eq!(active_priority(0, false, true, false, true), 0);
+        assert_ne!(lanes.start().unwrap().boost, ReadBoost::None);
+        assert_eq!(active_priority(-1, true, true, ReadBoost::None, true, 2), -1);
+        assert_eq!(active_priority(0, false, true, ReadBoost::None, true, 0), 0);
     }
 
     #[test]

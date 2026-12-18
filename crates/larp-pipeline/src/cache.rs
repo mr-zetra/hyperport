@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::{Context, Result};
@@ -14,6 +15,18 @@ pub struct CacheKey(blake3::Hash);
 impl CacheKey {
     pub fn new(converter: &dyn Converter, input: &[u8]) -> Self {
         Self::for_version(converter.id(), converter.version(), input)
+    }
+
+    /// Streams `parts` directly into the BLAKE3 hasher without concatenating into a temporary buffer.
+    pub fn from_parts(converter: &dyn Converter, parts: &[&[u8]]) -> Self {
+        let mut h = blake3::Hasher::new();
+        h.update(converter.id().as_bytes());
+        h.update(&[0]);
+        h.update(&converter.version().to_le_bytes());
+        for part in parts {
+            h.update(part);
+        }
+        CacheKey(h.finalize())
     }
 
     /// The same key for callers that consume their conversion in memory.
@@ -31,15 +44,55 @@ impl CacheKey {
         self.0.as_bytes()
     }
 
+    /// Reconstructs a key from its raw digest bytes.
+    pub fn from_bytes(bytes: [u8; 32]) -> Self {
+        CacheKey(blake3::Hash::from_bytes(bytes))
+    }
+
     pub fn to_hex(&self) -> String {
         self.0.to_hex().to_string()
+    }
+}
+
+const WRITER_QUEUE_CAP: usize = 512;
+const PENDING_BYTES: usize = 32 << 20;
+
+enum WriteJob {
+    Entry {
+        path: PathBuf,
+        bytes: Arc<[u8]>,
+        replace: bool,
+    },
+    Flush(SyncSender<()>),
+}
+
+#[derive(Debug, Default)]
+struct Pending {
+    entries: HashMap<PathBuf, Arc<[u8]>>,
+    bytes: usize,
+}
+
+#[derive(Debug)]
+struct CacheInner {
+    root: PathBuf,
+    pending: Arc<Mutex<Pending>>,
+    writer: OnceLock<Option<SyncSender<WriteJob>>>,
+}
+
+impl CacheInner {
+    fn new(root: PathBuf) -> Self {
+        Self {
+            root,
+            pending: Arc::default(),
+            writer: OnceLock::new(),
+        }
     }
 }
 
 /// Content-addressed store under the user's cache directory.
 #[derive(Debug, Clone)]
 pub struct Cache {
-    root: PathBuf,
+    inner: Arc<CacheInner>,
 }
 
 impl Cache {
@@ -48,12 +101,124 @@ impl Cache {
         let root = root.into();
         larp_core::ensure_outside_repo(&root)?;
         std::fs::create_dir_all(&root).with_context(|| format!("creating {}", root.display()))?;
-        Ok(Cache { root })
+        Ok(Cache {
+            inner: Arc::new(CacheInner::new(root)),
+        })
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.inner.root
     }
 
     pub fn path_for(&self, key: &CacheKey) -> PathBuf {
         let hex = key.to_hex();
-        self.root.join(&hex[..2]).join(&hex[2..])
+        self.inner.root.join(&hex[..2]).join(&hex[2..])
+    }
+
+    /// Best-effort flush of background cache writes before exit without stalling indefinitely.
+    pub fn flush(&self) {
+        self.flush_for(std::time::Duration::from_secs(2));
+    }
+
+    fn flush_for(&self, timeout: std::time::Duration) {
+        let Some(Some(sender)) = self.inner.writer.get() else {
+            return;
+        };
+        let start = std::time::Instant::now();
+        let (tx, rx) = sync_channel(1);
+        let mut barrier = WriteJob::Flush(tx);
+        loop {
+            match sender.try_send(barrier) {
+                Ok(()) => {
+                    let _ = rx.recv_timeout(timeout.saturating_sub(start.elapsed()));
+                    return;
+                }
+                Err(std::sync::mpsc::TrySendError::Disconnected(_)) => return,
+                Err(std::sync::mpsc::TrySendError::Full(job)) => barrier = job,
+            }
+            if start.elapsed() >= timeout {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    /// Returns a cached value for `key` (pending in-memory write or disk read),
+    /// or computes `(value, encoded_bytes)` once and returns `value` immediately
+    /// while persisting `encoded_bytes` on a bounded background writer.
+    pub fn get_or_insert_with<T>(
+        &self,
+        key: &CacheKey,
+        decode: impl Fn(&[u8]) -> Option<T>,
+        convert: impl FnOnce() -> Result<(T, Vec<u8>)>,
+    ) -> Result<(T, bool)> {
+        let path = self.path_for(key);
+        let try_pending = || -> Option<T> {
+            let arc = self
+                .inner
+                .pending
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .entries
+                .get(&path)
+                .cloned()?;
+            decode(&arc)
+        };
+        let read_disk = || -> (Option<T>, bool) {
+            match std::fs::read(&path) {
+                Ok(bytes) => match decode(&bytes) {
+                    Some(value) => (Some(value), false),
+                    None => (None, true),
+                },
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (None, false),
+                Err(_) => (None, true),
+            }
+        };
+        {
+            let _looking = larp_tracy::zone!("cache: look up");
+            if let Some(value) = try_pending() {
+                tracing::trace!(key = %key.to_hex(), "cache: pending hit");
+                return Ok((value, true));
+            }
+            if let (Some(value), _) = read_disk() {
+                tracing::trace!(key = %key.to_hex(), "cache: hit");
+                return Ok((value, true));
+            }
+        }
+        let flight = Flight::new(&path);
+        let _guard = flight.lock().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(value) = try_pending() {
+            return Ok((value, true));
+        }
+        let (found, replace) = read_disk();
+        if let Some(value) = found {
+            return Ok((value, true));
+        }
+        let (value, output) = convert()?;
+        self.enqueue_write(path.clone(), output, replace);
+        Ok((value, false))
+    }
+
+    fn enqueue_write(&self, path: PathBuf, output: Vec<u8>, replace: bool) {
+        let Some(sender) = self.inner.writer.get_or_init(|| spawn_writer(&self.inner)) else {
+            return;
+        };
+        let mut pending = self.inner.pending.lock().unwrap_or_else(|e| e.into_inner());
+        if output.len() > PENDING_BYTES.saturating_sub(pending.bytes)
+            || pending.entries.contains_key(&path)
+        {
+            return;
+        }
+        let bytes: Arc<[u8]> = output.into();
+        let job = WriteJob::Entry {
+            path: path.clone(),
+            bytes: bytes.clone(),
+            replace,
+        };
+        if sender.try_send(job).is_ok() {
+            pending.bytes += bytes.len();
+            pending.entries.insert(path, bytes);
+        }
     }
 
     /// Returns the cached output for `input`, converting it first if needed.
@@ -86,26 +251,77 @@ impl Cache {
     pub fn store(&self, key: &CacheKey, output: &[u8]) -> Result<()> {
         let path = self.path_for(key);
         let _zone = larp_tracy::zone!("cache: write");
-        let dir = path.parent().expect("hashed path has a parent");
-        std::fs::create_dir_all(dir)?;
-        // Write-then-rename so readers never see partial output.
-        let tmp = tempfile_in(dir);
-        let mut file = std::fs::OpenOptions::new()
+        write_entry_sync(&path, output)
+    }
+}
+
+fn spawn_writer(inner: &CacheInner) -> Option<SyncSender<WriteJob>> {
+    let (sender, rx) = sync_channel(WRITER_QUEUE_CAP);
+    let pending = Arc::clone(&inner.pending);
+    std::thread::Builder::new()
+        .name("hyperport-pipeline-cache".into())
+        .spawn(move || {
+            for job in rx {
+                match job {
+                    WriteJob::Entry {
+                        path,
+                        bytes,
+                        replace,
+                    } => {
+                        if replace || !path.is_file() {
+                            if let Err(e) = write_entry_sync(&path, &bytes) {
+                                tracing::warn!(
+                                    error = %e,
+                                    path = %path.display(),
+                                    "cache: background write failed"
+                                );
+                            }
+                        }
+                        let mut state = pending.lock().unwrap_or_else(|e| e.into_inner());
+                        state.entries.remove(&path);
+                        state.bytes = state.bytes.saturating_sub(bytes.len());
+                    }
+                    WriteJob::Flush(done) => {
+                        let _ = done.send(());
+                    }
+                }
+            }
+        })
+        .ok()?;
+    Some(sender)
+}
+
+fn write_entry_sync(path: &Path, output: &[u8]) -> Result<()> {
+    let dir = path.parent().expect("hashed path has a parent");
+    std::fs::create_dir_all(dir)?;
+    // Write-then-rename so readers never see partial output. Retry on stale `.tmp-*`.
+    let tmp;
+    let mut file = loop {
+        let candidate = tempfile_in(dir);
+        match std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(&tmp)?;
-        let written = file.write_all(output);
-        drop(file);
-        if let Err(error) = written.and_then(|()| std::fs::rename(&tmp, &path)) {
-            let _ = std::fs::remove_file(&tmp);
-            // Windows can refuse replacement while another writer's result
-            // is open for reading. Only identical contents settle that race.
-            if !std::fs::read(&path).is_ok_and(|bytes| bytes == output) {
-                return Err(error.into());
+            .open(&candidate)
+        {
+            Ok(file) => {
+                tmp = candidate;
+                break file;
             }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.into()),
         }
-        Ok(())
+    };
+    let written = file.write_all(output);
+    drop(file);
+    if let Err(error) = written.and_then(|()| std::fs::rename(&tmp, path)) {
+        let _ = std::fs::remove_file(&tmp);
+        // Windows can refuse replacement while another writer's result
+        // is open for reading. Only identical contents settle that race.
+        if !std::fs::read(path).is_ok_and(|bytes| bytes == output) {
+            return Err(error.into());
+        }
     }
+    Ok(())
 }
 
 fn tempfile_in(dir: &Path) -> PathBuf {

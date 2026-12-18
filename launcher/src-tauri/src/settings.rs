@@ -55,7 +55,7 @@ fn entry(line: &str) -> Option<(&str, &str)> {
 }
 
 fn parse_value(def: &title::Setting, value: &str) -> Option<&'static str> {
-    if value.eq_ignore_ascii_case(DEFAULT) {
+    if def.is_default_value(value) {
         return Some(DEFAULT);
     }
     def.choices
@@ -234,7 +234,7 @@ fn rewrite(text: &str, changes: &Values) -> Result<String> {
             }
         } else if def.at_launch()
             || explicit_defaults.contains(key)
-            || value.eq_ignore_ascii_case(DEFAULT)
+            || def.is_default_value(value)
         {
             if let Some(comment) = comment_only(line) {
                 out.push(comment);
@@ -356,6 +356,37 @@ mod tests {
         );
         assert_eq!(result.unwrap_err().to_string(), "bindings-changed");
         assert_eq!(fs::read(&path).unwrap(), b"edited");
+    }
+
+    #[test]
+    fn first_person_fov_has_a_distinct_default_and_preserves_camera_mode() {
+        let key = "first_person_fov";
+        let def = definitions().into_iter().find(|d| d.key == key).unwrap();
+        assert_eq!(def.choices, (70..=120).map(|v| v.to_string()).collect::<Vec<_>>());
+        let change = |value: &str| Values::from([(key.into(), value.into())]);
+        let text = "[picture]\nfirst_person = off\n";
+        for value in ["70", "91", "120"] {
+            let saved = rewrite(text, &change(value)).unwrap();
+            assert_eq!(parse(&saved)[key], value);
+            assert_eq!(parse(&saved)["first_person"], "off");
+            assert!(!parse(&rewrite(&saved, &change("default")).unwrap()).contains_key(key));
+        }
+        for invalid in ["69", "121", "90.5", "NaN"] {
+            assert!(rewrite(text, &change(invalid)).is_err());
+        }
+    }
+
+    #[test]
+    fn upscaler_auto_is_unpinned_and_performance_remains_explicit() {
+        let key = "upscaler_mode";
+        assert!(definitions().iter().find(|d| d.key == key).unwrap().default_detail.is_none());
+        let text = "upscaler = off\nupscaler_mode = performance\nupscaler_mode = Auto\n";
+        assert!(!parse(text).contains_key(key));
+        let explicit = rewrite(text, &Values::from([(key.into(), "performance".into())])).unwrap();
+        assert_eq!(parse(&explicit)[key], "performance");
+        let reset = rewrite(&explicit, &Values::from([(key.into(), DEFAULT.into())])).unwrap();
+        assert!(!reset.contains(key));
+        assert_eq!(parse(&reset)["upscaler"], "off");
     }
 
     #[test]

@@ -358,11 +358,15 @@ fn face_rig_supported(amd: bool, wine: bool, wave: u32, null: u32, heap_view: u3
 // load() validates the container and recalculates this digest. Older packs,
 // custom replacements and other compiler outputs keep the guarded path.
 const STRUCTURED_SHADOW: [u8; 16] = [
-    0x81, 0xe6, 0xd9, 0xbc, 0xb4, 0xe0, 0x88, 0x58, 0x03, 0xea, 0x12, 0x92, 0xe8, 0x74, 0x84, 0xa3,
+    0x6f, 0x9a, 0x75, 0x3c, 0xec, 0xde, 0x61, 0xf5, 0x34, 0x5f, 0x72, 0xcb, 0xf8, 0x99, 0xbc, 0x42,
+];
+const UPSTREAM_STRUCTURED_SHADOW: [u8; 16] = [
+    0xa3, 0x06, 0x7b, 0x6d, 0xf6, 0xbf, 0x9c, 0x26, 0xe4, 0x43, 0xd5, 0xc7, 0x3d, 0x64, 0x28, 0x07,
 ];
 
 fn structured_shadow(bytes: &[u8]) -> bool {
-    bytes.len() == 40_636 && bytes[4..20] == STRUCTURED_SHADOW
+    bytes.len() == 40_632
+        && (bytes[4..20] == STRUCTURED_SHADOW || bytes[4..20] == UPSTREAM_STRUCTURED_SHADOW)
 }
 
 /// Called with the selected DXGI adapter, before preparation or gameplay workers start.
@@ -1769,7 +1773,7 @@ mod tests {
 
     fn packaged_dir() -> std::path::PathBuf {
         std::env::var_os("LARP_SHADER_REPLACE").map(std::path::PathBuf::from).unwrap_or_else(|| {
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../dist/vodka-win64/shader-replace")
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../dist/Hyperport/shader-replace")
         })
     }
 
@@ -1814,8 +1818,8 @@ mod tests {
         // Pin both DXC 1.8.2502.11 release fixtures independently of the
         // selection logic. A stale allowlist must fail the structured case.
         match normal.bytes.len() {
-            40_636 => {
-                assert_eq!(normal.bytes[4..20], 0x81e6d9bcb4e0885803ea1292e87484a3u128.to_be_bytes());
+            40_632 => {
+                assert_eq!(normal.bytes[4..20], 0x6f9a753cecde61f5345f72cbf899bc42u128.to_be_bytes());
                 assert_eq!(guarded.expect("structured shader").path, normal.path);
                 assert_eq!(replacements.identity(selected(1692)), replacements.identity(selected(2147)));
                 assert!(replacements.shadow_od.get().is_none());
@@ -1986,8 +1990,8 @@ mod tests {
         );
         let mut structured = folder(1, None);
         let base = structured.files.get_mut(&SHADOW).unwrap();
-        base.bytes.resize(40_636, 0);
-        base.bytes[4..20].copy_from_slice(&0x81e6d9bcb4e0885803ea1292e87484a3u128.to_be_bytes());
+        base.bytes.resize(40_632, 0);
+        base.bytes[4..20].copy_from_slice(&0xa3067b6df6bf9c26e443d5c73d642807u128.to_be_bytes());
         assert!(std::ptr::eq(
             structured.active(SHADOW, true).unwrap(),
             structured.active(SHADOW, false).unwrap()
@@ -2018,12 +2022,12 @@ mod tests {
 
     #[test]
     fn retired_replacements_match_whole_names_only() {
-        assert!(retired("adc5c689b0552cc2.mesh.dxil"));
-        assert!(retired("b7a81f5b96f4ca93.mesh.views"));
+        assert!(retired("64ea0f3428db6a24.pixel.dxil"));
+        assert!(retired("1d7b30217b395cd8.vertex.views"));
         assert!(retired("6697dff15287e544.compute.dxil"));
         assert!(!retired("6697dff15287e544.pixel.dxil"));
-        assert!(!retired("adc5c689b0552cc2.meshx.dxil"));
-        assert!(!retired("adc5c689b0552cc2.pixel.dxil"));
+        assert!(!retired("64ea0f3428db6a24.pixelx.dxil"));
+        assert!(!retired("64ea0f3428db6a24.compute.dxil"));
         assert!(!retired("0000caed66eea3b1.compute.dxil"));
     }
 

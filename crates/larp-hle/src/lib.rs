@@ -13,6 +13,7 @@
 
 pub mod crashguard;
 pub mod firstperson;
+pub mod hostheap;
 mod host;
 pub mod joinwake;
 pub mod modules;
@@ -22,11 +23,13 @@ pub mod population;
 mod registry;
 pub mod rainrange;
 pub mod runtime;
+pub mod screenfx;
 pub mod settings;
 // Ported from larpcity/larp v1.3.0 (#3179): rescues the title's spatial audio setup when the
 // default endpoint refuses it, which otherwise leaves the game silent.
 pub mod spatial_fallback;
 pub mod vehicle;
+pub mod working_set;
 
 pub use host::HostPolicy;
 pub use registry::{HleExport, HleModule, registry};
@@ -63,7 +66,7 @@ pub use larp_gpu::streamed;
 pub use larp_gpu::tablefill;
 pub use larp_gpu::texevents;
 pub use larp_gpu::fence::wait_on_address;
-pub use larp_gpu::list::thin_drain;
+pub use larp_gpu::list::{thin_drain, thin_on};
 pub use larp_gpu::wcheap;
 
 use larp_loader::{ImportResolver, Provenance, Resolution};

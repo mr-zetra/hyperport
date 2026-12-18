@@ -82,10 +82,12 @@ fn mode() -> Mode {
 /// upscaler is active, or `None` when off.
 pub(crate) fn set_scale(ratio: Option<f32>) {
     let bits = ratio.filter(|r| r.is_finite() && *r > 0.0).map_or(0, f32::to_bits);
-    RENDER_RATIO.store(bits, Relaxed);
+    if RENDER_RATIO.swap(bits, Relaxed) != bits {
+        crate::sampler::render_scale_changed();
+    }
 }
 
-fn render_ratio() -> Option<f32> {
+pub(crate) fn render_ratio() -> Option<f32> {
     let bits = RENDER_RATIO.load(Relaxed);
     (bits != 0).then(|| f32::from_bits(bits))
 }

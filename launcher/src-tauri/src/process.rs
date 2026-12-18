@@ -383,9 +383,7 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     child.env("LARP_SHADER_REPLACE", &dir).env("HYPERPORT_SHADER_REPLACE", dir);
     let launch = &config.launch;
     let rebar = if matches!(launch.resizable_bar.to_ascii_lowercase().as_str(), "on" | "test" | "1" | "true") {
-        child
-            .env("LARP_HEAP_DIRECT", "1")
-            .env("LARP_OBJECT_DIRECT", "1");
+        child.env("LARP_OBJECT_DIRECT", "1");
         "on"
     } else {
         "off"
@@ -598,10 +596,6 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     }
     if let Some(bias) = launch.mip_bias {
         child.env("LARP_MIP_BIAS", bias.to_string());
-    } else {
-        // Always set auto-soft so switching from Native (TAAU) to DLSS/FSR/XeSS mid-run
-        // still applies proper negative texture LOD bias instead of staying blurry at 0.0.
-        child.env("LARP_MIP_BIAS", "auto-soft");
     }
     if let Some(mb) = launch.kept_mips_mb {
         child.env("LARP_KEPT_MIPS_MB", mb.to_string());
@@ -610,9 +604,7 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
         child.env("LARP_DSTORAGE_CACHE_GB", cap.to_string());
     }
     child.env("LARP_DSTORAGE_NVME", if launch.dstorage_nvme { "1" } else { "0" });
-    if launch.submit_ahead {
-        child.env("LARP_SUBMIT_AHEAD", "1");
-    }
+    child.env("LARP_SUBMIT_AHEAD", if launch.submit_ahead { "1" } else { "0" });
 
     child
         .arg("run")
@@ -1117,9 +1109,8 @@ fn diagnose_panic(kind: Kind, code: Option<i32>, panic: &str) -> String {
     )
 }
 
-/// Match only the last unhandled exception header, never a caller or a
-/// first-chance exception. The loader prints optional details after the site.
-fn fault_site(lower: &str, code: u32) -> Option<(&str, u64)> {
+/// Match the last unhandled exception header (`(code, Option<(module, offset)>)`).
+fn last_unhandled(lower: &str) -> Option<(u32, Option<(&str, u64)>)> {
     let header = lower.lines().rev().find_map(|line| {
         let line = line.trim();
         line.strip_prefix("larp: ")
@@ -1127,15 +1118,32 @@ fn fault_site(lower: &str, code: u32) -> Option<(&str, u64)> {
             .strip_prefix("unhandled exception ")
     })?;
     let (reported, location) = header.split_once(" at ")?;
-    if u32::from_str_radix(reported.strip_prefix("0x")?, 16).ok()? != code {
+    let code = u32::from_str_radix(reported.strip_prefix("0x")?, 16).ok()?;
+    let site = location.split_whitespace().next().and_then(|token| {
+        let (module, offset) = token.rsplit_once("+0x")?;
+        if token.len() > 120 || module.is_empty() || !offset.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        Some((module, u64::from_str_radix(offset, 16).ok()?))
+    });
+    Some((code, site))
+}
+
+/// Match only the last unhandled exception header when it reported `code`.
+fn fault_site(lower: &str, code: u32) -> Option<(&str, u64)> {
+    match last_unhandled(lower)? {
+        (reported, site) if reported == code => site,
+        _ => None,
+    }
+}
+
+/// A child that ends with `0xC0000409` (fail-fast) after reporting an earlier
+/// unhandled exception: treat that earlier exception as the primary fault.
+fn primary_exception(exit: u32, lower: &str) -> Option<(u32, Option<(&str, u64)>)> {
+    if exit != 0xC000_0409 {
         return None;
     }
-    let token = location.split_whitespace().next()?;
-    let (module, offset) = token.rsplit_once("+0x")?;
-    if token.len() > 120 || module.is_empty() || !offset.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    Some((module, u64::from_str_radix(offset, 16).ok()?))
+    last_unhandled(lower).filter(|&(code, _)| code != exit)
 }
 
 fn diagnose_run(kind: Kind, code: Option<i32>, panic: Option<&str>, crash_tail: &str) -> String {
@@ -1171,12 +1179,14 @@ fn diagnose_run(kind: Kind, code: Option<i32>, panic: Option<&str>, crash_tail: 
             return diagnose_panic(kind, code, panic);
         }
     }
-    let site = fault_site(&lower, hex);
+    let primary = primary_exception(hex, &lower);
+    let fault = primary.map_or(hex, |(c, _)| c);
+    let site = primary.map_or_else(|| fault_site(&lower, hex), |(_, site)| site);
     let module = site.map_or("", |(name, _)| name);
     let game_offset = site.and_then(|(name, offset)| {
         (name.starts_with("larp-image-") && name.ends_with(".dll")).then_some(offset)
     });
-    match hex {
+    match fault {
         0xC000_001D => {
             let location = site
                 .map(|(name, offset)| format!(" at {name}+0x{offset:x}"))

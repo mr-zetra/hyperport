@@ -231,6 +231,61 @@ pub(crate) const FAST_FP: u32 = 512;
 pub(crate) const CLASS_CONE_MUL: u32 = 16384;
 
 static RX_9000: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static HOST_WINE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Record whether the process runs under Wine so native Windows AMD shader policies stay isolated.
+pub fn set_host_wine(wine: bool) {
+    HOST_WINE.store(wine, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn host_is_wine() -> bool {
+    HOST_WINE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// VGLALALA, vodka-rdna #164: bypass empty join edges by default on native AMD Windows; keep Wine on the original CFG.
+pub fn join_edges() -> bool {
+    join_edges_for(std::env::var("LARP_JOIN_EDGES").ok().as_deref(), lower::host_is_amd() && !host_is_wine())
+}
+
+fn join_edges_for(override_val: Option<&str>, native_amd: bool) -> bool {
+    match override_val.map(str::trim) {
+        Some("1" | "on" | "true") => true,
+        Some("0" | "off" | "false") => false,
+        _ => native_amd,
+    }
+}
+
+/// #1928 and VGLALALA's vodka-rdna #87: native AMD (non-RDNA2) excludes tinted-glass narrowing (`c5d4ff74b695d1f2`).
+const NATIVE_AMD_KILL_EXCLUSIONS: &[u64] = &[0xc5d4_ff74_b695_d1f2];
+
+fn native_amd_kill_exclusions() -> &'static [u64] {
+    #[cfg(test)]
+    if let Some(excl) = TEST_KILL_EXCLUSIONS.get() {
+        return excl;
+    }
+    if lower::host_is_amd() && !lower::host_is_rdna2() && !host_is_wine() {
+        NATIVE_AMD_KILL_EXCLUSIONS
+    } else {
+        &[]
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_KILL_EXCLUSIONS: std::cell::Cell<Option<&'static [u64]>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+fn with_kill_exclusions<T>(exclusions: &'static [u64], run: impl FnOnce() -> T) -> T {
+    struct Restore(Option<&'static [u64]>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            TEST_KILL_EXCLUSIONS.set(self.0);
+        }
+    }
+    let _restore = Restore(TEST_KILL_EXCLUSIONS.replace(Some(exclusions)));
+    run()
+}
 
 // VGLALALA, vodka-rdna #76. Keep v0.7.0's default pass mask on the
 // reported RX 9070 and 9060 families. Don't infer it for unknown PCI IDs.
@@ -929,7 +984,7 @@ impl KillsGoOn {
     /// is what unset says ([`kills_go_on_default`]).
     fn takes(&self, default: bool, hash: u64) -> bool {
         match self {
-            KillsGoOn::ByHost => default,
+            KillsGoOn::ByHost => default && !native_amd_kill_exclusions().contains(&hash),
             KillsGoOn::RdnaExclusions => default && !RDNA_DISCARD_PROGRAMS.contains(&hash),
             KillsGoOn::None => false,
             KillsGoOn::All => true,
@@ -940,7 +995,16 @@ impl KillsGoOn {
     /// What the translation cache keys: nothing when no program is taken.
     fn key(&self, default: bool) -> Option<String> {
         match self {
-            KillsGoOn::ByHost => default.then(|| "all".to_owned()),
+            KillsGoOn::ByHost => default.then(|| {
+                let mut excluded = native_amd_kill_exclusions().to_vec();
+                if excluded.is_empty() {
+                    return "all".to_owned();
+                }
+                excluded.sort_unstable();
+                excluded.dedup();
+                let list = excluded.iter().map(|h| format!("{h:016x}")).collect::<Vec<_>>().join(",");
+                format!("all-but:{list}")
+            }),
             KillsGoOn::RdnaExclusions => default.then(|| "rdna-exclusions".to_owned()),
             KillsGoOn::None => None,
             KillsGoOn::All => Some("all".to_owned()),
@@ -2231,6 +2295,32 @@ mod kills_go_on_tests {
         let (asked, unread) = read_kills_go_on(Some("all,Junk"));
         assert_eq!(asked, KillsGoOn::All);
         assert_eq!(unread, ["Junk"]);
+    }
+
+    #[test]
+    fn by_host_exclusions_match_the_key_and_leave_explicit_choices_alone() {
+        const GLASS: u64 = 0xc5d4_ff74_b695_d1f2;
+        super::with_kill_exclusions(&[GLASS, 7, GLASS], || {
+            for value in [None, Some("bad")] {
+                let (asked, unread) = read_kills_go_on(value);
+                assert_eq!(unread.is_empty(), value.is_none());
+                assert!(!kills_go_on_takes(&asked, true, true, GLASS));
+                assert!(kills_go_on_takes(&asked, true, true, A));
+                assert_eq!(asked.key(true).as_deref(), Some("all-but:0000000000000007,c5d4ff74b695d1f2"));
+                assert_eq!(kills_go_on_key_of(false, &asked, true, true), None);
+                assert_eq!(kills_go_on_key_of(true, &asked, true, false), None);
+            }
+            for value in ["all", "c5d4ff74b695d1f2", "rdna-exclusions"] {
+                let asked = read_kills_go_on(Some(value)).0;
+                assert!(kills_go_on_takes(&asked, true, true, GLASS));
+                assert_eq!(asked.key(true).as_deref(), Some(value));
+            }
+            assert!(!KillsGoOn::None.takes(true, GLASS));
+        });
+        assert!(super::join_edges_for(None, true));
+        assert!(!super::join_edges_for(None, false));
+        assert!(!super::join_edges_for(Some("0"), true));
+        assert!(super::join_edges_for(Some("1"), false));
     }
 
     /// RX 6000 cards by their device ids, and the cards beside them that are not.

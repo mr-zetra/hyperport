@@ -379,14 +379,26 @@ fn with_keys(pad: PadState, keys: &PadState) -> PadState {
     }
 }
 
-/// The performance panel's key, F9 (`larp_gpu::overlay::perf`), and the user-bound
-/// full-resolution screenshot hotkey (`Screenshot`, `F3` by default): the title is
-/// not given either key.
+/// The performance panel's key, F9 (`larp_gpu::overlay::perf`), the performance
+/// advisor dismiss/toggle key F11 (`larp_gpu::overlay::advisor::hotkey`), and the
+/// user-bound full-resolution screenshot hotkey (`Screenshot`, `F3` by default):
+/// the title is not given F9 or Screenshot, and F11 is only taken when the advisor
+/// handles it.
 fn perf_key(mut keys: Vec<KeyState>) -> Vec<KeyState> {
     const F9: u8 = 0x78;
+    const F11: u8 = 0x7A;
     let held = keys.iter().any(|k| k.virtual_key == F9);
     larp_gpu::overlay::perf::key(held);
     keys.retain(|k| k.virtual_key != F9);
+
+    static F11_HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let f11_down = keys.iter().any(|k| k.virtual_key == F11);
+    if F11_HELD.swap(f11_down, Ordering::Relaxed) != f11_down
+        && f11_down
+        && larp_gpu::overlay::advisor::hotkey()
+    {
+        keys.retain(|k| k.virtual_key != F11);
+    }
 
     if !mnk::capturing_rebind() {
         let shot_keys = mnk::screenshot_vks();

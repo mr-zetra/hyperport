@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // HYPERPORT (Powered by Zetra) — Unified Windows x64 compatibility runtime.
-// Built from VODKA (primary baseline), MiniXS, and LarpCity sources.
 
 mod advisor;
 mod agility;
@@ -46,6 +45,13 @@ const MI_OPTION_PAGE_COMMIT_ON_DEMAND: i32 = 40;
 #[cfg(windows)]
 unsafe extern "C" {
     fn mi_option_set_default(option: i32, value: std::ffi::c_long);
+    fn mi_is_in_heap_region(p: *const std::ffi::c_void) -> bool;
+}
+
+#[cfg(windows)]
+fn in_our_heap(p: *const std::ffi::c_void) -> bool {
+    // SAFETY: mimalloc v3 O(1) page-map query on any virtual address.
+    unsafe { mi_is_in_heap_region(p) }
 }
 
 #[cfg(windows)]
@@ -210,13 +216,26 @@ pub enum Console {
 
 fn main() -> Result<()> {
     #[cfg(windows)]
-    tune_allocator();
+    {
+        tune_allocator();
+        larp_hle::hostheap::set_check(in_our_heap);
+    }
     larp_core::logging::init();
+    struct LogFlushGuard;
+    impl Drop for LogFlushGuard {
+        fn drop(&mut self) {
+            larp_core::logging::flush();
+        }
+    }
+    let _log_flush = LogFlushGuard;
     tracing::info!(build = std::hint::black_box(BUILD_ID), "hyperport build");
     larp_tracy::thread_name("hyperport-main");
     larp_tracy::wait_for_profiler();
-    let cli = Cli::parse();
-    match cli.command {
+    let cli = Cli::try_parse().unwrap_or_else(|error| {
+        larp_core::logging::flush();
+        error.exit()
+    });
+    let result = match cli.command {
         Command::Inspect {
             file,
             imports,
@@ -354,7 +373,11 @@ fn main() -> Result<()> {
             );
             Ok(())
         }
-        Command::Nvprofile => std::process::exit(larp_hle::nvprofile::command()),
+        Command::Nvprofile => {
+            let status = larp_hle::nvprofile::command();
+            larp_core::logging::flush();
+            std::process::exit(status)
+        }
         Command::Version { json } => {
             let ver = env!("CARGO_PKG_VERSION");
             let build = env!("HYPERPORT_BUILD_ID");
@@ -365,7 +388,9 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
-    }
+    };
+    larp_core::logging::flush();
+    result
 }
 
 fn show_config() -> Result<()> {

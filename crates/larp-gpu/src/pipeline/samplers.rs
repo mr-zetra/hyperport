@@ -68,10 +68,42 @@ const TITLE: [Words; 27] = [
 /// own shader cache.
 const GENERATION: u32 = 1;
 
+const TITLE_ANISO16: [Words; 4] = [
+    [0x55, 0x1, 0x1, 0x1, 0x0, 0x10, 0x1, 0x0, 0x0, 0x41400000],
+    [0x55, 0x4, 0x4, 0x4, 0x0, 0x10, 0x1, 0x0, 0x0, 0x41400000],
+    [0x55, 0x3, 0x3, 0x3, 0x0, 0x10, 0x1, 0x0, 0x0, 0x41400000],
+    [0x55, 0x1, 0x1, 0x1, 0xbfc00000, 0x10, 0x1, 0x0, 0x0, 0x41400000],
+];
+
+pub(crate) fn parse_aniso16(value: Option<&str>) -> bool {
+    value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"))
+}
+
+pub(crate) fn aniso16_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| parse_aniso16(std::env::var("LARP_ANISO_16").ok().as_deref()))
+}
+
+fn seed_samplers(prime_aniso16: bool) -> Vec<Words> {
+    if prime_aniso16 {
+        TITLE.iter().chain(&TITLE_ANISO16).copied().collect()
+    } else {
+        TITLE.to_vec()
+    }
+}
+
+fn seeded_at(place: usize, seeded_len: usize) -> Option<&'static Words> {
+    if place >= seeded_len {
+        return None;
+    }
+    TITLE.get(place).or_else(|| place.checked_sub(TITLE.len()).and_then(|i| TITLE_ANISO16.get(i)))
+}
+
 /// The samplers made, by place, and their root signatures: kept, so that the
 /// driver keeps the places.
 struct Made {
     samplers: Vec<Words>,
+    seeded_len: usize,
     _roots: Vec<ID3D12RootSignature>,
 }
 
@@ -87,19 +119,31 @@ pub(crate) fn prime(device: &ID3D12Device) {
     if crate::host::on_wine() || !nvidia(device) {
         return;
     }
-    let mut roots = Vec::with_capacity(TITLE.len());
-    for w in &TITLE {
+    let seeded = seed_samplers(aniso16_enabled());
+    let seeded_len = seeded.len();
+    let mut roots = Vec::with_capacity(seeded_len);
+    for w in &seeded {
         match root_with(device, w) {
             Ok(root) => roots.push(root),
             Err(e) => {
+                // The places after it would be off: [`places`] then names
+                // every blob for this run alone.
                 tracing::warn!(error = %e, sampler = ?w, "static samplers: one was refused, pipelines with any are not kept");
-                let _ = MADE.set(Mutex::new(Made { samplers: Vec::new(), _roots: roots }));
+                let _ = MADE.set(Mutex::new(Made {
+                    samplers: Vec::new(),
+                    seeded_len: 0,
+                    _roots: roots,
+                }));
                 return;
             }
         }
     }
     tracing::info!(samplers = roots.len(), "static samplers: made first, in a fixed order (NVIDIA)");
-    let _ = MADE.set(Mutex::new(Made { samplers: TITLE.to_vec(), _roots: roots }));
+    let _ = MADE.set(Mutex::new(Made {
+        samplers: seeded,
+        seeded_len,
+        _roots: roots,
+    }));
 }
 
 /// What the name of a blob takes besides its root signature: the places of
@@ -112,19 +156,29 @@ pub(crate) fn places(device: &ID3D12Device, samplers: &[StaticSampler]) -> Vec<u
         return Vec::new();
     };
     let mut made = made.lock().unwrap_or_else(|e| e.into_inner());
-    let Made { samplers: list, _roots: roots } = &mut *made;
-    places_in(
-        list,
-        samplers,
-        || {
-            RUN_OWN.set(true);
-            run()
-        },
-        |w| match root_with(device, w) {
-            Ok(root) => roots.push(root),
-            Err(e) => tracing::warn!(error = %e, "static samplers: refused"),
-        },
-    )
+    let Made { samplers: made_samplers, seeded_len, _roots: roots } = &mut *made;
+    let seeded_len = *seeded_len;
+    let mut out = Vec::with_capacity(samplers.len());
+    let mut run_own = false;
+    for s in samplers {
+        let w = words(s);
+        let place = made_samplers.iter().position(|m| *m == w).unwrap_or_else(|| {
+            tracing::warn!(sampler = ?w, "static samplers: one not in the list, its pipelines are compiled at every start");
+            match root_with(device, &w) {
+                Ok(root) => roots.push(root),
+                Err(e) => tracing::warn!(error = %e, "static samplers: refused"),
+            }
+            made_samplers.push(w);
+            made_samplers.len() - 1
+        });
+        let unlisted = seeded_at(place, seeded_len) != Some(&w);
+        run_own |= unlisted;
+        out.push((place as u32, unlisted.then(run)));
+    }
+    if run_own {
+        RUN_OWN.set(true);
+    }
+    encode(&out)
 }
 
 thread_local! {
@@ -149,13 +203,16 @@ pub(crate) fn identity() -> &'static [u8] {
         return b"unordered";
     };
     let made = made.lock().unwrap_or_else(|e| e.into_inner());
-    if made.samplers.starts_with(&TITLE) {
-        b"title places"
-    } else {
+    if made.seeded_len < TITLE.len() || !made.samplers.starts_with(&TITLE) {
         b"this run's places"
+    } else if made.seeded_len > TITLE.len() {
+        b"title places aniso16"
+    } else {
+        b"title places"
     }
 }
 
+#[cfg(test)]
 fn places_in(
     made: &mut Vec<Words>,
     samplers: &[StaticSampler],

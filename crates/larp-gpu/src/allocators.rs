@@ -22,10 +22,10 @@
 
 use std::cell::RefCell;
 use std::sync::atomic::{
-    AtomicBool, AtomicU64,
+    AtomicBool, AtomicU32, AtomicU64,
     Ordering::{Acquire, Relaxed, Release},
 };
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use windows::Win32::Graphics::Direct3D12::*;
 
@@ -46,6 +46,8 @@ struct Pooled {
     /// An exclusive native recording. Check busy allocators without
     /// acquiring their lease-state locks.
     recording: AtomicBool,
+    /// Its resets since creation ([`retire_after`]).
+    resets: AtomicU32,
     state: Mutex<State>,
 }
 
@@ -112,9 +114,59 @@ fn lock(pooled: &Pooled) -> std::sync::MutexGuard<'_, State> {
 /// Allocators reset, with no list recorded from them, by kind.
 static FREE: Mutex<[Vec<Arc<Pooled>>; 3]> = Mutex::new([Vec::new(), Vec::new(), Vec::new()]);
 
-/// Resets an allocator no lease and no thread holds and keeps it for reuse.
-/// (Nothing else can reach it: no thread takes it, no list is on it.)
+const RETIRE_AFTER_WINE: u32 = 600;
+const RETIRE_AFTER_LOW_RAM: u32 = 1800;
+
+fn retirement_limit(asked: Option<&str>, wine: bool, low_ram: bool) -> u32 {
+    asked.and_then(|s| s.trim().parse().ok()).unwrap_or(if wine {
+        RETIRE_AFTER_WINE
+    } else if low_ram {
+        RETIRE_AFTER_LOW_RAM
+    } else {
+        0
+    })
+}
+
+fn retire_after() -> u32 {
+    static AFTER: OnceLock<u32> = OnceLock::new();
+    *AFTER.get_or_init(|| {
+        let asked = std::env::var("LARP_ALLOCATOR_RESETS").ok();
+        let after = retirement_limit(asked.as_deref(), crate::host::on_wine(), crate::lowram::on());
+        if after != 0 {
+            tracing::info!(
+                "command allocators: each is released after {after} resets (one per frame at most) to return idle command buffer memory (LARP_ALLOCATOR_RESETS; 0 keeps them)"
+            );
+        }
+        after
+    })
+}
+
+static RETIRED_AT: AtomicU64 = AtomicU64::new(u64::MAX);
+
+fn claim_retirement(last: &AtomicU64, frame: u64) -> bool {
+    last.fetch_update(Relaxed, Relaxed, |prev| (prev == u64::MAX || prev < frame).then_some(frame)).is_ok()
+}
+
+fn retires(pooled: &Pooled) -> bool {
+    let after = retire_after();
+    if after == 0 {
+        return false;
+    }
+    let resets = pooled.resets.load(Relaxed);
+    if resets < after {
+        pooled.resets.store(resets + 1, Relaxed);
+        return false;
+    }
+    claim_retirement(&RETIRED_AT, crate::queue::presented())
+}
+
+/// Resets an allocator no lease and no thread holds and keeps it for reuse,
+/// or lets it go once its reset budget is reached ([`retires`]).
 fn free(pooled: Arc<Pooled>) {
+    if retires(&pooled) {
+        COUNTS[RETIRED].fetch_add(1, Relaxed);
+        return;
+    }
     // SAFETY: every list recorded from it since its reset gave its lease
     // back: none is recording, and none the card may still run.
     if let Err(e) = unsafe { pooled.allocator.Reset() } {
@@ -139,7 +191,28 @@ fn drain_preserving_capacity<T>(items: &mut Vec<T>, mut consume: impl FnMut(T)) 
 
 #[cfg(test)]
 mod tests {
-    use super::drain_preserving_capacity;
+    use super::*;
+
+    #[test]
+    fn retirement_defaults_to_wine_or_low_ram_and_respects_explicit_limits() {
+        assert_eq!(retirement_limit(None, false, false), 0);
+        assert_eq!(retirement_limit(None, true, false), 600);
+        assert_eq!(retirement_limit(None, false, true), 1800);
+        assert_eq!(retirement_limit(Some(" 0 "), true, true), 0);
+        assert_eq!(retirement_limit(Some("12"), false, false), 12);
+        assert_eq!(retirement_limit(Some("invalid"), true, false), 600);
+    }
+
+    #[test]
+    fn retirement_allows_one_release_per_frame_even_with_late_callers() {
+        let last = AtomicU64::new(u64::MAX);
+        assert!(claim_retirement(&last, 0));
+        assert!(!claim_retirement(&last, 0));
+        assert!(claim_retirement(&last, 2));
+        assert!(!claim_retirement(&last, 1));
+        assert!(!claim_retirement(&last, 2));
+        assert!(claim_retirement(&last, 3));
+    }
 
     #[test]
     fn draining_allocators_keeps_the_per_kind_vector_allocation() {
@@ -251,7 +324,13 @@ fn take(kind: usize, taken: bool) -> windows::core::Result<Arc<Pooled>> {
             // SAFETY: plain object creation.
             let allocator: ID3D12CommandAllocator = unsafe { host.device.CreateCommandAllocator(KINDS[kind]) }?;
             COUNTS[ALIVE].fetch_add(1, Relaxed);
-            Arc::new(Pooled { allocator, kind, recording: AtomicBool::new(false), state: Mutex::default() })
+            Arc::new(Pooled {
+                allocator,
+                kind,
+                recording: AtomicBool::new(false),
+                resets: AtomicU32::new(0),
+                state: Mutex::default(),
+            })
         }
     };
     lock(&pooled).taken = taken;
@@ -287,11 +366,12 @@ const RESET: usize = 1;
 const LISTS: usize = 2;
 const SKIPPED: usize = 3;
 const ALIVE: usize = 4;
+const RETIRED: usize = 5;
 /// Since the last report: allocators a list was opened on in a frame
 /// (counted once a frame each), allocator resets, lists opened on them,
 /// host lists a submission did not send as they held nothing
-/// ([`skipped`]); and allocators alive.
-static COUNTS: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+/// ([`skipped`]); allocators alive, and idle allocators retired.
+static COUNTS: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
 
 /// A submission did not send a host list: it was given back with nothing
 /// recorded since (a title list submitted again with no reset).

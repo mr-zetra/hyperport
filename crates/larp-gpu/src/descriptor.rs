@@ -160,7 +160,7 @@ static SHADER_HEAPS: std::sync::RwLock<Vec<(u64, u64, usize)>> = std::sync::RwLo
 /// holding a registry lock while waiting for individual slots.
 static VIEW_HEAPS: Mutex<Vec<(u64, Weak<host::HostHeap>)>> = Mutex::new(Vec::new());
 
-pub(crate) fn unmake_reset_views(keys: &std::collections::HashSet<u64>) -> u32 {
+pub(crate) fn unmake_reset_views(keys: &std::collections::HashSet<u64>, include_ended_placed: bool) -> u32 {
     let heaps: Vec<_> = VIEW_HEAPS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -168,17 +168,48 @@ pub(crate) fn unmake_reset_views(keys: &std::collections::HashSet<u64>) -> u32 {
         .filter_map(|(start, heap)| Some((*start, heap.upgrade()?)))
         .collect();
     let step = u64::from(increment(VIEWS_KIND).expect("view descriptor size"));
-    heaps.into_iter().map(|(start, heap)| heap.unmake_reset_views(start, step, keys)).sum()
+    let mut retry = std::collections::HashSet::new();
+    let cleared = heaps
+        .into_iter()
+        .map(|(start, heap)| heap.unmake_reset_views(start, step, keys, include_ended_placed, &mut retry))
+        .sum();
+    crate::poolheap::retry_views(retry);
+    cleared
 }
 
 pub(crate) fn is_table_entry_key(key: u64) -> bool {
     key != 0 && ((key >> 32) as u32 >> KIND_SHIFT) == 0
 }
 
+pub(crate) fn is_placed_key(key: u64) -> bool {
+    key != 0 && ((key >> 32) as u32 >> KIND_SHIFT) == PLACED
+}
+
+pub(super) fn ended_placed_key(key: u64) -> bool {
+    if !is_placed_key(key) {
+        return false;
+    }
+    let generation = (key >> 32) as u32;
+    let payload = payload(key as u32, generation);
+    if setnames::is_name(generation, payload) {
+        return false;
+    }
+    let address = (payload & ((1 << PLACED_ADDRESS_BITS) - 1)) as usize;
+    crate::poolheap::is_ended_address(address)
+}
+
+pub(super) fn key_is_stale(key: u64) -> bool {
+    view_at(key as u32, (key >> 32) as u32).is_none() || ended_placed_key(key)
+}
+
+pub(crate) fn filter_ended_placed_keys(candidates: &mut Vec<(u32, u64)>) {
+    candidates.retain(|&(_, key)| ended_placed_key(key));
+}
+
 pub(crate) fn filter_ended_table_keys(candidates: &mut Vec<(u32, u64)>) {
     let views = VIEWS.lock().unwrap_or_else(|e| e.into_inner());
     candidates.retain(|&(_, key)| {
-        let entry = key as usize;
+        let entry = key as u32 as usize;
         let generation = (key >> 32) as u32;
         views.list.get(entry).is_none_or(|&(_, current)| current != generation)
     });
@@ -1619,6 +1650,7 @@ pub(crate) fn forget(resource: usize) {
     // Under the views' lock, after the generation is changed: a record read
     // after a count names no view this release ended at or before it.
     let mut ended = ENDED.lock().unwrap_or_else(|e| e.into_inner());
+    let mut staged = Vec::new();
     for i in entries {
         let (view, generation) = views.list[i as usize].clone();
         // Entries freed through a view's other resource may hold another
@@ -1639,8 +1671,15 @@ pub(crate) fn forget(resource: usize) {
         ended.push_back((ENDED_COUNT.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1, i));
         // Under the lock: a staged view made of the entry after this asks
         // for its generation and finds the new one.
-        stage::forgot(i, generation);
+        if stage::forgot(i, generation) {
+            staged.push((i, generation));
+        }
     }
+    // `take_kept` may hold `e.kept` while locking `VIEWS` in `view_at`, so
+    // entry retirement must happen after dropping `VIEWS`.
+    drop(ended);
+    drop(views);
+    stage::retire_released(&staged);
 }
 
 /// The view the record words `i` and `generation` name: the one they hold
@@ -1755,6 +1794,75 @@ pub(crate) enum DecodedRecord {
 pub(crate) fn record_words(handle: u64) -> [u64; 4] {
     // SAFETY: Both arrays have the same size and every bit pattern is valid.
     unsafe { std::mem::transmute(read_record::<8>(handle)) }
+}
+
+/// Snapshot live view slots in entry order. The caller verifies the masked
+/// indices against the heap extent before batching (as for `record_words`).
+#[inline]
+pub(crate) fn read_records_table_batch(table: u64, entries: &[u32], index_mask: u32, out: &mut [[u64; 4]]) {
+    assert_eq!(entries.len(), out.len());
+    if table == 0 {
+        out.fill([0; 4]);
+        return;
+    }
+    read_records_batch(
+        entries,
+        out,
+        |&entry| table.checked_add(u64::from(entry & index_mask) * 32).unwrap_or(0),
+        read_words::<8>,
+    );
+}
+
+/// Nonzero handles must name live 32-byte view slots. Use zero for entries
+/// outside the heap, which have no record.
+#[inline]
+pub(crate) fn read_records_handles(handles: &[u64], out: &mut [[u64; 4]]) {
+    assert_eq!(handles.len(), out.len());
+    read_records_batch(handles, out, |&handle| handle, read_words::<8>);
+}
+
+/// Share one acquire fence across up to 32 independent snapshots. As in
+/// `read_striped`, each record is coherent, not necessarily from one instant
+/// across the table. Keep the load injectable for atomic writer-race tests.
+#[inline]
+fn read_records_batch<T>(
+    entries: &[T],
+    out: &mut [[u64; 4]],
+    handle_of: impl Fn(&T) -> u64,
+    mut read: impl FnMut(u64) -> [u32; 8],
+) {
+    use std::sync::atomic::Ordering;
+    const CHUNK: usize = 32;
+    debug_assert_eq!(entries.len(), out.len());
+    let mut pending = [(0, &STRIPE[0].0, 0); CHUNK];
+    for (entries, out) in entries.chunks(CHUNK).zip(out.chunks_mut(CHUNK)) {
+        let batch = &mut pending[..entries.len()];
+        for (slot, entry) in batch.iter_mut().zip(entries) {
+            let handle = handle_of(entry);
+            let counter = stripe(handle);
+            *slot = (handle, counter, counter.load(Ordering::Acquire));
+        }
+        for (&(handle, _, before), words) in batch.iter().zip(out.iter_mut()) {
+            if handle == 0 || handle > u64::MAX - 31 {
+                *words = [0; 4];
+            } else if before & STRIPE_WRITERS == 0 {
+                // SAFETY: eight u32s and four u64s have identical size and validity.
+                *words = unsafe { std::mem::transmute(read(handle)) };
+            }
+        }
+        // Pair with writing()'s release fence before validating every counter.
+        std::sync::atomic::fence(Ordering::Acquire);
+        for (&(handle, counter, before), words) in batch.iter().zip(out) {
+            if (before & STRIPE_WRITERS != 0 || counter.load(Ordering::Relaxed) != before)
+                && handle != 0
+                && handle <= u64::MAX - 31
+            {
+                // Reuse the single-record reader's spin, yield and park policy.
+                // SAFETY: same array conversion as above.
+                *words = unsafe { std::mem::transmute(read_striped(handle, || read(handle))) };
+            }
+        }
+    }
 }
 
 /// Decodes a valid view slot record from 4 pre-read `u64` words.
@@ -2308,6 +2416,116 @@ mod placed_view_tests {
                 }
             }
             writer.join().unwrap();
+        });
+    }
+
+    #[test]
+    fn filter_ended_table_keys_extracts_32bit_entry_index() {
+        let mut views = VIEWS.lock().unwrap_or_else(|e| e.into_inner());
+        let saved = std::mem::take(&mut views.list);
+        views.list.push((View::Constant(16, 16), 1));
+        views.list.push((View::Constant(32, 16), 2));
+        drop(views);
+
+        let live = (1u64 << 32) | 0u64;
+        let ended = (1u64 << 32) | 1u64;
+        let mut candidates = vec![(10, live), (11, ended)];
+        filter_ended_table_keys(&mut candidates);
+        assert_eq!(candidates, vec![(11, ended)]);
+
+        let mut views = VIEWS.lock().unwrap_or_else(|e| e.into_inner());
+        views.list = saved;
+    }
+
+    #[test]
+    fn filter_ended_placed_keys_rejects_non_placed_and_handles_active_placed() {
+        let [lo, hi] = placed_words(0, 0x2000_0000);
+        let placed = u64::from(hi) << 32 | u64::from(lo);
+        let table = (1u64 << 32) | 5u64;
+        assert!(is_placed_key(placed));
+        assert!(!is_placed_key(table));
+        assert!(!ended_placed_key(table));
+        let mut candidates = vec![(0, table), (1, placed)];
+        filter_ended_placed_keys(&mut candidates);
+        assert!(candidates.is_empty());
+    }
+
+    #[test]
+    fn batch_records_match_striped_reads_for_repeats_masked_indices_and_chunk_boundaries() {
+        #[repr(align(32))]
+        struct Table([[u64; 4]; 65]);
+        let slots = Table(std::array::from_fn(|i| std::array::from_fn(|j| (4 * i + j) as u64)));
+        let table = slots.0.as_ptr() as u64;
+        for indices in [vec![], vec![4; 33], (0..65).collect(), vec![64, 0, 17, 1, 17, 12, 64]] {
+            let entries: Vec<_> = indices.iter().map(|i| 0x8000_0000u32 | i).collect();
+            let handles: Vec<_> = indices.iter().map(|&i| table + u64::from(i) * 32).collect();
+            let expected: Vec<_> = handles.iter().copied().map(record_words).collect();
+            let mut out = vec![[u64::MAX; 4]; entries.len()];
+            read_records_table_batch(table, &entries, 0x7fff_ffff, &mut out);
+            assert_eq!(out, expected);
+            out.fill([u64::MAX; 4]);
+            read_records_handles(&handles, &mut out);
+            assert_eq!(out, expected);
+        }
+        let mut out = [[1; 4]; 3];
+        let bytes: [u8; 64] = std::array::from_fn(|i| i as u8);
+        for offset in 0..16 {
+            let h = bytes[offset..].as_ptr() as u64;
+            read_records_handles(&[h, h, h], &mut out);
+            assert_eq!(out, [record_words(h); 3]);
+            let expected = std::array::from_fn(|i| {
+                let start = offset + i * 8;
+                u64::from_ne_bytes(bytes[start..start + 8].try_into().unwrap())
+            });
+            assert_eq!(out, [expected; 3]);
+        }
+        read_records_handles(&[0, table, u64::MAX], &mut out);
+        assert_eq!(out, [[0; 4], slots.0[0], [0; 4]]);
+        read_records_table_batch(u64::MAX - 15, &[0, 1, 2], u32::MAX, &mut out);
+        assert_eq!(out, [[0; 4]; 3]);
+        out.fill([1; 4]);
+        read_records_table_batch(0, &[0, 1, 2], u32::MAX, &mut out);
+        assert_eq!(out, [[0; 4]; 3]);
+    }
+
+    #[test]
+    fn read_records_table_batch_retries_on_concurrent_writer_in_any_stripe() {
+        use std::sync::Barrier;
+        use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+        let slots = [const { [const { AtomicU32::new(0) }; 8] }; 64];
+        let table = slots.as_ptr() as u64;
+        let entries: [usize; 64] = std::array::from_fn(|i| i);
+        let handle = |&i: &usize| table + i as u64 * 32;
+        let store = |i, v| {
+            let _writing = writing(handle(&i));
+            for word in &slots[i] {
+                word.store(v, Relaxed);
+            }
+        };
+        let mut out = [[0; 4]; 64];
+        let overlap = Barrier::new(2);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                overlap.wait();
+                store(43, 1);
+                overlap.wait();
+            });
+            let mut reads = 0;
+            read_records_batch(&entries, &mut out, handle, |h| {
+                let i = ((h - table) / 32) as usize;
+                if i == 43 {
+                    reads += 1;
+                }
+                std::array::from_fn(|j| {
+                    if i == 43 && reads == 1 && j == 4 {
+                        overlap.wait();
+                        overlap.wait();
+                    }
+                    slots[i][j].load(Relaxed)
+                })
+            });
+            assert!(reads >= 2);
+            assert_eq!(out[43], [0x0000_0001_0000_0001; 4]);
         });
     }
 }

@@ -65,10 +65,18 @@
 // The committed pointer only: `v_and_b32 4, vP` and `!= 0` into 0 none / 1 triangle / 2 other, tested against 0
 // (site 1's also `v_cmpx_eq_u32 0, v14` at 0x121c). No instance, t, barycentric or field read.
 
+#include "ray_safe.hlsli"
+
 static uint _1431;
 
+#include "ray_safe.hlsli"
+
 ByteAddressBuffer table_lists : register(t252, space1);
+#include "ray_safe.hlsli"
+
 ByteAddressBuffer view_shifts : register(t253, space1);
+#include "ray_safe.hlsli"
+
 cbuffer _44_46 : register(b0, space0)
 {
     float4 _46_m0[5] : packoffset(c0);
@@ -81,20 +89,34 @@ uniform RaytracingAccelerationStructure _40 : register(t249, space1);
 
 // The views the code takes from the view heap by index, typed as the translation's handles.
 Buffer<float4> heap_Buffer_float4(uint i) { Buffer<float4> r = ResourceDescriptorHeap[i]; return r; }
+#include "ray_safe.hlsli"
+
 ByteAddressBuffer heap_ByteAddressBuffer(uint i) { ByteAddressBuffer r = ResourceDescriptorHeap[i]; return r; }
 RWBuffer<float4> heap_RWBuffer_float4(uint i) { RWBuffer<float4> r = ResourceDescriptorHeap[i]; return r; }
 Texture2D<float4> heap_Texture2D_float4(uint i) { Texture2D<float4> r = ResourceDescriptorHeap[i]; return r; }
 
+#include "ray_safe.hlsli"
+
 static uint3 gl_WorkGroupID;
+#include "ray_safe.hlsli"
+
 static uint gl_LocalInvocationIndex;
+#include "ray_safe.hlsli"
+
 struct SPIRV_Cross_Input
 {
     uint3 gl_WorkGroupID : SV_GroupID;
     uint gl_LocalInvocationIndex : SV_GroupIndex;
 };
 
+#include "ray_safe.hlsli"
+
 static RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> _1212;
+#include "ray_safe.hlsli"
+
 static RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> _1260;
+#include "ray_safe.hlsli"
+
 static RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> _1363;
 
 uint spvPackHalf2x16(float2 value)
@@ -427,7 +449,7 @@ void comp_main()
                     {
                         RayDesc _6ident = {float3(_872, _875, _876), _1144, float3(_1173, _1174, _1175), _1145};
                         // One of sites 2, 3 (not told apart: the same structure view 1, flags RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_CULL_BACK_FACING_TRIANGLES, mask 0x40).
-                        _1363.TraceRayInline(_40, 21u, 64u, _6ident);
+                        _1363.TraceRayInline(_40, 21u, 64u, ray_safe(_6ident));
                         bool _1366;
                         do
                         {
@@ -480,7 +502,7 @@ void comp_main()
                         {
                             RayDesc _7ident = {float3(_872, _875, _876), _1144, float3(_1173, _1174, _1175), _1145};
                             // Site 1 (console entry 0x6c0): structure view 0, flags RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, mask 0x80.
-                            _1212.TraceRayInline(_39, 5u, 128u, _7ident);
+                            _1212.TraceRayInline(_39, 5u, 128u, ray_safe(_7ident));
                             bool _1217;
                             do
                             {
@@ -530,7 +552,7 @@ void comp_main()
                             {
                                 RayDesc _8ident = {float3(_872, _875, _876), _1144, float3(_1173, _1174, _1175), _1145};
                                 // One of sites 2, 3 (not told apart: the same structure view 1, flags RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_CULL_BACK_FACING_TRIANGLES, mask 0x40).
-                                _1260.TraceRayInline(_40, 21u, 64u, _8ident);
+                                _1260.TraceRayInline(_40, 21u, 64u, ray_safe(_8ident));
                                 bool _1264;
                                 do
                                 {

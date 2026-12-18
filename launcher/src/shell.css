@@ -120,8 +120,9 @@ body {
 
 ::-webkit-scrollbar-thumb {
   background: var(--raise-hi);
-  border-radius: 5px;
-  border: 3px solid var(--page);
+  background-clip: padding-box;
+  border-radius: 999px;
+  border: 3px solid transparent;
 }
 
 button:focus-visible,
@@ -1184,13 +1185,31 @@ html[dir="rtl"] .select-native[data-option="resolution"]:has(option:checked:not(
   color: var(--fg-subtle);
 }
 
+.setting-control-cell {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
 .setting-control-cell.wide {
   width: 232px;
 }
 
-.setting-control-cell,
 .runtime-actions {
   min-width: 0;
+}
+
+@media (max-width: 720px) {
+  .setting-row {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+  .setting-control-cell.wide,
+  .setting-control-cell.wide:has([data-option="resolution"]),
+  .setting-control-cell.wide:has([data-setting="upscaler_mode"]) {
+    width: 100%;
+  }
 }
 
 .setting-control-cell .revert-btn {
@@ -1617,7 +1636,8 @@ html[dir="rtl"] .select-native[data-option="resolution"]:has(option:checked:not(
 }
 
 .runtimes-summary {
-  min-width: 280px;
+  min-width: 0;
+  flex: 1 1 260px;
 }
 
 /* PC Setup */
@@ -1632,13 +1652,13 @@ html[dir="rtl"] .select-native[data-option="resolution"]:has(option:checked:not(
 }
 .runtime-tag.setup-tag-bad {
   color: var(--danger);
-  border-color: color-mix(in srgb, var(--danger) 45%, transparent);
+  border: 1px solid color-mix(in srgb, var(--danger) 45%, transparent);
 }
 .runtime-tag.setup-tag-warn {
   color: var(--warn);
-  border-color: color-mix(in srgb, var(--warn) 45%, transparent);
+  border: 1px solid color-mix(in srgb, var(--warn) 45%, transparent);
 }
 .runtime-tag.setup-tag-ok {
   color: var(--ok);
-  border-color: color-mix(in srgb, var(--ok) 45%, transparent);
+  border: 1px solid color-mix(in srgb, var(--ok) 45%, transparent);
 }

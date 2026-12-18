@@ -92,8 +92,8 @@ mod native {
 
     use super::{PipelineDesc, Result};
 
-    fn policy(amd: bool, wine: bool, value: Option<&str>) -> bool {
-        amd && !wine
+    fn policy(wine: bool, value: Option<&str>) -> bool {
+        !wine
             && !value.is_some_and(|v| {
                 ["0", "off", "false"]
                     .iter()
@@ -102,16 +102,10 @@ mod native {
     }
 
     pub(super) fn enabled() -> bool {
-        // Check the hardware selected by the host, never the console's
-        // synthetic adapter. Even an explicit "on" cannot opt other GPUs in.
-        let amd = larp_shader::emit::host_is_amd();
-        if !amd {
-            return false;
-        }
         static ENABLED: OnceLock<bool> = OnceLock::new();
         *ENABLED.get_or_init(|| {
             let value = std::env::var("LARP_COMPILER_GUARD").ok();
-            policy(amd, crate::host::on_wine(), value.as_deref())
+            policy(crate::host::on_wine(), value.as_deref())
         })
     }
 
@@ -175,7 +169,7 @@ mod native {
                 mode,
                 blob,
                 shaders = %super::shader_label(blob),
-                at = %format_args!("amdxc64.dll+{:#x}", fault.instruction - fault.module_base),
+                at = %format_args!("driver_module({:#x})+{:#x}", fault.module_base, fault.instruction - fault.module_base),
                 read = %format_args!("{:#x}", fault.read_address),
                 "host pipeline: driver shader compiler fault caught by LARP_COMPILER_GUARD (0xc0000005)"
             );
@@ -211,14 +205,13 @@ mod native {
         }
 
         #[test]
-        fn compiler_guard_only_on_native_amd_unless_disabled() {
+        fn compiler_guard_on_native_windows_unless_disabled() {
             for value in [None, Some("1"), Some(" ON "), Some("true"), Some("unknown")] {
-                assert!(policy(true, false, value));
-                assert!(!policy(false, false, value));
-                assert!(!policy(true, true, value));
+                assert!(policy(false, value));
+                assert!(!policy(true, value));
             }
             for value in ["0", " Off ", "FALSE"] {
-                assert!(!policy(true, false, Some(value)));
+                assert!(!policy(false, Some(value)));
             }
         }
 

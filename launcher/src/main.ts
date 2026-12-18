@@ -3,6 +3,7 @@ import { listen } from '@tauri-apps/api/event'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { open } from '@tauri-apps/plugin-dialog'
+import { evaluateConfigFit, fitSignature, trimEdits, type ConfigFit } from './budget'
 import {
   advancedEngineFields,
   allowsNative,
@@ -11,11 +12,14 @@ import {
   advancedGroups,
   advancedOverrideFields,
   autoCenterOptions,
+  fovSetting,
+  fovSlider,
   friendlyDescriptions,
   gameTabLaunchFields,
   dualsenseFields,
   gameTabPathKeys,
   graphicsTabFields,
+  hdrSliderFields,
   icons,
   isBinarySwitchDef,
   keybindGroups,
@@ -72,9 +76,12 @@ import type {
   PromptStyle,
   ReleaseTrack,
   RepairOption,
+  ReportReceipt,
   RuntimeProgress,
   RuntimeUpdateStatus,
   SaveSource,
+  ServerEnv,
+  ServerOverview,
   SetupCheck,
   SettingsTab,
   ShaderStats,
@@ -93,6 +100,7 @@ import './theme.css'
 import './style.css'
 import './shell.css'
 import './hyperport-ui.css'
+import './vram-fit.css'
 
 const TABS: { id: Tab; label: string; icon: string }[] = [
   { id: 'Play', label: 'Play', icon: icons.play },
@@ -264,11 +272,237 @@ let modProgress: { id: string; message: string; bytes: number; total: number | n
 type ReleaseCategory = 'new' | 'improved' | 'changed' | 'fixed'
 type ReleaseFilter = 'all' | ReleaseCategory
 
-let selectedReleaseId = 'v0.1.6'
+let selectedReleaseId = 'v0.2.0'
 let releaseFilter: ReleaseFilter = 'all'
 let creditsSubTab: 'credits' | 'licenses' = 'credits'
 let githubStats: GithubCommunityStats | null = null
 let githubStatsLoading = false
+let settingsLoaded = false
+let hardwarePending = true
+let serverOverview: ServerOverview | null = null
+let serverSyncBusy = false
+let reportModalOpen = false
+let reportSubmitting = false
+let reportReceipt: ReportReceipt | null = null
+let reportDraftTitle = ''
+let reportDraftDesc = ''
+
+const VRAM_DISMISS_KEY = 'hyperport.dismissedVramFit'
+let dismissedVramFit: string | null = null
+try {
+  dismissedVramFit = localStorage.getItem(VRAM_DISMISS_KEY)
+} catch {
+  // Ignore unavailable session storage
+}
+let lastVramTrim: { signature: string; dataDir: string; undo: ReturnType<typeof trimEdits>['undo'] } | undefined
+
+function rememberVramDismissal(sig: string | null): void {
+  dismissedVramFit = sig
+  try {
+    if (sig) localStorage.setItem(VRAM_DISMISS_KEY, sig)
+    else localStorage.removeItem(VRAM_DISMISS_KEY)
+  } catch {
+    // Session only
+  }
+}
+
+function fitValues(): Values {
+  return { ...values, ...pendingSettingWrites }
+}
+
+function currentFit(): ConfigFit {
+  const readyHw = settingsLoaded && !hardwarePending ? hardware : undefined
+  if (readyHw) {
+    const key = fitSignature(readyHw, config, fitValues())
+    if (dismissedVramFit && dismissedVramFit !== key) rememberVramDismissal(null)
+    if (lastVramTrim && (lastVramTrim.signature !== key || lastVramTrim.dataDir !== config.paths.dataDir)) {
+      lastVramTrim = undefined
+    }
+  }
+  return evaluateConfigFit(readyHw, config, fitValues())
+}
+
+function formatFitNum(v: number): string {
+  return v.toLocaleString(getLanguage(), { maximumFractionDigits: 2 })
+}
+
+function fitReasonText({ key, params }: ConfigFit['reasons'][number]): string {
+  return tx(key, ...params.map(p => (Number.isFinite(Number(p)) ? formatFitNum(Number(p)) : p)))
+}
+
+function renderFitBar(fit: ConfigFit): string {
+  if (!fit.budget_gb) return ''
+  const scale = Math.max(fit.estimated_gb, fit.total_vram_gb)
+  const percent = (gb: number) => (100 * gb) / scale
+  const shade = (index: number) => '--shade:' + [78, 48, 100, 59, 90, 52, 100][index % 7] + '%'
+  const parts = fit.segments.map((part, index) => `<i style="width:${percent(part.gb)}%;${shade(index)}"></i>`).join('')
+  const legend = fit.segments
+    .map((part, index) => `<span style="${shade(index)}">${tx(part.labelKey)} <bdi>${formatFitNum(part.gb)}</bdi></span>`)
+    .join('')
+  return `<div class="fit-meter ${fit.verdict}">
+    <div class="fit-summary"><strong>${tx('Approx. VRAM fit')}</strong>
+      <span>${tx('{0} / {1} GB usable', formatFitNum(fit.estimated_gb), formatFitNum(fit.budget_gb))}</span>
+    </div>
+    <div class="fit-track" aria-hidden="true" style="--limit:${percent(fit.budget_gb)}%">${parts}</div>
+    <div class="fit-legend">${legend}</div>
+    ${fit.reasons.map(reason => `<div class="fit-reason">${fitReasonText(reason)}</div>`).join('')}
+  </div>`
+}
+
+function renderFitHint(): string {
+  const fit = currentFit()
+  if (!fit.budget_gb || dismissedVramFit || (!lastVramTrim && fit.verdict !== 'over')) return ''
+  const over = fit.verdict === 'over'
+  return `<div class="fit-hint${over ? ' over' : ''}">
+    <span>${over ? fitReasonText(fit.reasons[0]) : tx('Graphics settings trimmed.')}</span>
+    ${
+      lastVramTrim
+        ? `<button type="button" class="link-btn" data-action="undo-fit">${tx('Undo')}</button>`
+        : fit.trim_actions.length
+          ? `<button type="button" class="link-btn" data-action="trim-fit">${tx('Trim to fit')}</button>`
+          : ''
+    }
+    <button type="button" class="btn sm ghost icon-only" data-action="dismiss-fit" aria-label="${tx('Dismiss')}">${icons.close}</button>
+  </div>`
+}
+
+function applyPresetEdits(edits: { launch: Partial<LaunchOptions>; settings: Values }, label?: string): void {
+  let launchChanged = false
+  for (const [k, v] of Object.entries(edits.launch)) {
+    if (v !== undefined) {
+      Object.assign(config.launch, { [k]: v })
+      launchChanged = true
+    }
+  }
+  if (launchChanged) {
+    void saveConfig(label).catch(() => undefined)
+  }
+  for (const [k, v] of Object.entries(edits.settings)) {
+    if (v === 'default') delete values[k]
+    else values[k] = v
+    pendingSettingWrites[k] = v
+  }
+  if (Object.keys(edits.settings).length > 0) {
+    void flushSettingWrites(label)
+  }
+}
+
+function handleFitAction(action: 'trim-fit' | 'undo-fit' | 'dismiss-fit'): void {
+  if (!settingsLoaded || hardwarePending || !hardware) return
+  const fit = currentFit()
+  if (action === 'dismiss-fit') {
+    if (fit.verdict === 'over') rememberVramDismissal(fitSignature(hardware, config, fitValues()))
+    lastVramTrim = undefined
+  } else if (action === 'undo-fit' && lastVramTrim) {
+    applyPresetEdits(lastVramTrim.undo, t('VRAM preset restored'))
+    lastVramTrim = undefined
+  } else if (action === 'trim-fit' && fit.verdict === 'over' && fit.trim_actions.length && !lastVramTrim) {
+    const { apply, undo } = trimEdits(config, fitValues(), fit.trim_actions)
+    const sig = fitSignature(hardware, config, fitValues())
+    applyPresetEdits(apply, t('Graphics settings trimmed'))
+    lastVramTrim = { signature: sig, dataDir: config.paths.dataDir, undo }
+  }
+  if (tab === 'Play') updateQuickGraphics()
+  else if (tab === 'Settings') refreshSettingsViewPreservingFocus()
+}
+
+function updateServerTopbarPill(): void {
+  const btn = el('topbar-server-btn')
+  if (!btn || !config) return
+  const isTesting = config.serverEnv === 'testing'
+  btn.classList.toggle('is-testing', isTesting)
+  btn.classList.toggle('is-online', !isTesting)
+  const dot = btn.querySelector('.dot')
+  if (dot) {
+    dot.className = `dot ${serverOverview?.online ? (isTesting ? 'warn' : 'ok') : 'hollow'}`
+  }
+  const badge = el('topbar-server-badge')
+  if (badge) badge.textContent = isTesting ? 'TESTING' : 'MAIN'
+  const players = el('topbar-server-players')
+  if (players) {
+    players.textContent = serverOverview?.online
+      ? t('{0} online', serverOverview.playersOnline)
+      : serverSyncBusy
+        ? t('Syncing…')
+        : t('Offline')
+  }
+}
+
+async function refreshServerOverview(): Promise<void> {
+  if (serverSyncBusy || !config) return
+  serverSyncBusy = true
+  updateServerTopbarPill()
+  try {
+    serverOverview = await invoke<ServerOverview>('server_overview', { config })
+  } catch {
+    serverOverview = {
+      online: false,
+      channel: config.serverEnv || 'main',
+      serverUrl: config.serverUrl || 'http://fr3.plugged.host:43840',
+      playersOnline: 0,
+      mainPlayers: 0,
+      testingPlayers: 0,
+      latestVersion: null,
+      mirrorHealthy: false,
+      message: 'Offline',
+    }
+  } finally {
+    serverSyncBusy = false
+    updateServerTopbarPill()
+    if (tab === 'Settings' && settingsTab === 'game') drawSettingsTabContent()
+  }
+}
+
+function updateReportModal(): void {
+  const host = el('report-modal-host')
+  if (!host) return
+  if (!reportModalOpen) {
+    host.innerHTML = ''
+    return
+  }
+  const channelLabel = config.serverEnv === 'testing' ? t('Testing Server') : t('Main Server')
+  const gpuText = compactGpuName(hardware?.gpu)
+  const receiptHtml = reportReceipt
+    ? `<div class="callout-bar info-callout">
+        <span class="callout-icon">${icons.shieldCheck}</span>
+        <span>${tx('Submitted to {0} server · Ticket {1}. {2}', reportReceipt.channel.toUpperCase(), reportReceipt.ticketId, reportReceipt.message)}</span>
+      </div>`
+    : ''
+  host.innerHTML = `
+    <div class="hp-modal-backdrop" role="dialog" aria-modal="true" aria-label="${tx('Submit Diagnostic & Bug Report')}">
+      <div class="hp-modal">
+        <div class="hp-modal-head">
+          <h2 class="hp-modal-title">${tx('Submit Diagnostic & Bug Report')}</h2>
+          <button type="button" class="btn sm icon-only ghost" data-action="close-report-modal" aria-label="${tx('Close')}">${icons.close}</button>
+        </div>
+        <p class="hp-modal-sub">${tx('Packages sanitized logs, hardware specs, and active settings into a ZIP and sends it to the active {0} database & Discord tracker.', channelLabel)}</p>
+        ${receiptHtml}
+        <div class="hp-modal-fields">
+          <div>
+            <label class="hp-field-label" for="report-title-input">${tx('Summary')}</label>
+            <input type="text" id="report-title-input" class="input" data-report-field="title"
+              value="${esc(reportDraftTitle)}" placeholder="${tx('Short description (e.g. FPS drop or crash details)')}"${reportSubmitting ? ' disabled' : ''}>
+          </div>
+          <div>
+            <label class="hp-field-label" for="report-desc-input">${tx('Steps to reproduce / Notes')}</label>
+            <textarea id="report-desc-input" class="hp-textarea" data-report-field="desc"
+              placeholder="${tx('Optional notes · Hardware: {0}', gpuText)}"${reportSubmitting ? ' disabled' : ''}>${esc(reportDraftDesc)}</textarea>
+          </div>
+        </div>
+        <div class="hp-modal-foot">
+          <button type="button" class="btn sm" data-action="copy-github-report"${reportSubmitting ? ' disabled' : ''}>
+            ${icons.github}<span>${tx('Open GitHub Issues')}</span>
+          </button>
+          <div class="hp-modal-actions">
+            <button type="button" class="btn sm ghost" data-action="close-report-modal"${reportSubmitting ? ' disabled' : ''}>${tx('Cancel')}</button>
+            <button type="button" class="btn sm primary" data-action="submit-server-report"${reportSubmitting ? ' disabled' : ''}>
+              ${icons.upload}<span>${reportSubmitting ? tx('Uploading…') : tx('Send to {0}', channelLabel)}</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>`
+}
 
 async function refreshGithubStats(force = false): Promise<void> {
   if (githubStatsLoading || (!force && githubStats?.online)) return
@@ -513,6 +747,9 @@ function getFieldDimState(key: string): { disabled: boolean; offHint?: string } 
   if (key === 'useMfgUnlocker') {
     if (fgOff) return { disabled: true, offHint: t('Turn on Frame Generation above to use MFG-Unlocker.') }
     if (gen === 'fsr' || gen === 'xess') return { disabled: true, offHint: t('Only used with DLSS Frame Generation.') }
+  }
+  if (hdrSliderFields.includes(key) && settingValue('hdr') !== 'on') {
+    return { disabled: true, offHint: t('Turn on HDR10 above to adjust this.') }
   }
   return { disabled: false }
 }
@@ -1043,6 +1280,13 @@ function formatSliderReadout(
   key: string,
   val: string,
 ): { text: string; isDefault: boolean; index: number; min: number; max: number; pct: number } {
+  if (hdrSliderFields.includes(key)) {
+    const def = definitions.get(key)
+    const nits = key === 'hdr_peak_brightness' || key === 'hdr_paper_white'
+    const fmt = (choice: string) => (nits ? t('{0} nits', choice) : choice)
+    const defaultLabel = def?.defaultDetail ? t('Auto ({0})', fmt(def.defaultDetail)) : t('Default')
+    return fovSlider(def?.choices ?? [], val, defaultLabel, fmt)
+  }
   if (key === 'upscaler_sharpening') {
     const steps = ['off', '0.1', '0.2', '0.3', '0.4', '0.5', '0.6', '0.7', '0.8', '0.9', '1']
     if (val === 'default') return { text: t('Auto (0.2)'), isDefault: true, index: 2, min: 0, max: 10, pct: 20 }
@@ -1377,6 +1621,7 @@ function renderQuickGraphicsInner(): string {
       </div>`
 
   return `
+    ${renderFitBar(currentFit())}
     <div class="quick-grid">
       ${row(
         t('Console profile'),
@@ -1411,6 +1656,7 @@ function renderQuickGraphicsInner(): string {
         renderSegmentedHtml('setting', 'frame_rate', settingValue('frame_rate'), segmentedTitleControls.frame_rate),
       )}
     </div>
+    ${renderFitHint()}
     ${renderXessBannerOnPlay()}
     ${renderMfgBannerOnPlay()}`
 }
@@ -1622,13 +1868,13 @@ function renderTitleSettingRow(def: Definition): string {
   let controlHtml = ''
   let cellClass = 'setting-control-cell'
 
-  if (!isRes && (def.key === 'upscaler_sharpening' || def.key === 'gamma')) {
+  if (!isRes && (def.key === 'upscaler_sharpening' || def.key === 'gamma' || hdrSliderFields.includes(def.key))) {
     const sl = formatSliderReadout(def.key, current)
     controlHtml = `
       <div class="slider-control">
         <input type="range" id="${id}" class="slider-input ${sl.isDefault ? 'is-default' : ''}"
           data-slider="${esc(def.key)}" min="${sl.min}" max="${sl.max}" step="1" value="${sl.index}"
-          style="--fill:${sl.pct}%" aria-label="${tx(def.label)}"${dim.disabled ? ' disabled' : ''}>
+          style="--fill:${sl.pct}%" aria-label="${tx(def.label)}" aria-valuetext="${esc(sl.text)}"${dim.disabled ? ' disabled' : ''}>
         <span class="slider-readout ${sl.isDefault ? 'is-default' : ''}" id="slider-readout-${esc(def.key)}">${esc(sl.text)}</span>
       </div>`
   } else if (def.key === 'upscaler_mode') {
@@ -2326,7 +2572,7 @@ function renderKeybindsTab(): string {
           </div>
           <div class="setting-control-cell">
             <div class="kb-sens-control">
-              <input type="range" class="range" data-kb-range="aimSensitivity" min="0.0001" max="0.01" step="0.0001"
+              <input type="range" class="range slider-input" data-kb-range="aimSensitivity" min="0.0001" max="0.01" step="0.0001"
                 value="${Math.min(0.01, Math.max(0.0001, b.aimSensitivity))}" style="--fill:${aimSliderPct}%">
               <input type="number" class="input num" data-kb-num="aimSensitivity" min="0.00005" max="0.05" step="0.0001"
                 value="${b.aimSensitivity}">
@@ -2341,7 +2587,7 @@ function renderKeybindsTab(): string {
           </div>
           <div class="setting-control-cell">
             <div class="kb-sens-control">
-              <input type="range" class="range" data-kb-range="sensitivity" min="0.01" max="0.5" step="0.005"
+              <input type="range" class="range slider-input" data-kb-range="sensitivity" min="0.01" max="0.5" step="0.005"
                 value="${Math.min(0.5, Math.max(0.01, b.sensitivity))}" style="--fill:${stickSliderPct}%">
               <input type="number" class="input num" data-kb-num="sensitivity" min="0.005" max="5" step="0.005"
                 value="${b.sensitivity}">
@@ -2482,6 +2728,8 @@ function drawSettingsTabContent(): void {
 
   if (settingsTab === 'graphics') {
     host.innerHTML = `
+      ${renderFitBar(currentFit())}
+      ${renderFitHint()}
       <div class="flat-rows">${graphicsTabFields.map(renderFieldByKey).join('')}</div>
       <div class="adv-section">
         <h3 class="adv-section-title">${esc(t('Post-Processing & Screen Effects'))}</h3>
@@ -2543,6 +2791,48 @@ function drawSettingsTabContent(): void {
       ${renderAppearanceSection()}
       <div class="flat-rows">
         ${gameTabLaunchFields.map(renderFieldByKey).join('')}
+      </div>
+      <div class="adv-section">
+        <h3 class="adv-section-title">${esc(t('Server & Telemetry'))}</h3>
+        <div class="flat-rows">
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-label-row">
+                <span class="setting-label">${tx('Server Environment')}</span>
+                <span class="runtime-tag">${esc(serverOverview?.online ? t('{0} online', serverOverview.playersOnline) : t('Offline'))}</span>
+              </div>
+              <p class="setting-desc">${tx('Switch between the isolated Main Server (Stable) and Testing Server (RC) databases, webhooks, and update feeds.')}</p>
+            </div>
+            <div class="setting-control-cell">
+              <div class="segmented" role="radiogroup" aria-label="${tx('Server Environment')}">
+                <button type="button" class="seg-btn" data-server-env="main" aria-pressed="${config.serverEnv !== 'testing'}">${tx('Main Server')}</button>
+                <button type="button" class="seg-btn" data-server-env="testing" aria-pressed="${config.serverEnv === 'testing'}">${tx('Testing Server')}</button>
+              </div>
+              <button type="button" class="btn sm" data-action="sync-server"${serverSyncBusy ? ' disabled' : ''}>${icons.refresh}<span>${tx('Sync Server')}</span></button>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-label-row"><span class="setting-label">${tx('Hyperport Server URL')}</span></div>
+              <p class="setting-desc">${tx('Endpoint hosting Main Server, Testing Server, and Portal Website. Mirrors GitHub and GTAHub automatically.')}</p>
+            </div>
+            <div class="setting-control-cell wide">
+              <input type="text" class="input path-input sm" data-server-url value="${esc(config.serverUrl ?? '')}" placeholder="http://fr3.plugged.host:43840">
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-label-row"><span class="setting-label">${tx('Anonymous Telemetry & Heartbeat')}</span></div>
+              <p class="setting-desc">${tx('Shares hardware summary and active session presence with your chosen Main or Testing server.')}</p>
+            </div>
+            <div class="setting-control-cell">
+              <label class="switch">
+                <input type="checkbox" data-telemetry-opt-in${config.telemetryOptIn !== false ? ' checked' : ''}>
+                <span class="switch-track"></span>
+              </label>
+            </div>
+          </div>
+        </div>
       </div>
       <div class="adv-section">
         <h3 class="adv-section-title">${esc(t('3-Memory & Heap Allocation (VRAM · RAM · Virtual Memory)'))}</h3>
@@ -2646,8 +2936,8 @@ function drawSettingsTabContent(): void {
               </div>
               <p class="setting-desc">${tx('Optional custom Discord App ID containing your gta6logo asset (blank uses built-in Hyperport ID).')}</p>
             </div>
-            <div class="setting-control-cell">
-              <input type="text" class="path-input sm" data-discord-app-id value="${esc(config.launch.discordAppId ?? '')}" placeholder="${tx('Built-in ID (optional override)')}">
+            <div class="setting-control-cell wide">
+              <input type="text" class="input path-input sm" data-discord-app-id value="${esc(config.launch.discordAppId ?? '')}" placeholder="${tx('Built-in ID (optional override)')}">
             </div>
           </div>
         </div>
@@ -3044,7 +3334,13 @@ function formatPlainLog(line: StoredLogLine): string {
 function createLogRowElement(line: StoredLogLine): HTMLDivElement {
   const row = document.createElement('div')
   row.className = 'log-row'
-  row.dataset.source = line.source
+  const lower = line.text.toLowerCase()
+  const isRealErr =
+    line.source === 'stderr' &&
+    (/\b(?:error|fatal)\b|panicked|0x887a|0x887e|0xc000|dxgi_error|failed to/i.test(lower) ||
+      (!/\b(?:info|debug|trace|warn)\b/i.test(lower) && /error|fail|crash|exception/.test(lower)))
+  const isWarn = line.source === 'stderr' && !isRealErr && /\bwarn(?:ing)?\b/i.test(lower)
+  row.dataset.source = line.source === 'stderr' ? (isRealErr ? 'stderr' : 'stdout') : line.source
 
   const time = document.createElement('span')
   time.className = 'log-time'
@@ -3052,7 +3348,16 @@ function createLogRowElement(line: StoredLogLine): HTMLDivElement {
 
   const src = document.createElement('span')
   src.className = 'log-src'
-  src.textContent = line.source === 'stdout' ? 'OUT' : line.source === 'stderr' ? 'ERR' : 'SYS'
+  src.textContent =
+    line.source === 'stdout'
+      ? 'OUT'
+      : line.source === 'stderr'
+        ? isRealErr
+          ? 'ERR'
+          : isWarn
+            ? 'WRN'
+            : 'INF'
+        : 'SYS'
 
   const msg = document.createElement('span')
   msg.className = 'log-msg'
@@ -3526,7 +3831,9 @@ function renderCredits(): string {
                 <button type="button" class="btn sm primary" data-action="open-link" data-link="support-zetra">
                   ${icons.kofi}<span>${tx('Support Zetra')}</span>
                 </button>
+                <button type="button" class="btn sm" data-action="open-link" data-link="hyperport-website"><span>${tx('Website')}</span></button>
                 <button type="button" class="btn sm" data-action="open-link" data-link="github">${icons.github}<span>GitHub</span></button>
+                <button type="button" class="btn sm" data-action="open-link" data-link="gtahub-repo"><span>GTAHub Mirror</span></button>
                 <button type="button" class="btn sm" data-action="open-link" data-link="youtube">${icons.youtube}<span>YouTube</span></button>
                 <button type="button" class="btn sm" data-action="open-link" data-link="discord">${icons.discord}<span>Discord</span></button>
                 <button type="button" class="btn sm" data-action="open-link" data-link="fluxer">${icons.fluxer}<span>Fluxer</span></button>
@@ -3832,6 +4139,7 @@ async function refreshSettings(report = false): Promise<void> {
     if (request !== settingsRequest) return
     const changed = JSON.stringify(snapshot) !== JSON.stringify(values)
     values = snapshot
+    settingsLoaded = true
     if (changed) {
       if (tab === 'Play') updateQuickGraphics()
       else if (tab === 'Settings') refreshSettingsViewPreservingFocus()
@@ -4879,7 +5187,33 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       }
       break
     }
-    case 'send-report': {
+    case 'trim-fit':
+      handleFitAction('trim-fit')
+      break
+    case 'undo-fit':
+      handleFitAction('undo-fit')
+      break
+    case 'dismiss-fit':
+      handleFitAction('dismiss-fit')
+      break
+    case 'toggle-server-env': {
+      config.serverEnv = config.serverEnv === 'testing' ? 'main' : 'testing'
+      config.updateChannel = config.serverEnv === 'testing' ? 'rc' : 'stable'
+      await saveConfig(config.serverEnv === 'testing' ? t('Testing Server') : t('Main Server'))
+      updateServerTopbarPill()
+      drawSettingsTabContent()
+      void refreshServerOverview()
+      void checkForUpdates(false)
+      break
+    }
+    case 'sync-server':
+      await refreshServerOverview()
+      break
+    case 'close-report-modal':
+      reportModalOpen = false
+      updateReportModal()
+      break
+    case 'copy-github-report': {
       try {
         let zipPath = ''
         if (config.paths.larpExe) {
@@ -4889,14 +5223,16 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
           extraLines: logLines.map(l => `[${l.source}] ${l.text}`),
         })
         extractedErrors = extracted
-        if (tab === 'Console') renderPane()
         const hw = hardware
         const vramLabel = hw?.vramBytes ? `${Math.round(hw.vramBytes / (1024 * 1024))} MB` : 'unknown'
         const reportBody = [
           '## Hyperport Bug / Performance Report',
+          reportDraftTitle ? `### ${reportDraftTitle}` : '',
+          reportDraftDesc || '',
+          `- Server Channel: ${config.serverEnv || 'main'}`,
           `- Launcher: v${boot?.appVersion || BUILTIN_WHATS_NEW.version} | Client: v${boot?.clientVersion || 'unknown'}`,
           `- OS / Threads: ${hw?.os || 'Windows'} (${hw?.logicalCores || '?'} logical threads)`,
-          `- GPU: ${hw?.gpu || 'unknown'} (${vramLabel} VRAM)`,
+          `- GPU: ${hw?.gpu || 'unknown'} (${vramLabel} VRAM${hw?.driver ? `, Driver ${hw.driver}` : ''})`,
           `- Profile / Display: ${settingValue('console') || 'auto'} | ${settingValue('display_mode') || 'borderless'} | ${settingValue('resolution') || config.launch.resolution || 'default'}`,
           `- Upscaler / FG: ${settingValue('upscaler') || 'auto'} (${settingValue('upscaler_mode') || 'auto'}) | NR: ${settingValue('neural_rendering') || 'off'} (${settingValue('neural_rendering_scale') || '100%'}) | FG ${settingValue('frame_generation') || 'off'} (${settingValue('frame_generator') || 'dlss'}) | ReBAR: ${config.launch.resizableBar}`,
           zipPath ? `- Diagnostic ZIP saved locally (attach this file to your issue): ${zipPath}` : '',
@@ -4918,6 +5254,45 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       } catch (error) {
         setNotice(String(error), true)
       }
+      break
+    }
+    case 'submit-server-report': {
+      if (reportSubmitting) break
+      reportSubmitting = true
+      reportReceipt = null
+      updateReportModal()
+      try {
+        const extracted = await invoke<ExtractedErrorsResult>('extract_error_logs', {
+          extraLines: logLines.map(l => `[${l.source}] ${l.text}`),
+        })
+        extractedErrors = extracted
+        const title = reportDraftTitle.trim() || `Hyperport ${config.serverEnv || 'main'} Diagnostic Report`
+        const desc = reportDraftDesc.trim() || 'Submitted directly from Hyperport Launcher Console.'
+        const crashSummary = extracted.lines.slice(-40).join('\n')
+        const consoleText = logLines
+          .slice(-600)
+          .map(l => `[${l.timestamp}] [${l.source}] ${l.text}`)
+          .join('\n')
+        reportReceipt = await invoke<ReportReceipt>('submit_bug_report', {
+          config,
+          title,
+          description: desc,
+          consoleText,
+          crashSummary: crashSummary || null,
+        })
+        setNotice(t('Report uploaded to {0} server · Ticket {1}', reportReceipt.channel.toUpperCase(), reportReceipt.ticketId))
+      } catch (error) {
+        setNotice(String(error), true)
+      } finally {
+        reportSubmitting = false
+        updateReportModal()
+      }
+      break
+    }
+    case 'send-report': {
+      reportModalOpen = true
+      reportReceipt = null
+      updateReportModal()
       break
     }
     case 'vodka-import': {
@@ -5042,30 +5417,26 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
  * ============================================================================ */
 
 const BUILTIN_WHATS_NEW = {
-  version: '0.1.6',
+  version: '0.2.0',
   launcherNotes: [
-    'Exposed DLSS 5 Neural Rendering (RTX 20/30/40 openNR & RTX 50 signed NGX), First-Person FOV (70°–120°), and F9 Overlay Size (75%–200%)',
-    'Added opt-in 1-click Runtimes installer entries for DLSS 5 Neural Rendering (dlss-nr / dlss-nr-compat) alongside XeSS 3.0.2 & Streamline 2.14.16',
-    'Fixed Intel XeSS Frame Generation (LARP_XESS_FG_PATH + live swap-chain rebuild teardown before xellDestroyContext)',
-    'Fixed Native -> DLSS/FSR/XeSS switching sharpness (LARP_MIP_BIAS=auto-soft + zero-tear default flip presentation)',
-    'Fixed Prepare Shaders (--prepare-mode) flags, promoted shader sidecar recovery, Agility SDK D3D12Core.dll readiness checks, AMD/Intel PC Setup driver checks, and WebView2 startup diagnostics',
-    'Royal Green & Royal Black theme, Run as Administrator elevation, F3 lossless SDR/HDR10 screenshots, F11 fullscreen, and GitHub Send Report diagnostics',
+    'Focused launcher defaults and one-time config migration cleanly onto Main Server (`main` / `stable` release channel)',
+    'Updated What\'s New timeline & release notes covering all v0.2.0 8 GB+ VRAM, CPU/GPU submission, DirectStorage, Audio, Input, and shader fixes',
+    'Preserved seamless Main ↔ Testing server switching, live player/ticket counters, and zero-neon Royal Green Clay/Glassmorphism UI',
+    'Aligned `vrr_mode` (Auto / G-SYNC / FreeSync / Off), Allow Tearing, Reflex 2.0, and per-setting `settings.ini` sync',
   ],
   clientNotes: [
-    'Fixed open-world daylight blocky dark shadow tiles while keeping promoted-binding FPS gains by routing affected sun-tile shaders through unpromoted bindings',
-    'Added static CRT linkage (+crt-static) so Hyperport.exe starts cleanly on fresh Windows 10/11 PCs without external VC++ Redistributable DLLs',
-    'Switched deferred list translation to adaptive auto-tuning with P-core thread sizing to eliminate CPU oversubscription and thin_wait_ms hitches',
-    'Added demand-driven CPU recording/DirectStorage burst worker scheduling, 16 MiB GPU detile scratch pooling, off-thread heap teardown, and XMA/SMT audio mixer stall fixes',
-    'Enabled Experimental DLSS 5 Neural Rendering across RTX 20/30/40/50 GPUs alongside First-Person FOV patching (70°–120°) and GI Ultra repair',
-    'Universal Intel + AMD CPU and NVIDIA / AMD Radeon / Intel Arc GPU DirectX 12 + Resizable BAR execution with Win11 IoRing / Win10 Overlapped I/O',
+    'Major 8 GB+ VRAM Overhaul: slot-reusing 4 MiB copy slabs (`LARP_COPY_SLAB_REUSE`), 16/32 MiB `CardGeometryTiles`, 32 MiB small card heaps, 0.5 s over-budget sparse unmap, wait-free BLAS compaction, and elastic pager shrink with bounded backoff (`#3521`)',
+    'Three waves of CPU/GPU draw & descriptor hot-path upgrades: `StagedMemo`, `TransientTableCache`, `FlatBundleCache`, `BundleRecordCache`, `FedTableSrvCache`, `read_records_table_batch`, `raw_at_fast`, static RS 1.1 `Sent` tracking, empty state-only thin list elision, async compute prelude split (`split_async_prelude`), and lock-free paged `RangeSet`',
+    'Persistent plain-ZLIB DirectStorage decode cache (8 GiB default cap via `LARP_DSTORAGE_ZLIB_CAP_MB`, 4 GiB free-space floor, uninitialized `libdeflate`, OOM eviction retry) plus 64-bit XMA audio bit reservoir, bit-exact SIMD `to_i16`, and `#1020` quantization fix',
+    'Per-stage root-signature overflow retry (`#2810`), non-blocking device-removal diagnostics (`#2752`), Windows swapped mouse button (`SM_SWAPBUTTON`) support, and openNR / MFG timing guardrails (`#3123`)',
   ],
   fixes: [
-    'Fixed RTX 40/daylight 16x16 shadow tile artifacts and promoted-binding write-ordering/cache hazards with zero full shader rebuild needed from prior caches',
-    'Fixed XeSS Frame Generation swap-chain teardown ordering (releasing swap-chain COM refs before xefgSwapChainDestroy/xellDestroyContext), XeSS double-sharpen UAV self-hazard, and R11G11B10 alias pool isolation on 8 GiB cards',
-    'Fixed Prepare Shaders CLI arguments (--prepare-mode), 16 promoted shader sidecar audit deletions, and adaptive deferred-list hitches',
-    'Fixed audio mixer stalls, recursive lock CPU spin backoffs, and multitasking/Alt-Tab/screen-sharing frame-pacing spikes',
+    'Fixed Focus Mode (`CapsLock`) & Mobile Case Purchase rectangular tile corruption using clean lens-closing DoF (`f-number = 1000.0`) and `wide_tiles` bit-0 safety across 1080p/1440p',
+    'Eliminated the progressive 2.4 GB `AliasPool` VRAM leak across upscaler switches, restored `R11G11B10_FLOAT` ESRAM page sharing, and added `late_alias` view tracking + 60-frame calm promotion gate',
+    'Added Wave32 pixel lane masking (`#2573`), unified water transmission compute shader (`6f225b641c5b0708`), native AMD empty join-edge bypass (`#164`), and native AMD tinted-glass exclusion (`#1928`)',
+    'Fixed Intel XeSS FG teardown crashes, 1440p native buffer-budget crashes, and `hash_amd_settings` shader cache separation',
   ],
-  contributors: ['Zetra (mr-zetra) — Creator, Integration, Architecture, Build & Verification'],
+  contributors: ['Zetra (mr-zetra) — Creator, Architecture, Integration, Build & Verification'],
 }
 
 interface ReleaseNoteEntry {
@@ -5087,10 +5458,47 @@ interface ReleaseTimelineItem {
 
 const RELEASE_TIMELINE: ReleaseTimelineItem[] = [
   {
+    id: 'v0.2.0',
+    version: '0.2.0',
+    group: '0.2',
+    latest: true,
+    entries: [
+      { area: '8 GB+ VRAM & Memory Overhaul', category: 'improved', text: 'Overhauled 8 GB+ memory efficiency with slot-reusing **4 MiB copy slabs (`LARP_COPY_SLAB_REUSE`)**, **wait-free prebuilt BLAS compaction**, **`CardGeometryTiles` (`16/32 MiB`)** + **`32 MiB` small card heaps**, **`LARP_COPY_ADMIT_RESERVE_MB`**, **60-frame calm promotion gate**, **0.5 s over-budget sparse tile unmap (`PRESSURE_IDLE_US`)**, and **elastic pager shrink (`#3521`)**.' },
+      { area: 'CPU & GPU Draw Hot Paths', category: 'improved', text: 'Upgraded draw & descriptor hot paths with **`StagedMemo`**, **`TransientTableCache`**, **`FlatBundleCache`**, **`BundleRecordCache`**, **`FedTableSrvCache`**, **`read_records_table_batch`**, **`raw_at_fast`**, static **Root Signature 1.1 `Sent` invalidation**, **per-stage root-signature overflow retry (`#2810`)**, empty state-only thin command list elision, async compute prelude split (**`split_async_prelude`**), and lock-free paged **`RangeSet`**.' },
+      { area: 'DirectStorage, Audio & Input', category: 'improved', text: 'Added persistent **plain-ZLIB DirectStorage decode cache** (`LARP_DSTORAGE_ZLIB_CAP_MB`, 8 GiB cap / 4 GiB free-space floor) using uninitialized **`libdeflate`** buffers & OOM eviction retry, upgraded **`xma.rs`** (64-bit bit reservoir, SIMD `to_i16`, `#1020` quantization fix), and added **Windows swapped mouse button (`SM_SWAPBUTTON`)** support.' },
+      { area: 'Shaders, Water & Native Stability', category: 'fixed', text: 'Added **Wave32 pixel lane masking (`#2573`)**, unified water transmission compute shader (**`6f225b641c5b0708`**), native AMD **empty join-edge bypass (`#164`)**, native AMD **tinted-glass exclusion (`#1928`)**, non-blocking **device-removal diagnostics (`#2752`)**, openNR / MFG guardrails (**`#3123`**), and **`hash_amd_settings`** cache isolation.' },
+      { area: 'Main Server & Launcher Focus', category: 'changed', text: 'Switched default & one-time migrated configs to **Main Server (`main` / `stable`)**, updated 3-in-1 Portal & API version to **`v0.2.0`**, and consolidated all Focus Mode, Mobile Case DoF, G-SYNC / FreeSync, Reflex 2.0, and **Zetra** Royal Green UI polish.' },
+    ],
+  },
+  {
+    id: 'v0.1.92',
+    version: '0.1.92',
+    group: '0.1',
+    entries: [
+      { area: 'Graphics, DoF & Focus Mode', category: 'fixed', text: 'Eliminated severe rectangular **black, green & yellow tile blocks** and top-left **cutout squares** in **Focus Mode (`CapsLock`)** and **Mobile Case Purchase** by replacing pass-skipping DoF detours with clean **lens-closing post-processing (`f-number = 1000.0`)**, disabling `wide_tiles` bit-0 clobbering across 1080p/1440p shaders, and making lighting/Phase 11 splits safely opt-in.' },
+      { area: '8 GB+ VRAM & Upscaler Switching', category: 'fixed', text: 'Fixed the progressive **2.4 GB `AliasPool` VRAM leak** across repeated upscaler switches (`TAAU <-> XeSS <-> DLSS <-> FSR`) by dropping superseded alias heaps immediately off-lock, tracking late alias views, restoring same-format **`R11G11B10_FLOAT` ESRAM page sharing** (`~313 MB` vs `455 MB`), and adding **4 MiB slot-reusing copy slabs (`LARP_COPY_SLAB_REUSE`)** + stale RT table trimming.' },
+      { area: 'G-SYNC, FreeSync & Reflex 2.0', category: 'new', text: 'Added hardware-verified **NVIDIA G-SYNC**, **AMD FreeSync**, and **Adaptive Sync (`vrr_mode` + `Allow Tearing` default ON)** with live monitor Hz detection, Reflex/Anti-Lag 2 **VRR ceiling pacing (`floor(Hz - Hz²/3600)`)**, **`TIMING_PUBLICATION`** fences for **Reflex 2 Frame Warp**, and a live **`Sync:`** row inside the `F9` overlay.' },
+      { area: 'XeSS FG & Multi-Vendor Stability', category: 'fixed', text: 'Fixed **Intel XeSS Frame Generation** pause/disable crashes when toggling FG off mid-session (`before_present`/`after_present` present-ID sync + `Owned` handle teardown), plus descriptor stale-key trimming and background D3D12 thread CPU-set scheduling.' },
+      { area: 'Launcher & Server Sync', category: 'changed', text: 'Synced **`vrr_mode` (`Auto / G-SYNC / FreeSync / Off`)** and **Allow Tearing (Borderless VRR)** across Launcher, `F10`, and `settings.ini`, updated 3-in-1 Server & Web Portal changelogs, and preserved clean **Claymorphism + Glassmorphism** Royal Green UI.' },
+    ],
+  },
+  {
+    id: 'v0.1.91',
+    version: '0.1.91',
+    group: '0.1',
+    entries: [
+      { area: 'Launcher UI & UX', category: 'new', text: 'Rebuilt interface with **Royal Green & Royal Black** **Claymorphism + Solidmorphism + Transparency + Glassmorphism** surfaces, matte tactile depth, crisp border & scrollbar alignment, light-theme contrast refinements, responsive layout rules, zero neon glow, and zero emojis.' },
+      { area: 'Server, Telemetry & Portal', category: 'new', text: 'Added **Main Server** vs **Testing Server** switcher, isolated MySQL databases + separate Discord alerts, **live player count**, direct in-app **Bug Report modal (`HP-xxxx`)**, and **multi-source updater** across Server + GitHub + **GTAHub mirror**.' },
+      { area: 'CPU, Memory & Storage', category: 'improved', text: 'Added **16 GiB Low-RAM governor (`LARP_LOW_RAM`)**, **idle command allocator retirement**, **parallel sharded heap feed** + object-direct ReBAR uploads, lock-free **`release_held` / `ViewMirror`** defaults, **`RayReconstruction` high VRAM priority**, **50% physical RAM working-set floor**, **64-shard descriptor locks**, and **high-res waitable timer pacing**.' },
+      { area: 'GPU, Shaders & Stability', category: 'fixed', text: 'Fixed **16×16 dark/black shadow & lighting tile blocks** across all 16 wide-tile compute shaders (`191ecaed`, `b8f3f797`, lighting & RT passes), restored fixed **foliage mesh shaders**, added **`ray_safe` RT NaN/Inf guards** across 59 compute shaders, restored exact **`7c649c42` / `0908c3a8` / `a25ed0e3`** shaders, and added **`e71c92f2` froxel pass** + multi-vendor **SEH PSO crash guard**.' },
+      { area: 'VRAM, HDR & Upscalers', category: 'new', text: 'Added **Approx. VRAM fit** meter with **1-click Trim + Undo**, live **HDR10 Peak/Paper White** sliders, upgraded **Intel XeSS FG (dedicated compute queue + `xefg_mfg` 2×–4×)**, synced **4-page `F10` overlay**, **`PerfAlerts`**, **`WorldDraws`**, and **`.nvph` DXCache rotation**.' },
+      { area: 'Window & Reliability', category: 'fixed', text: 'Added **monitor-safe window geometry persistence** (`launcher-window.json`) with visible WebView2 fallback recovery, DXGI UMD driver version detection, and primary exception diagnostics.' },
+    ],
+  },
+  {
     id: 'v0.1.6',
     version: '0.1.6',
     group: '0.1',
-    latest: true,
     entries: [
       { area: 'Graphics & Ray Tracing', category: 'fixed', text: 'Eliminated open-world daylight **16×16 dark shadow tile blocks** while preserving full promoted-binding FPS gains by routing the two affected sun-tile compute shaders through unpromoted bindings, fixing promoted-binding cache/write-ordering, and adding **`gi_ultra` startup repair** + clean nested **`shader-replace/`** pruning.' },
       { area: 'Multi-Vendor & Session Stability', category: 'improved', text: 'Added **Intel Arc B570/B580 `mesh_rest` DXGI hang protection**, **Intel Xe2 DXIL `Ubfe` byte-extract lowering**, **4-stage dynamic VRAM governor (`LARP_DYNAMIC_VRAM`)**, per-pool D3D12 **residency priorities**, small-VRAM copy-slab stop-grow, **`LARP_INDIRECT_WAIT`** indirect PSO waits, **stale kept descriptor sweep**, **32-list aux command pool trim**, **Auto rendering thread detection**, 1-click **NVIDIA Reflex 2 Frame Warp 310.7 (`dlss-latewarp`, `1.0°–4.0°`)**, **`Rain Fix`**, **SDL3 `3.4.22`**, and antivirus retry staging on `settings.ini` / `bindings.ini`.' },
@@ -5468,6 +5876,8 @@ async function checkForUpdates(manual: boolean): Promise<void> {
     const info = await invoke<UpdateInfo>('check_update', {
       channel: config.updateChannel || 'stable',
       larpExe: config.paths.larpExe || null,
+      serverEnv: config.serverEnv || 'main',
+      serverUrl: config.serverUrl || null,
     })
     updateInfo = info
     if (manual) {
@@ -5506,6 +5916,8 @@ async function installUpdate(channelOverride?: UpdateChannel): Promise<void> {
     await invoke<UpdateInfo>('install_update', {
       larpExe: config.paths.larpExe,
       channel: channelOverride ?? config.updateChannel ?? 'stable',
+      serverEnv: config.serverEnv || 'main',
+      serverUrl: config.serverUrl || null,
     })
   } catch (error) {
     updateInstalling = false
@@ -5704,6 +6116,15 @@ function wireEvents(): void {
           b.setAttribute('aria-pressed', String(b.dataset.logFilter === logFilter))
         }
         appendConsoleLines(logLines, true)
+      } else if (button.dataset.serverEnv) {
+        const nextEnv: ServerEnv = button.dataset.serverEnv === 'testing' ? 'testing' : 'main'
+        config.serverEnv = nextEnv
+        config.updateChannel = nextEnv === 'testing' ? 'rc' : 'stable'
+        await saveConfig(nextEnv === 'testing' ? t('Testing Server') : t('Main Server'))
+        updateServerTopbarPill()
+        drawSettingsTabContent()
+        void refreshServerOverview()
+        void checkForUpdates(false)
       } else if (button.dataset.preset) {
         const nextPreset = button.dataset.preset as PresetId
         config.theme = buildThemeForPreset(nextPreset)
@@ -5741,6 +6162,14 @@ function wireEvents(): void {
           if (tab === 'Settings' && settingsTab === 'game') drawSettingsTabContent()
         })
         .catch(() => undefined)
+    } else if (target.hasAttribute('data-telemetry-opt-in')) {
+      config.telemetryOptIn = (target as HTMLInputElement).checked
+      void saveConfig(t('Server telemetry updated')).catch(() => undefined)
+      void refreshServerOverview()
+    } else if (target.hasAttribute('data-server-url')) {
+      config.serverUrl = target.value.trim() || 'http://fr3.plugged.host:43840'
+      void saveConfig(t('Hyperport Server URL updated')).catch(() => undefined)
+      void refreshServerOverview()
     } else if (target.dataset.kbBool && bindingsState) {
       const key = target.dataset.kbBool as
         | 'nativeAim'
@@ -5777,7 +6206,11 @@ function wireEvents(): void {
   app.addEventListener('input', event => {
     const target = event.target as HTMLInputElement
 
-    if (target.id === 'setting-search') {
+    if (target.dataset.reportField === 'title') {
+      reportDraftTitle = target.value
+    } else if (target.dataset.reportField === 'desc') {
+      reportDraftDesc = (target as unknown as HTMLTextAreaElement).value
+    } else if (target.id === 'setting-search') {
       if (!search.trim()) untestedOpen = !!el<HTMLDetailsElement>('advanced-disclosure')?.open
       search = target.value
       const caret = target.selectionStart
@@ -5793,6 +6226,9 @@ function wireEvents(): void {
       if (key === 'upscaler_sharpening') {
         const steps = ['off', '0.1', '0.2', '0.3', '0.4', '0.5', '0.6', '0.7', '0.8', '0.9', '1']
         saveTitleSetting(key, steps[idx] ?? 'default', undefined, 180)
+        syncSliderInPlace(key)
+      } else if (hdrSliderFields.includes(key)) {
+        saveTitleSetting(key, fovSetting(definitions.get(key)?.choices ?? [], idx), undefined, 180)
         syncSliderInPlace(key)
       } else if (key === 'gamma') {
         saveTitleSetting(key, String(idx), undefined, 180)
@@ -5815,6 +6251,14 @@ function wireEvents(): void {
       const key = target.dataset.swatchPicker
       const isCore = CORE_TOKEN_KEYS.includes(key as (typeof CORE_TOKEN_KEYS)[number])
       applyTokenColorChange(key, target.value, isCore)
+    } else if (target.hasAttribute('data-telemetry-opt-in')) {
+      config.telemetryOptIn = (target as HTMLInputElement).checked
+      void saveConfig(t('Server telemetry updated')).catch(() => undefined)
+      void refreshServerOverview()
+    } else if (target.hasAttribute('data-server-url')) {
+      config.serverUrl = target.value.trim() || 'http://fr3.plugged.host:43840'
+      void saveConfig(t('Hyperport Server URL updated')).catch(() => undefined)
+      void refreshServerOverview()
     } else if (target.dataset.kbBool && bindingsState) {
       const key = target.dataset.kbBool as
         | 'nativeAim'
@@ -6095,6 +6539,11 @@ function mountShell(): void {
           </div>
         </div>
         <div class="hp-header-actions">
+          <button type="button" class="hp-server-pill ${config?.serverEnv === 'testing' ? 'is-testing' : 'is-online'}" id="topbar-server-btn" data-action="toggle-server-env" title="${tx('Switch Main / Testing server')}">
+            <span class="dot ${serverOverview?.online ? (config?.serverEnv === 'testing' ? 'warn' : 'ok') : 'hollow'}"></span>
+            <span class="hp-server-badge" id="topbar-server-badge">${config?.serverEnv === 'testing' ? 'TESTING' : 'MAIN'}</span>
+            <span class="hp-server-players" id="topbar-server-players">${serverOverview?.online ? tx('{0} online', serverOverview.playersOnline) : tx('Offline')}</span>
+          </button>
           <button type="button" class="hp-header-pill" data-action="whats-new" title="${tx("Open What's New & Updates panel")}">
             ${icons.whatsNew}<span>${tx("What's New")}</span>
           </button>
@@ -6177,6 +6626,7 @@ function mountShell(): void {
     </div>
 
     <div class="drawer-backdrop" id="drawer-backdrop"></div>
+    <div id="report-modal-host"></div>
     <aside class="palette-drawer" id="palette-drawer" role="dialog" aria-label="${tx('Palette Studio')}" aria-hidden="true">
       <div class="drawer-head">
         <span class="drawer-head-title">${icons.palette}<span>${tx('Palette Studio')}</span></span>
@@ -6323,9 +6773,14 @@ async function main(): Promise<void> {
     setNotice(boot.notice + '\n' + boot.configPath, true)
   }
 
+  if (!config.paths.dataDir) settingsLoaded = true
   void refreshReady()
   void refreshSettings()
   void refreshBindings()
+  void refreshServerOverview()
+  window.setInterval(() => {
+    if (!document.hidden) void refreshServerOverview()
+  }, 45_000)
   if (config.paths.larpExe) {
     void refreshRuntimes(false)
   }
@@ -6354,16 +6809,20 @@ async function main(): Promise<void> {
   void invoke<Hardware>('hardware_info')
     .then(result => {
       hardware = result
+      hardwarePending = false
       if (tab === 'Play') {
         updateFactsBar()
         updateQuickGraphics()
-      } else if (tab === 'Settings' && settingsTab === 'upscaling') {
+      } else if (tab === 'Settings' && (settingsTab === 'upscaling' || settingsTab === 'graphics')) {
         drawSettingsTabContent()
       }
       const meta = el('topbar-meta')
       if (meta && tab === 'Play') meta.textContent = getTopbarSubtitle()
     })
-    .catch(error => setNotice(error, true))
+    .catch(error => {
+      hardwarePending = false
+      setNotice(error, true)
+    })
 }
 
 void main().catch(error => {

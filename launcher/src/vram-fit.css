@@ -1,0 +1,145 @@
+.fit-badge {
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 1.35;
+  font-weight: 700;
+  color: var(--fg-muted);
+  background: color-mix(in srgb, var(--surface) 78%, transparent);
+  border: 1px solid color-mix(in srgb, var(--border) 75%, rgba(255, 255, 255, 0.08));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 3px 8px rgba(0, 0, 0, 0.25);
+  transition: color 160ms, background-color 160ms, border-color 160ms;
+}
+
+.fit-badge.flagged {
+  color: var(--warn);
+  border-color: color-mix(in srgb, var(--warn) 42%, var(--border));
+  background: color-mix(in srgb, var(--warn) 12%, var(--surface));
+}
+
+.fit-meter {
+  --fit: var(--ok);
+  display: grid;
+  gap: 8px;
+  padding: 12px 14px;
+  margin: 8px 0 12px;
+  border-radius: var(--r-in);
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--bg) 56%, transparent);
+  box-shadow: var(--clay-inset);
+  font-size: 12px;
+  color: var(--fg-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.fit-meter.tight {
+  --fit: var(--warn);
+}
+
+.fit-meter.over {
+  --fit: var(--danger);
+}
+
+.fit-summary,
+.fit-legend,
+.fit-hint {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+}
+
+.fit-summary {
+  justify-content: space-between;
+}
+
+.fit-summary strong {
+  color: var(--fg);
+  font-size: 13px;
+  font-weight: 750;
+}
+
+.fit-track {
+  position: relative;
+  display: flex;
+  overflow: hidden;
+  height: 9px;
+  padding: 1px;
+  background: color-mix(in srgb, var(--bg) 82%, transparent);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.48);
+}
+
+.fit-track::after {
+  content: "";
+  position: absolute;
+  inset-inline-start: var(--limit);
+  inset-block: -3px;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--fg);
+  opacity: 0.72;
+}
+
+.fit-track i,
+.fit-legend span::before {
+  background: color-mix(in srgb, var(--fit) var(--shade), var(--surface));
+}
+
+.fit-track i {
+  border-inline-end: 1px solid var(--bg);
+}
+
+.fit-track i:last-child {
+  border-inline-end: 0;
+}
+
+.fit-legend span::before {
+  content: "";
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-inline-end: 5px;
+  border-radius: 3px;
+}
+
+.fit-legend bdi {
+  color: var(--fg);
+  font-weight: 700;
+}
+
+.fit-reason {
+  color: var(--fit);
+  font-weight: 600;
+}
+
+.fit-hint {
+  padding: 8px 12px;
+  margin-top: 10px;
+  border-radius: var(--r-in);
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--surface) 76%, transparent);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04), 0 6px 14px rgba(0, 0, 0, 0.24);
+  color: var(--fg-muted);
+  font-size: 12.5px;
+}
+
+.fit-hint.over {
+  border-color: color-mix(in srgb, var(--warn) 45%, var(--border));
+  background: color-mix(in srgb, var(--warn) 10%, var(--bg-elevated));
+}
+
+.fit-hint > span {
+  flex: 1 1 200px;
+  overflow-wrap: anywhere;
+}
+
+.fit-hint .link-btn {
+  font-weight: 700;
+}
+
+.fit-hint .icon-only svg {
+  width: 14px;
+  height: 14px;
+}

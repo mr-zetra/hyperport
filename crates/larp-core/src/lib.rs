@@ -13,3 +13,24 @@ pub mod switch;
 
 pub use config::{Config, default_launcher_root};
 pub use policy::{PolicyError, ensure_outside_game_dir, ensure_outside_repo};
+
+/// Temporary test directory. Never remove a pre-existing folder.
+#[cfg(test)]
+struct Scratch(std::path::PathBuf);
+
+#[cfg(test)]
+impl Scratch {
+    fn new(name: &str) -> Self {
+        let path = std::env::temp_dir().join(format!("larp-core-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+}
+
+#[cfg(test)]
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}

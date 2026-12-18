@@ -157,8 +157,8 @@ export const launchFields: LaunchFieldMeta[] = [
   },
   {
     key: 'allowTearing',
-    label: 'Allow tearing',
-    description: 'Reduces input delay. Turn off if you see horizontal lines.',
+    label: 'Allow Tearing (Borderless VRR)',
+    description: 'Enables borderless Flip-Model G-SYNC / FreeSync VRR and lowest input delay. Turn off only if tearing appears on fixed-refresh displays.',
     control: 'toggle',
   },
   {
@@ -480,6 +480,10 @@ export const graphicsTabFields: string[] = [
   'resizableBar',
   'display_mode',
   'hdr',
+  'hdr_peak_brightness',
+  'hdr_black_level',
+  'hdr_brightness',
+  'hdr_paper_white',
   'resolution',
   'ultrawide',
   'allowTearing',
@@ -491,7 +495,15 @@ export const graphicsTabFields: string[] = [
   'first_person_fov',
   'perfOverlay',
   'panel_scale',
+  'perf_alerts',
   'hidePipelineBanner',
+]
+
+export const hdrSliderFields: string[] = [
+  'hdr_peak_brightness',
+  'hdr_black_level',
+  'hdr_brightness',
+  'hdr_paper_white',
 ]
 
 /** DualSense options shown on the Controls page. */
@@ -522,6 +534,7 @@ export const upscalingTabFields: string[] = [
   'frame_generation',
   'useMfgUnlocker',
   'reflex',
+  'vrr_mode',
   'frame_warp',
   'frame_warp_reach',
 ]
@@ -559,6 +572,11 @@ export const advancedOverrideFields: string[] = ['mfgUnlocker', 'ultimateEdition
 export const friendlyDescriptions: Record<string, string> = {
   display_mode: 'Switch between Borderless, Exclusive Fullscreen, and Windowed (Alt+Enter while playing).',
   hdr: 'Turn on HDR in Windows first. Restart the game to apply.',
+  hdr_peak_brightness: 'Set this to the peak brightness of your display.',
+  hdr_black_level: 'Lower gives deeper blacks. Raise it if shadows lose detail.',
+  hdr_brightness: 'Overall brightness of the picture in HDR.',
+  hdr_paper_white: 'Brightness of the HUD, menus and overlays in HDR.',
+  perf_alerts: 'F9 Auto Perf Alerts warn on low VRAM headrooms or driver limits (press F11 to dismiss).',
   resolution: 'Higher resolutions look sharper and use more video memory.',
   frame_rate: 'Limits FPS for steadier motion.',
   upscaler: 'Boosts FPS by rendering fewer pixels.',
@@ -570,6 +588,7 @@ export const friendlyDescriptions: Record<string, string> = {
   frame_generation: 'Adds extra frames for smoother motion.',
   frame_generator: 'DLSS needs an RTX card. FSR works on most GPUs.',
   reflex: 'Reduces the delay between input and what you see.',
+  vrr_mode: 'Coordinates NVIDIA G-SYNC, AMD FreeSync, and Adaptive Sync VRR with Reflex / Anti-Lag 2 frame-ceiling pacing (`floor(Hz - Hz²/3600)`).',
   frame_warp: 'Experimental. Adjusts the camera just before display without moving the HUD. Requires an NVIDIA RTX GPU, nvngx_latewarp.dll (install via Get Runtimes under System) and an active upscaler. Works without Frame Generation or with DLSS Frame Generation. FSR and XeSS Frame Generation are unsupported. Off by default.',
   frame_warp_reach: 'Limits how far Frame Warp can rotate each frame. The default of 1.9° matches the NGX single-pass gather kernel. Higher values may cause artifacts at the edges of the screen.',
   rain_fix: 'Auto follows the launcher toggle. On or Off overrides it and is saved by F10.',
@@ -608,6 +627,11 @@ export const segmentedTitleControls: Record<string, SegmentedOption[]> = {
   hdr: [
     { value: 'default', label: 'Off', matches: ['default', 'off'] },
     { value: 'on', label: 'On' },
+  ],
+  perf_alerts: [
+    { value: 'auto', label: 'Auto', matches: ['default', 'auto'] },
+    { value: 'always', label: 'Always' },
+    { value: 'off', label: 'Off' },
   ],
   frame_rate: [
     { value: 'default', label: 'Auto' },
@@ -671,6 +695,12 @@ export const segmentedTitleControls: Record<string, SegmentedOption[]> = {
     { value: 'off', label: 'Off' },
     { value: 'on', label: 'On' },
     { value: 'boost', label: 'Boost' },
+  ],
+  vrr_mode: [
+    { value: 'default', label: 'Auto (Hardware VRR)', matches: ['default', 'auto'] },
+    { value: 'gsync', label: 'NVIDIA G-SYNC' },
+    { value: 'freesync', label: 'AMD FreeSync' },
+    { value: 'off', label: 'Off' },
   ],
   texture_detail: [
     { value: 'default', label: 'Full', matches: ['default', 'full'] },
@@ -775,15 +805,41 @@ export const icons = {
 // verified memory budgets for the output that the game actually creates.
 const seriesSNative = new Set(['1280x720', '1280x800', '1664x936', '1680x1050', '1920x1080', '1920x1200', '2560x1440'])
 
-function outputSize(profile: string, resolution: string): string {
+export function outputSize(profile: string, resolution: string): string {
   if (resolution !== 'default') return resolution
   return profile === 'series-s' ? '1920x1080' : '3840x2160'
+}
+
+export function defaultUpscalerMode(profile: string): string {
+  return profile === 'series-s' ? 'quality' : 'performance'
 }
 
 export function allowsNative(profile: string, resolution: string, upscaler: string, nvidia: boolean): boolean {
   if (profile !== 'series-s') return true
   return nvidia && (upscaler === 'dlss' || upscaler === 'default')
     && seriesSNative.has(outputSize(profile, resolution))
+}
+
+export function fovSlider(
+  choices: string[],
+  value: string,
+  defaultLabel: string,
+  format = (choice: string) => `${choice}°`,
+) {
+  const index = choices.indexOf(value) + 1
+  const max = choices.length
+  return {
+    index,
+    min: 0,
+    max,
+    isDefault: index === 0,
+    text: index ? format(choices[index - 1]) : defaultLabel,
+    pct: max ? (100 * index) / max : 0,
+  }
+}
+
+export function fovSetting(choices: string[], position: number): string {
+  return choices[position - 1] ?? 'default'
 }
 
 const renderScales = new Map([

@@ -380,6 +380,7 @@ fn end() {
     // Clean window/app termination clears the crash-recovery marker so the
     // following launch does not falsely drop into Safe Mode.
     clear_clean_exit_marker();
+    larp_core::logging::shutdown();
     // SAFETY: ends this process, as the console ends a suspended title.
     unsafe { TerminateProcess(GetCurrentProcess(), 0) };
 }

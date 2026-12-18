@@ -59,6 +59,7 @@ pub struct LaunchOptions {
     pub auto_minimize: bool,
     pub game_language: String,
     pub ultrawide: bool,
+    #[serde(default = "default_true")]
     pub allow_tearing: bool,
     pub vsync: bool,
     pub async_compute: bool,
@@ -133,7 +134,7 @@ impl Default for LaunchOptions {
             auto_minimize: true,
             game_language: "auto".into(),
             ultrawide: false,
-            allow_tearing: false,
+            allow_tearing: true,
             vsync: false,
             async_compute: true,
             weather_fix: false,
@@ -150,7 +151,7 @@ impl Default for LaunchOptions {
             shader_prep_mode: default_shader_prep_mode(),
             resizable_bar: default_resizable_bar(),
             dstorage_nvme: true,
-            submit_ahead: true,
+            submit_ahead: false,
             discord_rpc: true,
             discord_app_id: String::new(),
         }
@@ -196,6 +197,14 @@ fn default_update_channel() -> String {
     "stable".into()
 }
 
+fn default_server_env() -> String {
+    "main".into()
+}
+
+fn default_server_url() -> String {
+    String::new()
+}
+
 pub const SUPPORTED_LANGUAGES: &[&str] = &[
     "auto", "ar", "en", "zh-CN", "zh-TW", "es", "pt-BR", "fr", "de", "ru", "it", "pl", "tr", "ko",
 ];
@@ -215,6 +224,14 @@ pub struct Config {
     pub language: String,
     #[serde(default = "default_update_channel")]
     pub update_channel: String,
+    #[serde(default = "default_server_env")]
+    pub server_env: String,
+    #[serde(default = "default_server_url")]
+    pub server_url: String,
+    #[serde(default = "default_true")]
+    pub telemetry_opt_in: bool,
+    #[serde(default)]
+    pub migrated_v020_main: bool,
     #[serde(default)]
     pub prepared_runtime_stamp: String,
 }
@@ -227,6 +244,10 @@ impl Default for Config {
             theme: Theme::default(),
             language: default_language(),
             update_channel: default_update_channel(),
+            server_env: default_server_env(),
+            server_url: default_server_url(),
+            telemetry_opt_in: true,
+            migrated_v020_main: true,
             prepared_runtime_stamp: String::new(),
         }
     }
@@ -327,6 +348,21 @@ impl Config {
                     config.update_channel = default_update_channel();
                     dirty = true;
                 }
+                if !matches!(config.server_env.as_str(), "main" | "testing") {
+                    config.server_env = default_server_env();
+                    dirty = true;
+                }
+                if !config.migrated_v020_main {
+                    config.server_env = default_server_env();
+                    config.update_channel = default_update_channel();
+                    config.migrated_v020_main = true;
+                    dirty = true;
+                }
+                let trimmed_url = config.server_url.trim().to_owned();
+                if trimmed_url != config.server_url {
+                    config.server_url = trimmed_url;
+                    dirty = true;
+                }
                 if dirty {
                     let _ = config.save(base);
                 }
@@ -395,6 +431,17 @@ impl Config {
         ensure!(
             matches!(self.update_channel.as_str(), "stable" | "rc"),
             "Choose a valid update channel"
+        );
+        ensure!(
+            matches!(self.server_env.as_str(), "main" | "testing"),
+            "Choose Main or Testing server channel"
+        );
+        let url_trimmed = self.server_url.trim();
+        ensure!(
+            url_trimmed.is_empty()
+                || ((url_trimmed.starts_with("http://") || url_trimmed.starts_with("https://"))
+                    && !url_trimmed.chars().any(char::is_whitespace)),
+            "Server URL must start with http:// or https:// without spaces"
         );
         ensure!(
             SUPPORTED_LANGUAGES.contains(&self.language.as_str()),
@@ -718,5 +765,32 @@ mod tests {
         if env::var_os("HYPERPORT_GAME_DIR").is_none() && env::var_os("LARP_GAME_DIR").is_none() {
             assert!(config.paths.game_dir.as_os_str().is_empty());
         }
+    }
+
+    #[test]
+    fn legacy_testing_config_migrates_once_to_main_stable() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = serde_json::json!({
+            "updateChannel": "rc",
+            "serverEnv": "testing"
+        });
+        fs::write(
+            dir.path().join("launcher-config.json"),
+            serde_json::to_vec_pretty(&legacy).unwrap(),
+        )
+        .unwrap();
+
+        let loaded = Config::load(dir.path()).unwrap();
+        assert_eq!(loaded.server_env, "main");
+        assert_eq!(loaded.update_channel, "stable");
+        assert!(loaded.migrated_v020_main);
+
+        let mut manual = loaded;
+        manual.server_env = "testing".into();
+        manual.update_channel = "rc".into();
+        manual.save(dir.path()).unwrap();
+        let reloaded = Config::load(dir.path()).unwrap();
+        assert_eq!(reloaded.server_env, "testing");
+        assert_eq!(reloaded.update_channel, "rc");
     }
 }

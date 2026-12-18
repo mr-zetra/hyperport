@@ -43,10 +43,15 @@ const LOW: D3D12_RESIDENCY_PRIORITY = D3D12_RESIDENCY_PRIORITY_LOW;
 /// (normal, no call).
 pub(crate) fn of(pool: Pool) -> Option<D3D12_RESIDENCY_PRIORITY> {
     match pool {
-        Pool::AliasPool | Pool::Textures | Pool::FedHeap | Pool::Bind | Pool::FrameGen | Pool::Sharpen => Some(HIGH),
+        Pool::AliasPool
+        | Pool::Textures
+        | Pool::FedHeap
+        | Pool::Bind
+        | Pool::FrameGen
+        | Pool::Sharpen
+        | Pool::RayReconstruction => Some(HIGH),
         Pool::Diagnostics => Some(LOW),
         Pool::Streamed
-        | Pool::RayReconstruction
         | Pool::Copies
         | Pool::Geometry
         | Pool::RayTracing
@@ -118,7 +123,13 @@ mod tests {
     fn every_frame_pools_are_high_and_the_rest_default() {
         for pool in crate::hostmem::POOLS {
             let want = match pool {
-                Pool::AliasPool | Pool::Textures | Pool::FedHeap | Pool::Bind | Pool::FrameGen | Pool::Sharpen => {
+                Pool::AliasPool
+                | Pool::Textures
+                | Pool::FedHeap
+                | Pool::Bind
+                | Pool::FrameGen
+                | Pool::Sharpen
+                | Pool::RayReconstruction => {
                     Some(D3D12_RESIDENCY_PRIORITY_HIGH)
                 }
                 Pool::Diagnostics => Some(D3D12_RESIDENCY_PRIORITY_LOW),

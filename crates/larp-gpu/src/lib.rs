@@ -18,6 +18,7 @@
 pub mod adapter;
 mod amdgen;
 pub mod antilag;
+pub mod vrr;
 mod cacheprune;
 mod fgcadence;
 mod submitzones;
@@ -31,6 +32,7 @@ mod askwhy;
 mod texheap;
 mod barriers;
 mod byteviews;
+mod lowram;
 mod cullfirst;
 pub mod nvprofile;
 mod pix;
@@ -69,6 +71,7 @@ pub mod ffx;
 pub mod fsr;
 pub mod xess;
 pub mod xefg;
+pub mod xefg_mfg;
 mod fsrfg;
 pub mod capture;
 pub mod console;
@@ -85,10 +88,13 @@ mod copystat;
 pub use copystat::Counting;
 pub mod descriptor;
 pub mod device;
+pub mod dof;
 mod draw;
 mod mesh_rest;
 mod drivercache;
+mod driverthreads;
 pub mod dxgi;
+pub mod exposure_barrier;
 pub mod fence;
 pub mod frame;
 pub mod hdr;
@@ -160,6 +166,7 @@ pub use host::{
     require_gameplay_device, set_frame_threads, system_virtual_memory, window_input,
 };
 pub use capture::request_screenshot;
+pub use draw::world_drawn_for;
 pub use hostmem::title_wc_heap;
 pub use titleviews::title_memory_view;
 /// For the runtime's changes of mapping (`larp-hle` xmem): `f`, a call
@@ -227,6 +234,7 @@ pub use watch::{
     title_memory_remapping,
     title_memory_view_again, title_memory_view_call, title_memory_view_cut, title_memory_view_short,
 };
+pub use driverthreads::for_preparation as driverthreads_for_preparation;
 
 fn enabled_by_default(name: &str) -> bool {
     !std::env::var(name).is_ok_and(|value| {

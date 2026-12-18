@@ -54,6 +54,7 @@ fn pose(orbit: Option<&str>, pitch: Option<&str>) -> (PoseTracker, View, Consume
     };
     let prev = ConsumedInput {
         frame_ns: 10_000_000,
+        stick_ts: 9_000_000,
         stick_x: 0,
         stick_y: 0,
         ..c
@@ -65,7 +66,7 @@ fn pose(orbit: Option<&str>, pitch: Option<&str>) -> (PoseTracker, View, Consume
     }
     tracker.consumed.stick_x = stick_x + 1_000;
     tracker.consumed.stick_y = stick_y + 500;
-    tracker.stick_last_ts_ns = NOW - 1_000_000;
+    tracker.consumed.stick_ts = NOW - 1_000_000;
     tracker.stick_rx = 0.5;
     tracker.stick_ry = 0.5;
     tracker.cam_rate = [0.5, -0.25];
@@ -126,8 +127,8 @@ fn pitch_off_keeps_newer_view_pitch_and_mouse_priority() {
     let mouse = |pitch, mixed: bool| {
         let (mut tracker, view, c) = pose(None, pitch);
         if !mixed {
-            tracker.stick_last_ts_ns = 0;
             tracker.consumed = c;
+            tracker.consumed.stick_ts = 0;
         }
         tracker.push_mouse(NOW, 10, -10);
         tracker.predict(&view, c, NOW, 0, false)
@@ -197,7 +198,7 @@ impl Pan {
             let [dx, dy] = held(rx, 0.0, step as f64 * 1e-9);
             self.acc[0] += dx;
             self.acc[1] += dy;
-            self.t.stick_last_ts_ns = self.now + k * step;
+            self.t.consumed.stick_ts = self.now + k * step;
         }
         self.now += self.frame_ns;
         self.view = build_target_view(&self.view, rate * self.frame_ns as f64 * 1e-9, 0.0);
@@ -213,7 +214,7 @@ impl Pan {
         self.t.stick_rx = live;
         self.t.stick_ry = 0.0;
         if live != rx {
-            self.t.stick_last_ts_ns = self.now + WARP_NS / 2;
+            self.t.consumed.stick_ts = self.now + WARP_NS / 2;
         }
         self.t.predict(&self.view, c, self.now + WARP_NS, 0, false)
     }
@@ -350,15 +351,15 @@ fn stale_stick_reports_and_stale_camera_rates_predict_nothing() {
         pan.frame(0.8, deg(60.0));
     }
     let t = &mut pan.t;
-    let polled = t.stick_last_ts_ns;
+    let polled = t.consumed.stick_ts;
     assert!(t.stick_rate(polled + 49_000_000)[0] > 0.0);
     assert_eq!(t.stick_rate(polled + 50_000_000), [0.0; 2]);
     // A fresh stick report cannot revive a camera rate 150 ms old.
     let rated = t.cam_rate_ns;
-    t.stick_last_ts_ns = rated + 140_000_000;
+    t.consumed.stick_ts = rated + 140_000_000;
     assert!(t.stick_rate(rated + 149_000_000)[0] > 0.0);
     assert_eq!(t.stick_rate(rated + 150_000_000), [0.0; 2]);
-    t.stick_last_ts_ns = 0;
+    t.consumed.stick_ts = 0;
     assert_eq!(t.stick_rate(rated + 1), [0.0; 2]);
 }
 

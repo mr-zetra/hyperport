@@ -155,6 +155,7 @@ pub fn run(
     larp_hle::modules::files::mount_at('G', title_dir);
     let temp = cfg.data_subdir(&format!("{:08X}/temp", title.id))?;
     larp_hle::modules::files::mount_at('T', &temp);
+    larp_gpu::dlss::nr::begin_run(temp.with_file_name("nr-session.lock"), env!("HYPERPORT_BUILD_ID"));
     larp_hle::runtime::set_title(larp_hle::runtime::Title { storage, ..title });
     larp_hle::console::set(match effective_console {
         Console::SeriesX => larp_hle::console::Console::SeriesX,
@@ -200,6 +201,9 @@ pub fn run(
     // Host device creation (including upscaler setup) can map driver caches
     // before the title has a chance to reserve its 32-bit graphics heap.
     larp_hle::modules::xmem::reserve_low4g_cushion();
+    // Keep the soft minimum working set elevated so Windows trims background
+    // apps before paging out hot runtime/title pages during long sessions.
+    larp_hle::working_set::keep();
     // Issue #121 / #96: prevent Windows display sleep and screensavers while playing
     // (especially on gamepad / cutscenes where no mouse/keyboard events arrive).
     struct SleepInhibitGuard;
@@ -324,6 +328,7 @@ pub fn run(
     larp_hle::modules::placement::start();
     // The settings file before the hooks that read it.
     larp_hle::settings::load(larp_hle::runtime::title().settings_file());
+    larp_hle::settings::set_dof_change_hook(larp_gpu::dof::set_enabled);
     larp_loader::report_crashes();
     larp_loader::log_crashes_to(temp.with_file_name("crashes.log"));
     larp_hle::modules::kernel::report_host_aborts();
@@ -364,6 +369,8 @@ pub fn run(
     crate::hooks::stream_band_choice(&hash, image.base());
     crate::hooks::settings(&hash, image.base());
     crate::hooks::first_person(&hash, image.base());
+    // SAFETY: `image` matches `hash` and no title threads run yet.
+    unsafe { larp_hle::screenfx::install(&hash, image.base()) };
     crate::hooks::turn_limit(&hash, image.base());
     crate::hooks::population(&hash, image.base());
     crate::hooks::aim_vignette(&hash, image.base());
@@ -408,6 +415,7 @@ pub fn run(
     // A direct entry-point return bypasses the CRT exit hook. Drain before
     // the loader's atexit handler ends the other threads.
     larp_hle::modules::lifecycle::drain_saves();
+    larp_gpu::dlss::nr::clean_exit(code);
     println!("title exited with {code}");
     // Verify the original title executable on disk remained untouched.
     if let Ok(after_bytes) = std::fs::read(exe) {

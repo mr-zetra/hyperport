@@ -1683,7 +1683,7 @@ struct WorkQueue<T> {
 }
 
 struct QueueState<T> {
-    jobs: VecDeque<T>,
+    jobs: VecDeque<(T, crate::list::DetileQueued)>,
     closed: bool,
 }
 
@@ -1706,7 +1706,7 @@ impl<T> WorkQueue<T> {
         if state.jobs.len() >= self.capacity {
             return Err((Given::Full, job));
         }
-        state.jobs.push_back(job);
+        state.jobs.push_back((job, crate::list::DetileQueued::new()));
         drop(state);
         self.ready.notify_one();
         Ok(())
@@ -1716,7 +1716,7 @@ impl<T> WorkQueue<T> {
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let mut state = self.ready.wait_while(state, |s| s.jobs.is_empty() && !s.closed)
             .unwrap_or_else(|e| e.into_inner());
-        state.jobs.pop_front()
+        state.jobs.pop_front().map(|(job, _)| job)
     }
 
     fn close(&self) {
@@ -2375,6 +2375,10 @@ fn missing_pieces(shape: &Shape, new: (u32, u32), done: &BTreeSet<(u32, u32)>) -
         .count()
 }
 
+fn retained_levels(first: u32, end: u32, new: (u32, u32)) -> std::iter::Peekable<impl Iterator<Item = u32>> {
+    (first..end).filter(move |level| !(new.0..new.1).contains(level)).peekable()
+}
+
 /// The change `c` of `handle` is complete: the levels it keeps are copied on
 /// the card from the texture the handle shows into its own, which the
 /// handle shows from now on, and the drain makes the slots showing the
@@ -2428,15 +2432,15 @@ fn complete(
     let mut whole = missing == 0;
     let mut hashes = c.hashes;
     let mut copy = None;
-    let kept: Vec<u32> = (c.first..layout.desc.mips).filter(|l| !(c.new.0..c.new.1).contains(l)).collect();
-    if !kept.is_empty() {
+    let mut kept = retained_levels(c.first, layout.desc.mips, c.new);
+    if kept.peek().is_some() {
         match &r.shown {
             Some((_, old_shape, old)) => {
                 whole &= r.shown_whole;
                 let mut subresources = Vec::new();
                 let mut lacking = 0;
                 let mut bytes = 0;
-                for &level in &kept {
+                for level in kept {
                     for slice in 0..slices {
                         match (subresource(old_shape, old, level, slice), subresource(&shape, &hosted, level, slice)) {
                             (Some(from), Some(to)) => {
@@ -2461,6 +2465,7 @@ fn complete(
             None => {
                 whole = false;
                 premise(PLACE, || {
+                    let kept: Vec<_> = kept.collect();
                     format!("handle {handle:#x} keeps levels {kept:?} it never held (its first change brought none): not uploaded")
                 });
             }
@@ -2984,7 +2989,7 @@ fn sparse_heaps() -> Option<SparseHeaps> {
     let pressure = Pressure {
         level: crate::cardmem::pressure_level(),
         over_target: card_over,
-        at_budget: figures.is_some_and(|(f, _)| f.used >= f.budget),
+        at_budget: figures.is_some_and(|(f, _)| f.budget != 0 && f.used >= f.budget),
     };
     Some(SparseHeaps { ids, page: page as usize, revisions, pressure })
 }
@@ -2993,7 +2998,7 @@ fn sparse_heaps() -> Option<SparseHeaps> {
 /// target relaxes the allocator's fragmentation requirement.
 fn compaction_pressure(figures: Option<(crate::cardmem::Figures, u64)>, always: bool) -> Option<bool> {
     match figures {
-        Some((f, threshold)) if always || f.used > threshold => Some(f.used > f.target()),
+        Some((f, threshold)) if f.budget != 0 && (always || f.used > threshold) => Some(f.used > f.target()),
         _ if always => Some(false),
         _ => None,
     }
@@ -4509,7 +4514,10 @@ mod kept_limit_tests {
 
 #[cfg(test)]
 mod read_pool_tests {
-    use super::{MIN_MAX_TEX_DIM, POOL_BYTES, POOL_CLASSES, Pool, clamped_first_mip, class_of, combine_max_tex_dim, parse_max_tex_dim};
+    use super::{
+        MIN_MAX_TEX_DIM, POOL_BYTES, POOL_CLASSES, Pool, clamped_first_mip, class_of, combine_max_tex_dim,
+        parse_max_tex_dim, retained_levels,
+    };
 
     #[test]
     fn a_read_takes_the_power_of_two_class_that_holds_it() {
@@ -4558,6 +4566,18 @@ mod read_pool_tests {
         // SAFETY: as above.
         unsafe { std::ptr::write_bytes(next.at, 0, next.len) };
         assert!(next.cap >= next.len);
+    }
+
+    #[test]
+    fn retained_levels_preserve_the_first_copy_and_missing_source_diagnostic() {
+        assert_eq!(retained_levels(2, 2, (2, 2)).peek(), None);
+        assert_eq!(retained_levels(2, 7, (2, 7)).peek(), None);
+        let mut partial = retained_levels(1, 7, (1, 3));
+        assert_eq!(partial.peek(), Some(&3));
+        assert!(partial.eq(3..7));
+        let mut missing = retained_levels(2, 5, (2, 2));
+        assert_eq!(missing.peek(), Some(&2));
+        assert_eq!(missing.collect::<Vec<_>>(), [2, 3, 4]);
     }
 
     #[test]

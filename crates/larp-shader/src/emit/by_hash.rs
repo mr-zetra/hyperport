@@ -53,6 +53,21 @@ pub(crate) struct Code {
 /// The table.
 pub(crate) const CODE: &[Code] = include!("by_hash/code.rs");
 
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TileRole {
+    Writer,
+    Reader,
+}
+
+pub(crate) struct WideTile {
+    #[allow(dead_code)]
+    pub role: TileRole,
+    pub code: Code,
+}
+
+pub(crate) const WIDE_TILES: &[WideTile] = include!("by_hash/wide_tiles.rs");
+
 /// The replacement of CS_DefragHeap_ComputeRelocations' scan (0xcc..0x5dc), for the two builds
 /// of the program in [`CODE`]: see the comment of the first.
 const DEFRAG_SCAN: &[u32] = include!("by_hash/defrag_scan.rs");
@@ -143,6 +158,15 @@ pub(super) fn code_rules(code: &[u8]) -> impl Iterator<Item = &'static Code> {
 fn code_rules_for(len: usize, fnv: u64) -> impl Iterator<Item = &'static Code> {
     code_rules_with(len, fnv, sun_tile_pack)
         .chain(water_tap_rules(len, fnv, water_taps_enabled))
+        .chain(wide_tiles_for(len, fnv))
+}
+
+pub(crate) fn wide_tiles_for(len: usize, fnv: u64) -> impl Iterator<Item = &'static Code> {
+    let on = crate::wide_tiles::enabled();
+    WIDE_TILES
+        .iter()
+        .map(|t| &t.code)
+        .filter(move |r| on && r.len == len && r.fnv == fnv)
 }
 
 fn code_rules_with(
@@ -650,6 +674,19 @@ const EXCHANGED_ADDS: &[u64] = include!("by_hash/exchanged_adds.rs");
 const BOUNDED_SCALAR_READS: &[u64] = include!("by_hash/bounded_scalar_reads.rs");
 const ROUNDED_POINT_SAMPLES: &[u64] = include!("by_hash/rounded_point_samples.rs");
 
+/// `Rule::WaveWide` compute programs whose cross-lane operations inside
+/// `[from, to)` are wave-local early-outs or wave-uniform scalar spills rather
+/// than 64-lane tile reductions (`LARP_LOCAL_WAVE_BODY=0` disables).
+const LOCAL_WAVE_BODY: &[(u64, usize, usize)] = include!("by_hash/local_wave_body.rs");
+
+fn local_wave_body() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        !std::env::var("LARP_LOCAL_WAVE_BODY")
+            .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false"))
+    })
+}
+
 /// The lowering details switched on for one program. The default switches nothing on.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct Lowering {
@@ -673,6 +710,8 @@ pub(super) struct Lowering {
     pub bounded_scalar_reads: bool,
     /// [`ROUNDED_POINT_SAMPLES`].
     pub rounded_points: bool,
+    /// [`LOCAL_WAVE_BODY`]: byte-offset range kept wave-local on Wave32 hosts.
+    pub local_wave_body: Option<(usize, usize)>,
     /// Table view containing a scalar unsigned UAV: user-data index and table dword.
     pub uint_buffer: Option<(u8, u32)>,
 }
@@ -694,6 +733,10 @@ fn lowering_of(h: u64) -> Lowering {
         exchanged_adds: EXCHANGED_ADDS.contains(&h),
         bounded_scalar_reads: BOUNDED_SCALAR_READS.contains(&h),
         rounded_points: ROUNDED_POINT_SAMPLES.contains(&h),
+        local_wave_body: LOCAL_WAVE_BODY
+            .iter()
+            .find(|e| e.0 == h && local_wave_body())
+            .map(|e| (e.1, e.2)),
         uint_buffer: classifier_flags(h, classifier_uint()),
     }
 }
@@ -749,6 +792,7 @@ thread_local! {
             exchanged_adds: false,
             bounded_scalar_reads: false,
             rounded_points: false,
+            local_wave_body: None,
             uint_buffer: None,
         }) };
 }
@@ -942,7 +986,7 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
     if l != Lowering::default() {
         let Lowering {
             alike, halves, batch, counted, chosen_samplers, own_barriers, ordered_views, exchanged_adds,
-            bounded_scalar_reads, rounded_points, uint_buffer,
+            bounded_scalar_reads, rounded_points, local_wave_body, uint_buffer,
         } = l;
         f.u64(4);
         for on in [alike, halves, batch, counted, chosen_samplers] {
@@ -969,6 +1013,11 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
         }
         if rounded_points {
             f.u64(10);
+        }
+        if let Some((from, to)) = local_wave_body {
+            f.u64(13);
+            f.usize(from);
+            f.usize(to);
         }
         any = true;
     }

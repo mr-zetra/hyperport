@@ -344,6 +344,37 @@ struct State {
     evaluated: bool,
 }
 
+impl State {
+    fn begin(&mut self, requested: bool) -> bool {
+        let prior = std::mem::take(&mut self.evaluated);
+        requested || !prior
+    }
+}
+
+// Complete under the same guard as begin(). Restoration can run after
+// unlocking and must never resurrect success over a newer missed dispatch.
+fn finish_attempt(
+    mut state: std::sync::MutexGuard<'_, State>,
+    result: i32,
+    restore_and_hold: impl FnOnce(),
+) -> Result<(), i32> {
+    state.evaluated = result >= SUCCESS;
+    drop(state);
+    restore_and_hold();
+    if result < SUCCESS { Err(result) } else { Ok(()) }
+}
+
+fn set_changed<T: PartialEq>(cached: &mut T, value: T, set: impl FnOnce() -> i32) -> Result<(), i32> {
+    if *cached != value {
+        let code = set();
+        if code < SUCCESS {
+            return Err(code);
+        }
+        *cached = value;
+    }
+    Ok(())
+}
+
 // SAFETY: the runtime's context is used under `state`'s lock alone.
 unsafe impl Send for Runtime {}
 unsafe impl Sync for Runtime {}
@@ -548,6 +579,7 @@ pub(crate) fn dispatch(
         crate::dlss::input_resource(list, d.reactive)
     };
     let mut s = runtime.state.lock().unwrap_or_else(|e| e.into_inner());
+    let reset = s.begin(d.reset);
     let hdr = ctx.flags & FFX_HDR != 0;
     // Only allocate an internal sharpen target when the caller didn't already wrap output with one;
     // otherwise dlss::dispatch and xess::dispatch share the same singleton scratch texture and self-hazard.
@@ -605,17 +637,20 @@ pub(crate) fn dispatch(
         if d.vectors_scale[0] == 0.0 { 1.0 } else { d.vectors_scale[0] },
         if d.vectors_scale[1] == 0.0 { 1.0 } else { d.vectors_scale[1] },
     ];
-    if s.velocity_scale != scale {
-        // SAFETY: an initialised context.
-        unsafe { (api.velocity_scale)(runtime.handle, scale[0], scale[1]) };
-        s.velocity_scale = scale;
+    // SAFETY: both setters use the initialised context under its state lock.
+    if let Err(code) = set_changed(&mut s.velocity_scale, scale, || unsafe {
+        (api.velocity_scale)(runtime.handle, scale[0], scale[1])
+    }) {
+        once_failed("setting velocity scale", code);
+        return Err(());
     }
     let multiplier =
         if d.pre_exposure.is_finite() && d.pre_exposure > 0.0 { 1.0 / d.pre_exposure } else { 1.0 };
-    if s.exposure_multiplier != multiplier {
-        // SAFETY: an initialised context.
-        unsafe { (api.exposure_multiplier)(runtime.handle, multiplier) };
-        s.exposure_multiplier = multiplier;
+    if let Err(code) = set_changed(&mut s.exposure_multiplier, multiplier, || unsafe {
+        (api.exposure_multiplier)(runtime.handle, multiplier)
+    }) {
+        once_failed("setting exposure multiplier", code);
+        return Err(());
     }
     let jitter = if negate_jitter() { [-d.jitter[0], -d.jitter[1]] } else { d.jitter };
     let exposure_texture = if flags & EXPOSURE_SCALE_TEXTURE != 0 {
@@ -645,7 +680,7 @@ pub(crate) fn dispatch(
         output: xess_out,
         jitter,
         exposure: 1.0,
-        reset_history: u32::from(d.reset || !s.evaluated),
+        reset_history: u32::from(reset),
         input: d.render,
         color_base: [0, 0],
         velocity_base: [0, 0],
@@ -660,19 +695,18 @@ pub(crate) fn dispatch(
     // SAFETY: an initialised context, an open host list and live host
     // resources in the states the runtime asks.
     let result = unsafe { (api.execute)(runtime.handle, list.list.as_raw(), &params) };
-    drop(s);
-    // The runtime set its own heaps, root signature and pipeline.
-    state.after_foreign(list);
-    // The list's run needs the context: destroyed only after it.
-    list.hold(Box::new(runtime.clone()));
-    if result < SUCCESS {
-        once_failed("executing", result);
+    if let Err(code) = finish_attempt(s, result, || {
+        // The runtime set its own heaps, root signature and pipeline.
+        state.after_foreign(list);
+        // The list's run needs the context: destroyed only after it.
+        list.hold(Box::new(runtime.clone()));
+    }) {
+        once_failed("executing", code);
         return Err(());
     }
     if let Some((src, strength, mode)) = sharpen_src {
         crate::sharpen::record_from(list, state, &src, output, hdr, strength, mode);
     }
-    runtime.state.lock().unwrap_or_else(|e| e.into_inner()).evaluated = true;
     EVALUATED.fetch_add(1, Relaxed);
     Ok(())
 }
@@ -696,6 +730,53 @@ pub(crate) fn report(frames: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failures_cut_only_the_affected_history_until_success() {
+        let mut a = State::default();
+        let mut b = State::default();
+        assert!(a.begin(false));
+        a.evaluated = true;
+        assert!(!a.begin(false));
+        a.evaluated = true;
+        assert!(a.begin(true));
+        assert!(a.begin(false));
+        assert!(a.begin(false));
+        a.evaluated = true;
+        assert!(b.begin(false));
+        assert!(!a.begin(false));
+        assert!(a.begin(false));
+    }
+
+    #[test]
+    fn every_execute_restores_and_holds_and_only_success_clears_reset() {
+        let state = Mutex::new(State::default());
+        let mut holds = 0;
+        for (index, (result, requested, expected)) in [
+            (0, false, true), (1, false, false), (-1, true, true), (-2, false, true),
+            (0, false, true), (0, false, false), (0, false, true),
+        ].into_iter().enumerate() {
+            let mut guard = state.lock().unwrap();
+            let reset = guard.begin(requested);
+            assert_eq!(reset, expected);
+            let res = finish_attempt(guard, result, || {
+                holds += 1;
+                if index == 5 { state.try_lock().unwrap().evaluated = false; }
+            });
+            assert_eq!(holds, index + 1);
+            assert_eq!(res.is_ok(), result >= SUCCESS);
+        }
+    }
+
+    #[test]
+    fn rejected_setters_are_retried() {
+        let mut cached = 1.0;
+        assert_eq!(set_changed(&mut cached, 2.0, || -1), Err(-1));
+        assert_eq!(cached, 1.0);
+        assert_eq!(set_changed(&mut cached, 2.0, || 1), Ok(()));
+        assert_eq!(cached, 2.0);
+        assert_eq!(set_changed(&mut cached, 2.0, || panic!()), Ok(()));
+    }
 
     #[test]
     fn presets_hold_the_title_ratios() {

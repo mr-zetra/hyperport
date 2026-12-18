@@ -141,7 +141,16 @@ static API: OnceLock<Result<Api, String>> = OnceLock::new();
 static WANTED: AtomicU8 = AtomicU8::new(Mode::On as u8);
 static GIVEN: AtomicU8 = AtomicU8::new(NONE);
 static ACTIVE: AtomicBool = AtomicBool::new(false);
+static APPLIED_VRR_US: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 const NONE: u8 = u8::MAX;
+
+/// Re-pushes sleep mode to NVAPI / Streamline when the VRR refresh ceiling changes.
+pub(crate) fn refresh_vrr_pacing() {
+    let want_us = crate::vrr::reflex_min_interval_us();
+    if APPLIED_VRR_US.load(Relaxed) != want_us && GIVEN.load(Relaxed) != NONE {
+        GIVEN.store(NONE, Relaxed);
+    }
+}
 
 /// Asks for `mode`, from any thread at any time.
 pub fn set(mode: Mode) {
@@ -151,7 +160,7 @@ pub fn set(mode: Mode) {
 /// For the settings menu: how the mode stands now.
 pub fn status() -> String {
     let wanted = WANTED.load(Relaxed);
-    if crate::xefg::on() && !reflex_with_xefg() {
+    if crate::xefg::presents() && !reflex_with_xefg() {
         return if wanted != Mode::Off as u8 {
             "Paused while XeSS frame generation uses Intel XeLL.".to_owned()
         } else {
@@ -193,7 +202,7 @@ enum Backend {
 ///   `Off` to `On` because DLSS-G requires Reflex.
 fn wanted_now() -> u8 {
     let wanted = WANTED.load(Relaxed);
-    if crate::xefg::on() && !reflex_with_xefg() {
+    if crate::xefg::presents() && !reflex_with_xefg() {
         if wanted != Mode::Off as u8 {
             static SAID: AtomicBool = AtomicBool::new(false);
             if !SAID.swap(true, Relaxed) {
@@ -215,7 +224,8 @@ fn wanted_now() -> u8 {
 /// to the driver first.
 fn api() -> Option<Backend> {
     let wanted = wanted_now();
-    if GIVEN.load(Relaxed) != wanted {
+    let vrr_us = if wanted == Mode::Off as u8 { 0 } else { crate::vrr::reflex_min_interval_us() };
+    if GIVEN.load(Relaxed) != wanted || (ACTIVE.load(Relaxed) && APPLIED_VRR_US.load(Relaxed) != vrr_us) {
         give(wanted);
     }
     if !ACTIVE.load(Relaxed) {
@@ -240,23 +250,26 @@ pub(crate) fn presenting_frame() -> u64 {
 fn give(wanted: u8) {
     static GIVING: Mutex<()> = Mutex::new(());
     let _one = GIVING.lock().unwrap_or_else(PoisonError::into_inner);
-    if GIVEN.load(Relaxed) == wanted {
+    let on = wanted != Mode::Off as u8;
+    let min_interval_us = if on { crate::vrr::reflex_min_interval_us() } else { 0 };
+    if GIVEN.load(Relaxed) == wanted && (!ACTIVE.load(Relaxed) || APPLIED_VRR_US.load(Relaxed) == min_interval_us) {
         return;
     }
-    let on = wanted != Mode::Off as u8;
     if crate::streamline::active() {
         // Through Streamline, whose markers DLSS-G needs whatever the mode:
         // they are given with the mode off too.
-        let given = crate::streamline::reflex_mode(u32::from(wanted));
+        let given = crate::streamline::reflex_mode(u32::from(wanted), min_interval_us);
         if given {
             tracing::info!(
                 mode = ?[Mode::Off, Mode::On, Mode::Boost][usize::from(wanted.min(2))],
+                min_interval_us,
                 "Reflex: through Streamline; the update thread sleeps before each game tick as it says"
             );
         } else {
             tracing::warn!("Reflex: Streamline refused the mode; no sleep and no markers");
         }
         ACTIVE.store(given, Relaxed);
+        APPLIED_VRR_US.store(if given { min_interval_us } else { 0 }, Relaxed);
         GIVEN.store(wanted, Relaxed);
         return;
     }
@@ -276,7 +289,7 @@ fn give(wanted: u8) {
                 version: version::<SleepMode>(),
                 low_latency: u8::from(on),
                 boost: u8::from(boost),
-                minimum_interval_us: 0,
+                minimum_interval_us: min_interval_us,
                 use_markers: 1,
                 use_min_queue_time: 0,
                 reserved: [0; 30],
@@ -291,6 +304,7 @@ fn give(wanted: u8) {
             } else if on {
                 tracing::info!(
                     boost,
+                    min_interval_us,
                     "Reflex: low latency mode on; the update thread sleeps before each game tick for as long as the driver says"
                 );
                 true
@@ -301,6 +315,7 @@ fn give(wanted: u8) {
         }
     };
     ACTIVE.store(active, Relaxed);
+    APPLIED_VRR_US.store(if active { min_interval_us } else { 0 }, Relaxed);
     GIVEN.store(wanted, Relaxed);
 }
 

@@ -291,7 +291,13 @@ void main(uint3 group_id : SV_GroupID)
         uint fe = list_word(table1, 32u);
         uint fs = view_shift(fe);
         RWByteAddressBuffer fv = ResourceDescriptorHeap[min(fe, NULL_SLOT)];
+#ifdef HYPERPORT_WIDE_TILES
+        // Widened tile word (larp_shader::wide_tiles): x on bits 0-8, y on 9-16,
+        // flags 1-15 on 17-31; bit 0 is restored on decode by every reader.
+        uint value = x | (y << 9u) | ((word << 16u) & 0xfffe0000u);
+#else
         uint value = (y << 8u) | x | (word << 16u);
+#endif
         [unroll]
         for (uint c = 0u; c < 25u; c += 1u)     // 0x1108
         {

@@ -89,7 +89,16 @@ static API: OnceLock<Result<Api, String>> = OnceLock::new();
 static WANTED: AtomicU8 = AtomicU8::new(1);
 static GIVEN: AtomicU8 = AtomicU8::new(NONE);
 static ACTIVE: AtomicBool = AtomicBool::new(false);
+static APPLIED_MAX_FPS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 const NONE: u8 = u8::MAX;
+
+/// Re-pushes `ApiDataV1::max_fps` when the FreeSync VRR refresh ceiling changes.
+pub(crate) fn refresh_vrr_pacing() {
+    let want_fps = crate::vrr::antilag_max_fps();
+    if APPLIED_MAX_FPS.load(Relaxed) != want_fps && GIVEN.load(Relaxed) != NONE {
+        GIVEN.store(NONE, Relaxed);
+    }
+}
 
 static DELAYS: AtomicU64 = AtomicU64::new(0);
 static DELAYED_US: AtomicU64 = AtomicU64::new(0);
@@ -110,7 +119,7 @@ pub fn status() -> String {
     if !larp_shader::emit::host_is_amd() {
         return "AMD Radeon cards only.".to_owned();
     }
-    if crate::xefg::on() {
+    if crate::xefg::presents() {
         return "Paused while XeSS frame generation uses Intel XeLL.".to_owned();
     }
     if crate::dlssfg::running().is_some() && !with_fg() {
@@ -145,7 +154,7 @@ fn load() -> Result<Api, String> {
     }
     let api = Api(api);
     // Off to begin with, as the SDK's Initialize does.
-    let hr = api.update(&mut v1(false) as *mut ApiDataV1 as *mut c_void);
+    let hr = api.update(&mut v1(false, 0) as *mut ApiDataV1 as *mut c_void);
     if hr.is_err() {
         // SAFETY: the reference the driver gave us.
         unsafe {
@@ -157,14 +166,14 @@ fn load() -> Result<Api, String> {
     Ok(api)
 }
 
-fn v1(on: bool) -> ApiDataV1 {
+fn v1(on: bool, max_fps: u32) -> ApiDataV1 {
     ApiDataV1 {
         size: size_of::<ApiDataV1>() as u32,
         version: 1,
         mode: if on { 1 } else { 2 },
         control: std::ptr::null(),
         control_len: 0,
-        max_fps: 0,
+        max_fps,
     }
 }
 
@@ -172,7 +181,8 @@ fn v1(on: bool) -> ApiDataV1 {
 /// given to the driver first.
 fn api() -> Option<&'static Api> {
     let wanted = wanted_now();
-    if GIVEN.load(Relaxed) != wanted {
+    let max_fps = if wanted != 0 { crate::vrr::antilag_max_fps() } else { 0 };
+    if GIVEN.load(Relaxed) != wanted || (ACTIVE.load(Relaxed) && APPLIED_MAX_FPS.load(Relaxed) != max_fps) {
         give(wanted);
     }
     if !ACTIVE.load(Relaxed) {
@@ -185,7 +195,7 @@ fn api() -> Option<&'static Api> {
 /// pacer (two limiters on one frame; Reflex pauses there too).
 fn wanted_now() -> u8 {
     let wanted = WANTED.load(Relaxed);
-    if wanted != 0 && crate::xefg::on() {
+    if wanted != 0 && crate::xefg::presents() {
         static SAID: AtomicBool = AtomicBool::new(false);
         if !SAID.swap(true, Relaxed) {
             tracing::info!("Anti-Lag 2: paused while XeSS frame generation uses Intel XeLL");
@@ -214,10 +224,11 @@ fn with_fg() -> bool {
 fn give(wanted: u8) {
     static GIVING: Mutex<()> = Mutex::new(());
     let _one = GIVING.lock().unwrap_or_else(PoisonError::into_inner);
-    if GIVEN.load(Relaxed) == wanted {
+    let on = wanted != 0;
+    let max_fps = if on { crate::vrr::antilag_max_fps() } else { 0 };
+    if GIVEN.load(Relaxed) == wanted && (!ACTIVE.load(Relaxed) || APPLIED_MAX_FPS.load(Relaxed) == max_fps) {
         return;
     }
-    let on = wanted != 0;
     // Never looked for on another vendor's card, nor while it stays off.
     let api = if on && larp_shader::emit::host_is_amd() { Some(API.get_or_init(load)) } else { API.get() };
     let active = match api {
@@ -229,12 +240,18 @@ fn give(wanted: u8) {
             false
         }
         Some(Ok(api)) => {
-            let hr = api.update(&mut v1(on) as *mut ApiDataV1 as *mut c_void);
+            let hr = api.update(&mut v1(on, max_fps) as *mut ApiDataV1 as *mut c_void);
             if hr.is_err() {
                 tracing::warn!(?hr, "Anti-Lag 2: the driver refused the mode");
                 false
             } else {
-                tracing::info!(on, "Anti-Lag 2: {}", if on { "on; the update thread waits before each game tick for as long as the driver says" } else { "off" });
+                APPLIED_MAX_FPS.store(if on { max_fps } else { 0 }, Relaxed);
+                tracing::info!(
+                    on,
+                    max_fps,
+                    "Anti-Lag 2: {}",
+                    if on { "on; the update thread waits before each game tick for as long as the driver says" } else { "off" }
+                );
                 on
             }
         }

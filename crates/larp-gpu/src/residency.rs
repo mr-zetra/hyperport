@@ -129,7 +129,7 @@ fn prune(p: &mut Paging, retired: &mut Vec<ID3D12Resource>) {
     let mut i = 0;
     while i < p.pending.len() {
         // SAFETY: a plain query (`u64::MAX` once the device is removed).
-        if unsafe { p.pending[i].fence.GetCompletedValue() } >= p.pending[i].value {
+        if crate::host::fence_reached(unsafe { p.pending[i].fence.GetCompletedValue() }, p.pending[i].value) {
             let done = p.pending.swap_remove(i);
             retired.push(done.resource);
             p.free.push(PagingFence {
