@@ -4136,6 +4136,7 @@ pub(crate) mod placed_unmap_tests {
     }
 
     #[test]
+    #[ignore = "requires a D3D12 device"]
     fn last_anchor_detaches_views_and_tick_reaps_after_copy_release() {
         if crate::descriptor::stage::run_isolated_with(
             "resource::placed_unmap_tests::last_anchor_detaches_views_and_tick_reaps_after_copy_release",

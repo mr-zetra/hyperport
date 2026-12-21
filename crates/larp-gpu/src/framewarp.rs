@@ -2363,8 +2363,10 @@ mod tests {
 
     #[test]
     fn warp_allocations_are_tagged_at_creation_once() {
-        let source = include_str!("framewarp.rs").split("#[cfg(test)]\nmod tests").next().unwrap();
-        let field = include_str!("framewarp/field.rs");
+        let source_buf = include_str!("framewarp.rs").replace("\r\n", "\n");
+        let source = source_buf.split("#[cfg(test)]\nmod tests").next().unwrap();
+        let field_buf = include_str!("framewarp/field.rs").replace("\r\n", "\n");
+        let field = field_buf.as_str();
         for code in [source, field] {
             assert_eq!(code.matches(".CreateCommittedResource(").count(), 1);
             assert_eq!(code.matches("hostmem::committed(crate::hostmem::Pool::FrameGen").count(), 1);

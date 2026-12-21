@@ -711,6 +711,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires a D3D12 device"]
     fn gather_clears_stale_gap_even_when_rr_is_off() {
         if crate::descriptor::stage::run_isolated("rr::tests::gather_clears_stale_gap_even_when_rr_is_off") {
             return;

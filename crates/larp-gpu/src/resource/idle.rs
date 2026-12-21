@@ -198,6 +198,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires a D3D12 device"]
     fn default_off_skips_stamps() {
         if crate::descriptor::stage::run_isolated_with(
             "resource::idle::tests::default_off_skips_stamps",
@@ -219,6 +220,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires a D3D12 device"]
     fn only_noted_idle_copies_lower_and_next_use_raises_once() {
         if crate::descriptor::stage::run_isolated_with(
             "resource::idle::tests::only_noted_idle_copies_lower_and_next_use_raises_once",

@@ -4576,7 +4576,7 @@ pub(super) mod tests {
             let mut cmd = Command::new(std::env::current_exe().unwrap());
             configure(&mut cmd);
             let mut child = cmd
-                .args(["--exact", test])
+                .args(["--exact", test, "--include-ignored"])
                 .env(CHILD, "1")
                 .env("LARP_ENTRY_BUSY_DIRECT", "1")
                 .stdout(Stdio::piped())
