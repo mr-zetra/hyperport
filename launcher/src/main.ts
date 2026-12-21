@@ -276,7 +276,7 @@ let modProgress: { id: string; message: string; bytes: number; total: number | n
 type ReleaseCategory = 'new' | 'improved' | 'changed' | 'fixed'
 type ReleaseFilter = 'all' | ReleaseCategory
 
-let selectedReleaseId = 'v0.2.7'
+let selectedReleaseId = 'v0.2.8'
 let releaseFilter: ReleaseFilter = 'all'
 let creditsSubTab: 'credits' | 'licenses' = 'credits'
 let githubStats: GithubCommunityStats | null = null
@@ -5481,19 +5481,19 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
  * ============================================================================ */
 
 const BUILTIN_WHATS_NEW = {
-  version: '0.2.7',
+  version: '0.2.8',
   launcherNotes: [
-    'Hyperport v0.2.7 Root-Cause Hotfix (v0.2.6 -> v0.2.7): rebuilt every shipped replacement DXIL cleanly from 9-bit wide-tile HLSL sources and bumped the unified Hyperport runtime & launcher release to v0.2.7',
+    'Hyperport v0.2.8 Verified Stable Convergence (v0.2.7 -> v0.2.8): clean-checkout CI build staging, verified 16x16 tile fix, and unified v0.2.8 launcher & runtime synchronization',
     'Launcher Performance, VRAM & Sync Workstation: Smooth frame pacing (`frame_pacing`), `120 FPS` cap selector, expandable MiB-precision VRAM headroom (`vram-observed.json`), Auto + Ultrawide display matching, Live Sync badges, and interval-window FPS telemetry parsing',
     'Launcher Security & Hygiene: `/DEPENDENTLOADFLAG:0x800` + `SetDefaultDllDirectories` proxy DLL hardening, read-only game folder protection (`bindings.ini`), 5 MiB `launcher.log` rotation, and 12-locale parity',
   ],
   clientNotes: [
-    'True Root-Cause Fix for 16x16 Sun/Shadow/Lighting Box Artifacts Across All Modes: replaced timestamp-only DXIL freshness checks in build.rs with content + include + DXC compiler digests (including nvidia-od), eliminating stale pre-v0.2.5 8-bit tile DXIL binaries (`191ecaed66eea3b1`, `b8f3f7979d6bbc50`, lighting compute shaders) mixing with the 9-bit wide-tile translator in Native TAAU, DLSS, FSR, and XeSS',
-    'Shadow Variant & CI Device Fixes: added Windows SDK DXC 1.9 structured-shadow validation alongside DXC 1.8 in shader_replace, fixed warp_fed_prelude headless CI device selection, and preserved all v0.2.6 VRR, Frame Gen pacing, fed-CBV snapshot, and multi-vendor stability fixes',
+    'Confirmed 16x16 Sun/Shadow/Lighting Box Fix Across All Modes: deterministic FNV-1a content + include + DXC compiler digests in build.rs cleanly compile all 96 shaders and nvidia-od to 9-bit wide-tile DXILs across Native TAAU, DLSS, FSR, and XeSS',
+    'Clean-CI Staging, Shadow Variant & Runtime Convergence: created target/shader-replace directory on fresh checkouts while isolating stamps in target/shader-replace-stamps, added DXC 1.9 structured-shadow validation, fixed headless CI warp_fed_prelude, and preserved all VRR, Frame Gen pacing, fed-CBV snapshot, and multi-vendor stability fixes',
   ],
   fixes: [
-    'Eliminated the root cause of 16x16 sunlit/shadow/lighting box artifacts across Native TAAU, DLSS, FSR, and XeSS by compiling clean 9-bit wide-tile DXILs',
-    'Prevented stale shader-replace outputs from ever bypassing DXC rebuilds on timestamp-preserved source updates',
+    'Confirmed elimination of 16x16 sunlit/shadow/lighting box artifacts across Native TAAU, DLSS, FSR, and XeSS via clean 9-bit wide-tile DXIL builds',
+    'Fixed fresh-checkout CI shader-replace directory creation in build.rs before writing sidecars and compiled DXIL binaries',
     'Fixed headless CI unit test execution in larp-gpu (`warp_fed_prelude`) and restored Blackwell structured-shadow test validation',
   ],
   contributors: ['Zetra (mr-zetra) — Creator, Architecture, Integration, Build & Verification'],
@@ -5518,10 +5518,19 @@ interface ReleaseTimelineItem {
 
 const RELEASE_TIMELINE: ReleaseTimelineItem[] = [
   {
+    id: 'v0.2.8',
+    version: '0.2.8',
+    group: '0.2',
+    latest: true,
+    entries: [
+      { area: 'Verified 16×16 Tile Fix & Clean-CI Build', category: 'fixed', text: 'Confirmed clean 9-bit wide-tile lighting & shadows across **Native TAAU, DLSS, FSR, and XeSS**, and fixed `apps/hyperport-runtime/build.rs` directory creation on fresh CI checkouts while keeping compiler stamps isolated outside `shader-replace/`.' },
+      { area: 'Blackwell DXC 1.9 & Runtime Convergence', category: 'improved', text: 'Includes DXC 1.9 structured-shadow validation, headless WARP `Host::create` CI support, `FedCbvCopy` / `GlobalTableGate` synchronization, VRR `Auto` detection, FSR FG waitable timer cadence, DLSS-G 100 ms gap reset, and XeSS-FG idle bypass.' },
+    ],
+  },
+  {
     id: 'v0.2.7',
     version: '0.2.7',
     group: '0.2',
-    latest: true,
     entries: [
       { area: 'Root-Cause Fix for 16×16 Light/Shadow Boxes', category: 'fixed', text: 'Fixed `apps/hyperport-runtime/build.rs` skipping DXIL recompilation on older-timestamp HLSL copies by switching to deterministic FNV-1a content + include + DXC compiler stamps; cleanly rebuilt all 9-bit wide-tile shaders (`191ecaed66eea3b1`, `b8f3f7979d6bbc50`, and `nvidia-od`) to eliminate the `16×16` box artifacts across **Native TAAU, DLSS, FSR, and XeSS**.' },
       { area: 'Blackwell DXC 1.9 & Headless CI', category: 'improved', text: 'Added Windows SDK DXC 1.9 structured-shadow validation in `shader_replace.rs` and fixed `warp_fed_prelude` headless WARP device selection for clean CI & release builds.' },

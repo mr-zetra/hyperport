@@ -4,6 +4,14 @@ All notable changes to **Hyperport** are documented below. Full per-version note
 
 ---
 
+## [v0.2.8](docs/releases/v0.2.8.md) — Verified 16×16 Tile Fix & Clean-CI Release (`v0.2.7 → v0.2.8`)
+
+- **Confirmed 16×16 Sun/Shadow/Lighting Tile Resolution**: Verified in-game across Native TAAU, DLSS, FSR, and XeSS with deterministic FNV-1a 64-bit content + include + DXC compiler hashing in `apps/hyperport-runtime/build.rs`, ensuring all 96 shipped shaders (plus `nvidia-od`) compile cleanly to the 9-bit wide-tile layout.
+- **Clean-Checkout CI & Staging Fix**: Fixed `apps/hyperport-runtime/build.rs` failing on fresh CI runners (`Hyperport Release` / `Hyperport CI`) by creating `target/shader-replace/` (`std::fs::create_dir_all(&out)`) before writing `.views`/`.interface`/`.dxil` outputs and keeping `.stamps` separated under `target/shader-replace-stamps/`.
+- **Multi-GPU & Runtime Convergence**: Includes Blackwell DXC 1.9 structured-shadow validation, headless WARP `Host::create` test support, `FedCbvCopy` / `GlobalTableGate` synchronization, VRR `Auto` detection fix, FSR FG waitable timer cadence, DLSS-G 100 ms gap reset, and XeSS-FG idle bypass.
+
+---
+
 ## [v0.2.7](docs/releases/v0.2.7.md) — Shader Build Fix & 16×16 Tile Resolution (`v0.2.6 → v0.2.7`)
 
 - **16×16 Sun/Shadow/Lighting Box Root-Cause Fix (All Modes)**: Fixed `build.rs` using timestamp-only checks that left stale pre-`v0.2.5` 8-bit tile `.dxil` binaries (`191ecaed66eea3b1.compute.dxil`, `b8f3f7979d6bbc50.compute.dxil`, and lighting shaders) inside `target/shader-replace/` even after upgrading `.hlsl` sources to the 9-bit wide-tile layout; replaced timestamp checks with deterministic FNV-1a content + include + DXC compiler stamps (including `nvidia-od/191ecaed66eea3b1.compute.dxil`), eliminated the 8-bit/9-bit shader mismatch causing `16×16` sunlit/shadow box artifacts across Native TAAU, DLSS, FSR, and XeSS, added DXC 1.9 structured-shadow validation, and fixed `warp_fed_prelude` headless CI device selection.

@@ -285,6 +285,7 @@ fn replacements() {
     };
     let mut files: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
     files.sort();
+    std::fs::create_dir_all(&out).unwrap_or_else(|e| panic!("{}: {e}", out.display()));
     std::fs::create_dir_all(&stamps_dir).unwrap_or_else(|e| panic!("{}: {e}", stamps_dir.display()));
     // Debug, release and cross-target builds share this output, even with
     // separate Cargo target directories. Serialize the freshness check and
