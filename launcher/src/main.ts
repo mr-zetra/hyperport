@@ -276,7 +276,7 @@ let modProgress: { id: string; message: string; bytes: number; total: number | n
 type ReleaseCategory = 'new' | 'improved' | 'changed' | 'fixed'
 type ReleaseFilter = 'all' | ReleaseCategory
 
-let selectedReleaseId = 'v0.2.6'
+let selectedReleaseId = 'v0.2.7'
 let releaseFilter: ReleaseFilter = 'all'
 let creditsSubTab: 'credits' | 'licenses' = 'credits'
 let githubStats: GithubCommunityStats | null = null
@@ -5481,21 +5481,20 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
  * ============================================================================ */
 
 const BUILTIN_WHATS_NEW = {
-  version: '0.2.6',
+  version: '0.2.7',
   launcherNotes: [
-    'Hyperport v0.2.6 Hotfix & Polish (v0.2.5 -> v0.2.6): removed external third-party credits in favor of clean Zetra (mr-zetra) attribution, verified offline & CI shader packaging (96 clean shaders), and synced Launcher updater timelines to v0.2.6',
+    'Hyperport v0.2.7 Root-Cause Hotfix (v0.2.6 -> v0.2.7): rebuilt every shipped replacement DXIL cleanly from 9-bit wide-tile HLSL sources and bumped the unified Hyperport runtime & launcher release to v0.2.7',
     'Launcher Performance, VRAM & Sync Workstation: Smooth frame pacing (`frame_pacing`), `120 FPS` cap selector, expandable MiB-precision VRAM headroom (`vram-observed.json`), Auto + Ultrawide display matching, Live Sync badges, and interval-window FPS telemetry parsing',
     'Launcher Security & Hygiene: `/DEPENDENTLOADFLAG:0x800` + `SetDefaultDllDirectories` proxy DLL hardening, read-only game folder protection (`bindings.ini`), 5 MiB `launcher.log` rotation, and 12-locale parity',
   ],
   clientNotes: [
-    'Fixed 16x16 Light, Shadow & Bright-Side Box Artifacts Across All Modes: ported fed-CBV snapshots & steady-UAV barrier tracking (`FedCbvCopy` / `fed_cbv_snapshot` / `HairSnapshot`), synchronized striped `GlobalTableGate` descriptor rewrites, enabled wait-free subrender Lighting/Phase-11 splits + `A1_SYNC` by default, preserved temporal upscaler jitter (`taa` guard), and retired experimental compute/foliage shaders (`915ed81ea580a276` & 4 foliage `.mesh` shaders)',
-    'VRR, Latency, Rain & Smooth Pacing Upgrades: fixed non-VRR monitor `Auto` detection (`DRIVER_GSYNC == 2` / `DRIVER_FREESYNC == 2`), moved display-rate polling off the hot `Present` path into resize/display messages, upgraded FSR Frame Gen cadence to high-resolution waitable timer pacing + SL 100 ms gap reset + `XeSS-FG` compute-bypass fix, added NVIDIA `>=580.00` Ray Reconstruction driver guard, synced `ModAtmosphere`/`ModPrecipitation` rain skies, and tuned background D3D thread priority & 16 GiB RAM idle retention',
-    'Stability & Compatibility: added AVX2-free RDNA 3/4 safe RT batching (`RDNA2`-scoped position ordering), INDIRECT-clamp warm shader probe (`#4984`), `Sleep(0)` recording-task yield skipping, 32K long virtual path normalization, DualSense 128-centered stick precision & trigger release retry, and synchronous shader disk-cache fallback',
+    'True Root-Cause Fix for 16x16 Sun/Shadow/Lighting Box Artifacts Across All Modes: replaced timestamp-only DXIL freshness checks in build.rs with content + include + DXC compiler digests (including nvidia-od), eliminating stale pre-v0.2.5 8-bit tile DXIL binaries (`191ecaed66eea3b1`, `b8f3f7979d6bbc50`, lighting compute shaders) mixing with the 9-bit wide-tile translator in Native TAAU, DLSS, FSR, and XeSS',
+    'Shadow Variant & CI Device Fixes: added Windows SDK DXC 1.9 structured-shadow validation alongside DXC 1.8 in shader_replace, fixed warp_fed_prelude headless CI device selection, and preserved all v0.2.6 VRR, Frame Gen pacing, fed-CBV snapshot, and multi-vendor stability fixes',
   ],
   fixes: [
-    'Eliminated 16x16 box artifacts in Native TAAU, DLSS, FSR, and XeSS daylight/interior lighting and shadow passes',
-    'Eliminated false VRR frame-rate caps on fixed-refresh displays and display-mode Present hitches',
-    'Fixed FSR/XeSS/DLSS-G Frame Generation pacing drift, teardown races, and cold shader cache drop writes',
+    'Eliminated the root cause of 16x16 sunlit/shadow/lighting box artifacts across Native TAAU, DLSS, FSR, and XeSS by compiling clean 9-bit wide-tile DXILs',
+    'Prevented stale shader-replace outputs from ever bypassing DXC rebuilds on timestamp-preserved source updates',
+    'Fixed headless CI unit test execution in larp-gpu (`warp_fed_prelude`) and restored Blackwell structured-shadow test validation',
   ],
   contributors: ['Zetra (mr-zetra) — Creator, Architecture, Integration, Build & Verification'],
 }
@@ -5519,10 +5518,19 @@ interface ReleaseTimelineItem {
 
 const RELEASE_TIMELINE: ReleaseTimelineItem[] = [
   {
+    id: 'v0.2.7',
+    version: '0.2.7',
+    group: '0.2',
+    latest: true,
+    entries: [
+      { area: 'Root-Cause Fix for 16×16 Light/Shadow Boxes', category: 'fixed', text: 'Fixed `apps/hyperport-runtime/build.rs` skipping DXIL recompilation on older-timestamp HLSL copies by switching to deterministic FNV-1a content + include + DXC compiler stamps; cleanly rebuilt all 9-bit wide-tile shaders (`191ecaed66eea3b1`, `b8f3f7979d6bbc50`, and `nvidia-od`) to eliminate the `16×16` box artifacts across **Native TAAU, DLSS, FSR, and XeSS**.' },
+      { area: 'Blackwell DXC 1.9 & Headless CI', category: 'improved', text: 'Added Windows SDK DXC 1.9 structured-shadow validation in `shader_replace.rs` and fixed `warp_fed_prelude` headless WARP device selection for clean CI & release builds.' },
+    ],
+  },
+  {
     id: 'v0.2.6',
     version: '0.2.6',
     group: '0.2',
-    latest: true,
     entries: [
       { area: '16×16 Box & Shader Artifact Hotfix', category: 'fixed', text: 'Resolved daylight & interior **16×16 light, shadow & bright-side box artifacts** across **Native TAAU, DLSS, FSR, and XeSS** by adding **fed-CBV snapshots** (`fed_cbv_snapshot` / `HairSnapshot`), striped **`GlobalTableGate`** synchronization, default-on **Lighting / Phase-11 splits (`A1_SYNC`)**, temporal jitter protection, and retiring the experimental **`915ed81ea580a276`** & 4 foliage mesh shaders.' },
       { area: 'VRR, Frame Pacing & Upscaler Stability', category: 'improved', text: 'Fixed false **G-SYNC / FreeSync `Auto`** detection on non-VRR monitors, moved display-rate queries out of **`Present`**, upgraded **FSR FG** to high-res waitable timer cadence (`PacerTimer` + `Cadence`), hardened **Streamline 100 ms history reset** & **XeSS-FG** bypass, and added NVIDIA `>=580.00` Ray Reconstruction driver checks.' },

@@ -24,7 +24,6 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::SystemTime;
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
@@ -109,7 +108,6 @@ fn build_id() {
     println!("cargo:rustc-env=HYPERPORT_BUILD_ID={}", id.as_deref().unwrap_or("dev"));
 }
 
-/// A replacement's stage names and dxc's target profiles.
 const STAGES: [(&str, &str); 4] = [("compute", "cs_6_6"), ("pixel", "ps_6_6"), ("vertex", "vs_6_6"), ("mesh", "ms_6_6")];
 
 /// The target profile of a file named `<16 hex>.<stage>` (without its
@@ -122,19 +120,80 @@ fn profile(name: &str) -> Option<&'static str> {
     STAGES.iter().find(|(s, _)| *s == stage).map(|(_, p)| *p)
 }
 
-fn modified(path: &Path) -> Option<SystemTime> {
-    std::fs::metadata(path).and_then(|m| m.modified()).ok()
+fn fnv1a_update(mut hash: u64, bytes: &[u8]) -> u64 {
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x1000_0000_01b3);
+    }
+    hash
 }
 
-/// The newest include under `dir`, by modification time.
-fn newest_include(dir: &Path, newest: &mut Option<SystemTime>) {
-    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            newest_include(&path, newest);
-        } else if matches!(path.extension().and_then(|e| e.to_str()), Some("hlsli" | "h")) {
-            *newest = (*newest).max(modified(&path));
+/// Deterministic FNV-1a 64-bit digest of all `.hlsli`/`.h` includes under `dir`,
+/// sorted by path so content changes always invalidate compiled `.dxil` outputs
+/// regardless of source file modification timestamps.
+fn hash_includes(dir: &Path) -> u64 {
+    fn collect(root: &Path, dir: &Path, files: &mut Vec<(String, PathBuf)>) {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                collect(root, &path, files);
+            } else if matches!(path.extension().and_then(|e| e.to_str()), Some("hlsli" | "h")) {
+                let rel = path.strip_prefix(root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
+                files.push((rel, path));
+            }
         }
+    }
+    let mut files = Vec::new();
+    collect(dir, dir, &mut files);
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for (rel, path) in files {
+        h = fnv1a_update(h, rel.as_bytes());
+        h = fnv1a_update(h, &[0xff]);
+        if let Ok(bytes) = std::fs::read(&path) {
+            h = fnv1a_update(h, &(bytes.len() as u64).to_le_bytes());
+            h = fnv1a_update(h, &bytes);
+        }
+    }
+    h
+}
+
+fn dxc_signature(dxc_path: &Path) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    h = fnv1a_update(h, dxc_path.to_string_lossy().as_bytes());
+    if let Ok(out) = Command::new(dxc_path).arg("--version").output() {
+        h = fnv1a_update(h, &out.stdout);
+        h = fnv1a_update(h, &out.stderr);
+    }
+    if let Ok(meta) = std::fs::metadata(dxc_path) {
+        h = fnv1a_update(h, &meta.len().to_le_bytes());
+    }
+    h
+}
+
+fn shader_stamp(source_path: &Path, profile: &str, opt: &str, include_hash: u64, dxc_sig: u64) -> String {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    h = fnv1a_update(h, include_hash.to_le_bytes().as_slice());
+    h = fnv1a_update(h, dxc_sig.to_le_bytes().as_slice());
+    h = fnv1a_update(h, profile.as_bytes());
+    h = fnv1a_update(h, &[0xfe]);
+    h = fnv1a_update(h, opt.as_bytes());
+    if let Ok(bytes) = std::fs::read(source_path) {
+        h = fnv1a_update(h, &(bytes.len() as u64).to_le_bytes());
+        h = fnv1a_update(h, &bytes);
+    }
+    format!("{h:016x}\n")
+}
+
+fn stamp_matches(to: &Path, stamp_path: &Path, expected_stamp: &str) -> bool {
+    to.is_file()
+        && std::fs::read_to_string(stamp_path).is_ok_and(|existing| existing == expected_stamp)
+}
+
+fn sidecar_matches(from: &Path, to: &Path) -> bool {
+    match (std::fs::read(from), std::fs::read(to)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
     }
 }
 
@@ -150,7 +209,7 @@ fn dxc() -> PathBuf {
 
 /// One file compiled; written beside the output and renamed, so a reader
 /// never sees half a file, and on failure the old output stays.
-fn compile(dxc: &Path, from: &Path, to: &Path, profile: &str, opt: &str) -> Result<(), String> {
+fn compile(dxc: &Path, from: &Path, to: &Path, profile: &str, opt: &str, stamp: (&Path, &str)) -> Result<(), String> {
     let part = to.with_extension("dxil.part");
     let run = Command::new(dxc)
         .args([
@@ -173,17 +232,21 @@ fn compile(dxc: &Path, from: &Path, to: &Path, profile: &str, opt: &str) -> Resu
     if !run.status.success() {
         return Err(format!("{}:\n{}", from.display(), String::from_utf8_lossy(&run.stderr)));
     }
-    std::fs::rename(&part, to).map_err(|e| format!("{}: {e}", to.display()))
+    std::fs::rename(&part, to).map_err(|e| format!("{}: {e}", to.display()))?;
+    if let Some(parent) = stamp.0.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(stamp.0, stamp.1);
+    Ok(())
 }
 
 // The output directory is locked across builds. Within a build every job
 // owns a distinct destination (and staging file). Limit parallel DXC memory
 // use even on large machines, and keep cargo -j1 serial.
-fn compile_pending(jobs: Vec<(&Path, PathBuf, &str, &str)>, failed: &mut Vec<String>) {
+fn compile_pending(compiler: &Path, jobs: Vec<(&Path, PathBuf, &str, &str, PathBuf, String)>, failed: &mut Vec<String>) {
     if jobs.is_empty() {
         return;
     }
-    let compiler = dxc();
     let workers = std::env::var("NUM_JOBS")
         .ok()
         .and_then(|v| v.parse::<usize>().ok())
@@ -193,7 +256,9 @@ fn compile_pending(jobs: Vec<(&Path, PathBuf, &str, &str)>, failed: &mut Vec<Str
     let queue = std::sync::Mutex::new(jobs.into_iter());
     let worker = || {
         std::iter::from_fn(|| queue.lock().unwrap().next())
-            .filter_map(|(from, to, profile, opt)| compile(&compiler, from, &to, profile, opt).err())
+            .filter_map(|(from, to, profile, opt, stamp_path, stamp_val)| {
+                compile(compiler, from, &to, profile, opt, (&stamp_path, &stamp_val)).err()
+            })
             .collect::<Vec<_>>()
     };
     std::thread::scope(|scope| {
@@ -211,6 +276,7 @@ fn replacements() {
     let shaders = repo.join("shaders");
     let sources = shaders.join("replace");
     let out = repo.join("target").join("shader-replace");
+    let stamps_dir = repo.join("target").join("shader-replace-stamps");
     println!("cargo:rerun-if-changed={}", shaders.display());
     println!("cargo:rerun-if-changed={}", out.display());
     println!("cargo:rerun-if-env-changed=DXC");
@@ -219,7 +285,7 @@ fn replacements() {
     };
     let mut files: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
     files.sort();
-    std::fs::create_dir_all(&out).unwrap_or_else(|e| panic!("{}: {e}", out.display()));
+    std::fs::create_dir_all(&stamps_dir).unwrap_or_else(|e| panic!("{}: {e}", stamps_dir.display()));
     // Debug, release and cross-target builds share this output, even with
     // separate Cargo target directories. Serialize the freshness check and
     // publication so another build cannot rename the same DXC staging file.
@@ -227,8 +293,9 @@ fn replacements() {
         .open(repo.join("target").join("shader-replace.lock"))
         .expect("open shader replacement build lock");
     guard.lock().expect("lock shader replacement outputs");
-    let mut include = None;
-    newest_include(&shaders, &mut include);
+    let compiler = dxc();
+    let include_hash = hash_includes(&shaders);
+    let dxc_sig = dxc_signature(&compiler);
     let mut jobs = Vec::new();
     let mut failed: Vec<String> = Vec::new();
     let mut expected_outputs = std::collections::BTreeSet::<String>::new();
@@ -245,32 +312,34 @@ fn replacements() {
             failed.push(format!("{}: not named <16 hex digits>.<compute|pixel|vertex|mesh>.{kind}", path.display()));
             continue;
         };
-        let from = modified(path);
         if kind != "hlsl" {
             let file_name = format!("{name}.{kind}");
             expected_outputs.insert(file_name.clone());
             let to = out.join(&file_name);
-            if modified(&to) < from
+            if !sidecar_matches(path, &to)
                 && let Err(e) = std::fs::copy(path, &to)
             {
                 failed.push(format!("{}: {e}", to.display()));
             }
             continue;
         }
-        let fresh = |to: &Path| modified(to).is_some_and(|made| Some(made) >= from && Some(made) >= include);
         let dxil_name = format!("{name}.dxil");
         expected_outputs.insert(dxil_name.clone());
         let to = out.join(&dxil_name);
-        if !fresh(&to) {
-            jobs.push((path.as_path(), to, profile, "-O3"));
+        let o3_stamp_path = stamps_dir.join(format!("{name}.O3.stamp"));
+        let o3_stamp = shader_stamp(path, profile, "-O3", include_hash, dxc_sig);
+        if !stamp_matches(&to, &o3_stamp_path, &o3_stamp) {
+            jobs.push((path.as_path(), to, profile, "-O3", o3_stamp_path, o3_stamp));
         }
         if name == "191ecaed66eea3b1.compute" {
             let dir = out.join("nvidia-od");
             std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
             println!("cargo:rerun-if-changed={}", dir.display());
             let od = dir.join(format!("{name}.dxil"));
-            if !fresh(&od) {
-                jobs.push((path.as_path(), od, profile, "-Od"));
+            let od_stamp_path = stamps_dir.join(format!("{name}.Od.stamp"));
+            let od_stamp = shader_stamp(path, profile, "-Od", include_hash, dxc_sig);
+            if !stamp_matches(&od, &od_stamp_path, &od_stamp) {
+                jobs.push((path.as_path(), od, profile, "-Od", od_stamp_path, od_stamp));
             }
         }
     }
@@ -286,6 +355,16 @@ fn replacements() {
             }
         }
     }
-    compile_pending(jobs, &mut failed);
+    if let Ok(od_existing) = std::fs::read_dir(out.join("nvidia-od")) {
+        for entry in od_existing.flatten() {
+            let path = entry.path();
+            if path.is_file()
+                && path.file_name().and_then(|n| n.to_str()) != Some("191ecaed66eea3b1.compute.dxil")
+            {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
+    compile_pending(&compiler, jobs, &mut failed);
     assert!(failed.is_empty(), "replacement shaders:\n{}", failed.join("\n"));
 }

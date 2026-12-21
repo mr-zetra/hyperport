@@ -3950,7 +3950,7 @@ impl DeviceFailure {
 fn host_for(usage: HostUse) -> Result<&'static Host, &'static str> {
     initialize_once(&HOST, || {
         crate::ownedslab::log_mode();
-        let host = create(usage)?;
+        let host = create(usage, select_device)?;
         if usage == HostUse::Gameplay {
             sample_shadow_ram(false);
         }
@@ -4326,7 +4326,7 @@ fn adapter_filter_rejects_software_and_accepts_both_hardware_vendors() {
     assert!(!hardware_adapter(&desc));
 }
 
-fn create(usage: HostUse) -> Result<Host, DeviceFailure> {
+fn create(usage: HostUse, select: fn(HostUse) -> Result<SelectedDevice, DeviceFailure>) -> Result<Host, DeviceFailure> {
     // Before the device: vkd3d-proton reads its options when it is made.
     crate::pipeline::prepare_host();
     // And PIX's capture libraries hook its making.
@@ -4385,7 +4385,7 @@ fn create(usage: HostUse) -> Result<Host, DeviceFailure> {
                 ),
             }
         }
-        let (device, selected, desc) = select_device(usage)?;
+        let (device, selected, desc) = select(usage)?;
         let adapter = selected.cast::<IDXGIAdapter3>().ok();
         let description = String::from_utf16_lossy(&desc.Description);
         let name = description.trim_end_matches('\0');
@@ -26728,7 +26728,7 @@ mod fed_prelude_tests {
             assert!(status.success(), "{status}");
             return;
         }
-        let device = match create(HostUse::ShaderPreparation) {
+        let device = match create(HostUse::ShaderPreparation, warp) {
             Err(e) if e.missing_barriers => {
                 eprintln!("skipping fed prelude test, WARP lacks enhanced barriers or List7 ({})", e.error);
                 return;

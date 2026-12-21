@@ -362,8 +362,14 @@ const STRUCTURED_SHADOW: [u8; 16] = [
     0xaf, 0xb9, 0xf2, 0x64, 0x64, 0xb9, 0x07, 0xde, 0x1f, 0x59, 0x15, 0x91, 0xde, 0xbd, 0xa6, 0x0b,
 ];
 
+// Wide-tile structured -O3 build compiled with Windows SDK DXC 1.9.2602.17 (`-HV 2021 -enable-16bit-types`).
+const STRUCTURED_SHADOW_DXC19: [u8; 16] = [
+    0xa3, 0x06, 0x7b, 0x6d, 0xf6, 0xbf, 0x9c, 0x26, 0xe4, 0x43, 0xd5, 0xc7, 0x3d, 0x64, 0x28, 0x07,
+];
+
 fn structured_shadow(bytes: &[u8]) -> bool {
-    bytes.len() == 40_636 && bytes[4..20] == STRUCTURED_SHADOW
+    (bytes.len() == 40_636 && bytes[4..20] == STRUCTURED_SHADOW)
+        || (bytes.len() == 40_632 && bytes[4..20] == STRUCTURED_SHADOW_DXC19)
 }
 
 // #4902: pre-v0.9.0 replacements share an 8-bit tile column with the old
@@ -1823,8 +1829,14 @@ mod tests {
         // Pin both DXC 1.8.2502.11 release fixtures independently of the
         // selection logic. A stale allowlist must fail the structured case.
         match normal.bytes.len() {
+            40_636 => {
+                assert_eq!(normal.bytes[4..20], super::STRUCTURED_SHADOW);
+                assert_eq!(guarded.expect("structured shader").path, normal.path);
+                assert_eq!(replacements.identity(true), replacements.identity(false));
+                assert!(replacements.shadow_od.get().is_none());
+            }
             40_632 => {
-                assert_eq!(normal.bytes[4..20], 0x6f9a753cecde61f5345f72cbf899bc42u128.to_be_bytes());
+                assert_eq!(normal.bytes[4..20], super::STRUCTURED_SHADOW_DXC19);
                 assert_eq!(guarded.expect("structured shader").path, normal.path);
                 assert_eq!(replacements.identity(true), replacements.identity(false));
                 assert!(replacements.shadow_od.get().is_none());

@@ -4,6 +4,12 @@ All notable changes to **Hyperport** are documented below. Full per-version note
 
 ---
 
+## [v0.2.7](docs/releases/v0.2.7.md) — Shader Build Fix & 16×16 Tile Resolution (`v0.2.6 → v0.2.7`)
+
+- **16×16 Sun/Shadow/Lighting Box Root-Cause Fix (All Modes)**: Fixed `build.rs` using timestamp-only checks that left stale pre-`v0.2.5` 8-bit tile `.dxil` binaries (`191ecaed66eea3b1.compute.dxil`, `b8f3f7979d6bbc50.compute.dxil`, and lighting shaders) inside `target/shader-replace/` even after upgrading `.hlsl` sources to the 9-bit wide-tile layout; replaced timestamp checks with deterministic FNV-1a content + include + DXC compiler stamps (including `nvidia-od/191ecaed66eea3b1.compute.dxil`), eliminated the 8-bit/9-bit shader mismatch causing `16×16` sunlit/shadow box artifacts across Native TAAU, DLSS, FSR, and XeSS, added DXC 1.9 structured-shadow validation, and fixed `warp_fed_prelude` headless CI device selection.
+
+---
+
 ## [v0.2.6](docs/releases/v0.2.6.md) — Hotfix & Rendering Convergence Release (`v0.2.5 → v0.2.6`)
 
 - **16×16 Box & Shader Artifact Hotfix (All Modes)**: Eliminated the `v0.2.5` rectangular `16×16` light, shadow, and bright-side box artifacts across **Native TAAU, DLSS, FSR, and XeSS** by implementing fed-CBV snapshots (`FedCbvCopy` / `fed_cbv_snapshot` / `PreludeWork::FedSnapshots` / `HairSnapshot`) and `Steady::Held` UAV barrier tracking, synchronizing striped `GlobalTableGate` descriptor rewrites, enabling subrender Lighting/Phase-11 splits (`LARP_LIGHTING_SPLIT`, `LARP_P11_SPLIT`, `LARP_LIGHTING_A1_SYNC`) by default, protecting temporal upscaler jitter (`taa` guard), and retiring the experimental `915ed81ea580a276.compute` and 4 foliage mesh shaders (`96` clean shipped shaders).
