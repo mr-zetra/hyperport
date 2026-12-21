@@ -70,6 +70,7 @@ pub mod rr;
 pub(crate) mod mip_bias;
 pub mod ffx;
 pub mod fsr;
+mod hairtables;
 pub mod xess;
 pub mod xefg;
 pub mod xefg_mfg;
@@ -113,6 +114,7 @@ pub mod list;
 #[cfg(feature = "diagnostics")]
 mod loopreport;
 pub mod object;
+pub mod outputrate;
 pub mod overlay;
 mod perf_flags;
 pub mod pipeline;

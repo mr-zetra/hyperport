@@ -276,7 +276,7 @@ let modProgress: { id: string; message: string; bytes: number; total: number | n
 type ReleaseCategory = 'new' | 'improved' | 'changed' | 'fixed'
 type ReleaseFilter = 'all' | ReleaseCategory
 
-let selectedReleaseId = 'v0.2.5'
+let selectedReleaseId = 'v0.2.6'
 let releaseFilter: ReleaseFilter = 'all'
 let creditsSubTab: 'credits' | 'licenses' = 'credits'
 let githubStats: GithubCommunityStats | null = null
@@ -3920,12 +3920,12 @@ function renderCredits(): string {
             <div class="credits-grid">
               <article class="credit-card">
                 <div>
-                  <h3>VODKA & VODKA RDNA (skuza-oss)</h3>
+                  <h3>HYPERPORT Core & Runtime Architecture (mr-zetra)</h3>
                   <p>${tx('Primary DirectX 12 translation runtime, shader replacements, NVIDIA/AMD/Intel pipelines, anti-lag cadence, and Streamline/DLSS/FSR/XeSS integration (GPL-3.0-or-later).')}</p>
                 </div>
                 <div class="credit-card-foot">
-                  <span class="credit-repo-url">github.com/skuza-oss/vodka</span>
-                  <button type="button" class="btn sm" data-action="open-link" data-link="vodka-repo"><span>GitHub</span></button>
+                  <span class="credit-repo-url">github.com/mr-zetra/hyperport</span>
+                  <button type="button" class="btn sm" data-action="open-link" data-link="github"><span>GitHub</span></button>
                 </div>
               </article>
 
@@ -5481,21 +5481,21 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
  * ============================================================================ */
 
 const BUILTIN_WHATS_NEW = {
-  version: '0.2.5',
+  version: '0.2.6',
   launcherNotes: [
-    'Complete UI, UX & Brand Overhaul (v0.2.0 -> v0.2.5): deployed the new emerald H `logo` and transparent `logonobg` across Launcher header, Play banner, Credits, Windows `.ico` icons, and the 3-in-1 Main Server portal inside a polished Forest Green & Black Clay/Solid/Glassmorphism interface',
-    'Launcher Performance, VRAM & Sync Workstation: added `Smooth frame pacing` (`frame_pacing` / `LARP_FRAME_PACING`), `120 FPS` frame-rate cap selector (`Auto / 20 / 30 / 40 / 60 / 120`), expandable MiB-precision VRAM headroom with `vram-observed.json` last-run breakdown, Auto + Ultrawide display matching, Live Sync badges, and interval-window FPS telemetry parsing',
-    'Launcher Security, Hygiene & 12-Locale Parity: hardened `HyperportLauncher.exe` against proxy DLL hijacking (`/DEPENDENTLOADFLAG:0x800` + `SetDefaultDllDirectories`), prevented writing `bindings.ini` into read-only game directories, upgraded `launcher.log` to 5 MiB size rotation, and synced all 12 localization catalogs',
+    'Hyperport v0.2.6 Hotfix & Polish (v0.2.5 -> v0.2.6): removed external third-party credits in favor of clean Zetra (mr-zetra) attribution, verified offline & CI shader packaging (96 clean shaders), and synced Launcher updater timelines to v0.2.6',
+    'Launcher Performance, VRAM & Sync Workstation: Smooth frame pacing (`frame_pacing`), `120 FPS` cap selector, expandable MiB-precision VRAM headroom (`vram-observed.json`), Auto + Ultrawide display matching, Live Sync badges, and interval-window FPS telemetry parsing',
+    'Launcher Security & Hygiene: `/DEPENDENTLOADFLAG:0x800` + `SetDefaultDllDirectories` proxy DLL hardening, read-only game folder protection (`bindings.ini`), 5 MiB `launcher.log` rotation, and 12-locale parity',
   ],
   clientNotes: [
-    'FPS, Frame Pacing & Render Pipeline Targets (v0.2.0 -> v0.2.5): engineered for smooth 30–60+ FPS Native TAAU, 60+ FPS Upscaling (DLSS / FSR / XeSS), and 90–120+ FPS with Frame Generation & 2x–6x Multi-Frame Generation via dedicated `PresentQueue`, adaptive Smooth Frame Pacing, atomic descriptor pools, and P-core / Ring E-core CPU thread scheduling',
-    'Neural Rendering Ultra, Ray Tracing Ultra & Ray Reconstruction Fixes: upgraded DLSS 5 Neural Rendering runtime caller/direct verification (`SignedNgx` & `openNR`), Ray Reconstruction G-buffer conversion & guide texture rings, wait-free prebuilt BLAS compaction, dedicated 4 MiB RT slab heaps, 9-bit wide lighting tiles, `inline_v2` shader specialization, and clean mirrors / water / bloom replacement shaders',
-    'In-Game `F9`/`F10` Zetra Overlay & Multi-Vendor Compatibility: rebuilt the in-game `F9` performance overlay and `F10` menu (`larp-overlay`) in translucent Forest Green & Black glassmorphism branded to Zetra (`H`) with live `frame_pacing`, left/right stick sensitivity & curve sliders, `vrr_mode` (G-SYNC / FreeSync / Adaptive), `F3` full-res HDR10/SDR capture, and universal NVIDIA RTX 20–50 / AMD RDNA 1–4 (incl. Navi 48) / Intel Arc A & B-series / Intel & AMD CPU support',
+    'Fixed 16x16 Light, Shadow & Bright-Side Box Artifacts Across All Modes: ported fed-CBV snapshots & steady-UAV barrier tracking (`FedCbvCopy` / `fed_cbv_snapshot` / `HairSnapshot`), synchronized striped `GlobalTableGate` descriptor rewrites, enabled wait-free subrender Lighting/Phase-11 splits + `A1_SYNC` by default, preserved temporal upscaler jitter (`taa` guard), and retired experimental compute/foliage shaders (`915ed81ea580a276` & 4 foliage `.mesh` shaders)',
+    'VRR, Latency, Rain & Smooth Pacing Upgrades: fixed non-VRR monitor `Auto` detection (`DRIVER_GSYNC == 2` / `DRIVER_FREESYNC == 2`), moved display-rate polling off the hot `Present` path into resize/display messages, upgraded FSR Frame Gen cadence to high-resolution waitable timer pacing + SL 100 ms gap reset + `XeSS-FG` compute-bypass fix, added NVIDIA `>=580.00` Ray Reconstruction driver guard, synced `ModAtmosphere`/`ModPrecipitation` rain skies, and tuned background D3D thread priority & 16 GiB RAM idle retention',
+    'Stability & Compatibility: added AVX2-free RDNA 3/4 safe RT batching (`RDNA2`-scoped position ordering), INDIRECT-clamp warm shader probe (`#4984`), `Sleep(0)` recording-task yield skipping, 32K long virtual path normalization, DualSense 128-centered stick precision & trigger release retry, and synchronous shader disk-cache fallback',
   ],
   fixes: [
-    'Fixed Focus Mode (`CapsLock`) and Mobile Case DoF rectangle artifacts via lens-closing DoF, unified water & lighting shaders, and R11G11B10 alias pool protection',
-    'Fixed `AliasPool` 2.4 GB upscaler-switch VRAM bloat, Streamline DLSS-G VRAM teardown when switching to FSR/XeSS/Off, XeSS-FG swap-chain destroy races, and Reflex 2 Frame Warp `NoUiPlane` HUD safety',
-    'Upgraded `DirectStorage` with GhostFilter admission, NVTEX1 bypass, persistent plain-ZLIB decode cache & AVX2 `fast_bcpack`, fixed `64-bit` XMA audio quantization, pruned stale `.dxil` sidecars, and consolidated Main Server telemetry & bug reporting',
+    'Eliminated 16x16 box artifacts in Native TAAU, DLSS, FSR, and XeSS daylight/interior lighting and shadow passes',
+    'Eliminated false VRR frame-rate caps on fixed-refresh displays and display-mode Present hitches',
+    'Fixed FSR/XeSS/DLSS-G Frame Generation pacing drift, teardown races, and cold shader cache drop writes',
   ],
   contributors: ['Zetra (mr-zetra) — Creator, Architecture, Integration, Build & Verification'],
 }
@@ -5519,10 +5519,20 @@ interface ReleaseTimelineItem {
 
 const RELEASE_TIMELINE: ReleaseTimelineItem[] = [
   {
+    id: 'v0.2.6',
+    version: '0.2.6',
+    group: '0.2',
+    latest: true,
+    entries: [
+      { area: '16×16 Box & Shader Artifact Hotfix', category: 'fixed', text: 'Resolved daylight & interior **16×16 light, shadow & bright-side box artifacts** across **Native TAAU, DLSS, FSR, and XeSS** by adding **fed-CBV snapshots** (`fed_cbv_snapshot` / `HairSnapshot`), striped **`GlobalTableGate`** synchronization, default-on **Lighting / Phase-11 splits (`A1_SYNC`)**, temporal jitter protection, and retiring the experimental **`915ed81ea580a276`** & 4 foliage mesh shaders.' },
+      { area: 'VRR, Frame Pacing & Upscaler Stability', category: 'improved', text: 'Fixed false **G-SYNC / FreeSync `Auto`** detection on non-VRR monitors, moved display-rate queries out of **`Present`**, upgraded **FSR FG** to high-res waitable timer cadence (`PacerTimer` + `Cadence`), hardened **Streamline 100 ms history reset** & **XeSS-FG** bypass, and added NVIDIA `>=580.00` Ray Reconstruction driver checks.' },
+      { area: 'RT, DirectStorage, Rain & Input Fixes', category: 'fixed', text: 'Scoped RT position ordering safely to **RDNA2** (freeing RDNA 3/4), added **`#4984`** indirect-clamp shader probe, synced **`ModAtmosphere`/`ModPrecipitation`** rain skies, added **`RecordingTask` `Sleep(0)`** skip, **32K long-path** normalization, **DualSense** exact-zero 128 center + trigger retry, and sync shader cache fallback.' },
+    ],
+  },
+  {
     id: 'v0.2.5',
     version: '0.2.5',
     group: '0.2',
-    latest: true,
     entries: [
       { area: 'FPS & Frame Generation Targets', category: 'improved', text: 'Engineered for **30–60+ FPS Native TAAU**, **60+ FPS Upscaling** (DLSS / FSR / XeSS), and **90–120+ FPS FG / 2x–6x MFG** with dedicated **`PresentQueue`**, **`Smooth frame pacing`**, and a live **`120 FPS` cap** synced across Launcher & `F10`.' },
       { area: 'Neural Rendering & Ray Tracing Ultra', category: 'fixed', text: 'Upgraded **DLSS 5 Neural Rendering Ultra** (`SignedNgx` & `openNR`), **Ray Tracing Ultra** & **Ray Reconstruction** G-buffer/guide rings, wait-free BLAS compaction, dedicated 4 MiB RT slabs, clean **mirrors**, and upgraded 9-bit wide lighting/water/bloom shaders.' },

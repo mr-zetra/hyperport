@@ -201,12 +201,16 @@ impl Cache {
 
     fn enqueue_write(&self, path: PathBuf, output: Vec<u8>, replace: bool) {
         let Some(sender) = self.inner.writer.get_or_init(|| spawn_writer(&self.inner)) else {
+            let _ = write_entry_sync(&path, &output);
             return;
         };
         let mut pending = self.inner.pending.lock().unwrap_or_else(|e| e.into_inner());
-        if output.len() > PENDING_BYTES.saturating_sub(pending.bytes)
-            || pending.entries.contains_key(&path)
-        {
+        if pending.entries.contains_key(&path) {
+            return;
+        }
+        if output.len() > PENDING_BYTES.saturating_sub(pending.bytes) {
+            drop(pending);
+            let _ = write_entry_sync(&path, &output);
             return;
         }
         let bytes: Arc<[u8]> = output.into();
@@ -215,9 +219,15 @@ impl Cache {
             bytes: bytes.clone(),
             replace,
         };
-        if sender.try_send(job).is_ok() {
-            pending.bytes += bytes.len();
-            pending.entries.insert(path, bytes);
+        match sender.try_send(job) {
+            Ok(()) => {
+                pending.bytes += bytes.len();
+                pending.entries.insert(path, bytes);
+            }
+            Err(_) => {
+                drop(pending);
+                let _ = write_entry_sync(&path, &bytes);
+            }
         }
     }
 

@@ -16,7 +16,7 @@ use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress
 use windows_sys::Win32::System::SystemInformation::GetNativeSystemInfo;
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentProcessId, GetCurrentThread, GetCurrentThreadId, OpenThread,
-    SetThreadPriority, THREAD_PRIORITY_IDLE, THREAD_PRIORITY_NORMAL,
+    SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_NORMAL,
     THREAD_QUERY_LIMITED_INFORMATION, THREAD_SET_LIMITED_INFORMATION,
 };
 
@@ -227,7 +227,7 @@ fn sweep_once(mode: Mode) {
     let mut ok = unsafe { Thread32First(snap, &mut entry) };
     let mut count = 0usize;
     let target_prio = match mode {
-        Mode::Low => THREAD_PRIORITY_IDLE,
+        Mode::Low => THREAD_PRIORITY_BELOW_NORMAL,
         Mode::Off => THREAD_PRIORITY_NORMAL,
     };
     while ok != 0 {
@@ -274,7 +274,7 @@ fn sweep_once(mode: Mode) {
         tracing::info!(
             threads = count,
             cpu_sets = last_sets.as_ref().map_or(0, Vec::len),
-            mode = if mode == Mode::Low { "soft-idle" } else { "unrestricted" },
+            mode = if mode == Mode::Low { "soft-below-normal" } else { "unrestricted" },
             "driver threads: D3D background threads managed with soft CPU-set bias"
         );
     }

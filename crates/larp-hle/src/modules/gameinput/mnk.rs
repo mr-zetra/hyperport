@@ -266,7 +266,9 @@ impl Wheel {
                 return Some(key);
             }
             self.now = None;
-            self.free_at = until + WHEEL_GAP_MS;
+            // A late poll sees the release itself: the next notch waits for
+            // a later poll, or it would merge into this press.
+            self.free_at = (until + WHEEL_GAP_MS).max(ms + 1);
         }
         if ms >= self.free_at
             && let Some(key) = self.queue.pop_front()
@@ -5376,5 +5378,30 @@ mod tests {
             GameplayControls::default(),
         );
         assert_eq!(off_aim_x.buttons & X, X);
+    }
+
+    #[test]
+    fn a_late_poll_keeps_two_wheel_notches_apart() {
+        let mut w = Wheel::default();
+        w.scroll(2 * WHEEL_DELTA);
+        assert_eq!(w.poll(0), Some(WHEEL_UP));
+        // After the pulse + gap, a late poll ends the first notch cleanly
+        // and does not start the next notch in the same poll.
+        let late = WHEEL_PULSE_MS + WHEEL_GAP_MS;
+        assert_eq!(w.poll(late), None);
+        assert_eq!(w.poll(late + 1), Some(WHEEL_UP));
+        assert_eq!(w.poll(late + 1 + WHEEL_PULSE_MS), None);
+    }
+
+    #[test]
+    fn a_repeated_late_poll_still_shows_release_before_the_next_notch() {
+        let mut w = Wheel::default();
+        w.scroll(2 * WHEEL_DELTA);
+        assert_eq!(w.poll(0), Some(WHEEL_UP));
+        let late = WHEEL_PULSE_MS + WHEEL_GAP_MS;
+        assert_eq!(w.poll(late), None);
+        assert_eq!(w.poll(late + 1), Some(WHEEL_UP));
+        assert_eq!(w.poll(late + 1 + WHEEL_PULSE_MS), None);
+        assert_eq!(w.poll(late + 1 + WHEEL_PULSE_MS + WHEEL_GAP_MS + 1), None);
     }
 }

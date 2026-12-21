@@ -557,7 +557,6 @@ const COMMUNITY_LINKS: &[(&str, &str)] = &[
     ("fluxer", "https://fluxer.gg/VX93DdcY"),
     ("nvidia-driver", "https://www.nvidia.com/en-us/geforce/drivers/"),
     ("vcredist-x64", "https://aka.ms/vs/17/release/vc_redist.x64.exe"),
-    ("vodka-repo", "https://github.com/skuza-oss/vodka"),
     ("larp-repo", "https://github.com/larpcity/larp"),
     ("minixs-repo", "https://github.com/Androtim/MiniXS"),
     ("minixs-launcher-repo", "https://github.com/Androtim/MiniXS-Launcher"),

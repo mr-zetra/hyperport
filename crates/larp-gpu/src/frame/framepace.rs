@@ -16,6 +16,9 @@ use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+/// Only the current flip controller may publish. An old wait can outlive a cap change.
+pub(super) static ADAPTIVE_HOLDING: AtomicBool = AtomicBool::new(false);
+
 pub(super) fn parse(value: Option<&str>) -> bool {
     match value.map(str::trim) {
         None | Some("") => true,

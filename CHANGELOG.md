@@ -4,6 +4,14 @@ All notable changes to **Hyperport** are documented below. Full per-version note
 
 ---
 
+## [v0.2.6](docs/releases/v0.2.6.md) — Hotfix & Rendering Convergence Release (`v0.2.5 → v0.2.6`)
+
+- **16×16 Box & Shader Artifact Hotfix (All Modes)**: Eliminated the `v0.2.5` rectangular `16×16` light, shadow, and bright-side box artifacts across **Native TAAU, DLSS, FSR, and XeSS** by implementing fed-CBV snapshots (`FedCbvCopy` / `fed_cbv_snapshot` / `PreludeWork::FedSnapshots` / `HairSnapshot`) and `Steady::Held` UAV barrier tracking, synchronizing striped `GlobalTableGate` descriptor rewrites, enabling subrender Lighting/Phase-11 splits (`LARP_LIGHTING_SPLIT`, `LARP_P11_SPLIT`, `LARP_LIGHTING_A1_SYNC`) by default, protecting temporal upscaler jitter (`taa` guard), and retiring the experimental `915ed81ea580a276.compute` and 4 foliage mesh shaders (`96` clean shipped shaders).
+- **VRR, Presentation, Upscaler & Frame Generation Fixes**: Fixed non-VRR monitor `Auto` detection (`DRIVER_GSYNC == 2` / `DRIVER_FREESYNC == 2`), moved display-rate queries off the `Present` hot path into swap-chain creation/resize and `WM_DISPLAYCHANGE`, upgraded **FSR FG** pacing to a high-resolution waitable timer + `Cadence` controller, upgraded **DLSS-G** `SlHistory` 100 ms gap reset + format normalization, cleared `OBSERVED` on **XeSS-FG** disable/error and skipped idle compute waits, and added the NVIDIA `>=580.00` Ray Reconstruction driver guard.
+- **Stability, RT, Rain, Input & Storage Polish**: Scoped RT position ordering strictly to RDNA2 (preserving RDNA3/4 throughput), added the `#4984` indirect-clamp warm shader probe, synced `ModAtmosphere`/`ModPrecipitation` rain skies (`LARP_RAIN_FIX` default ON), added recording-task `Sleep(0)` yield skip, 32K long-path normalization, DualSense 128-centered stick precision & trigger release retry, 16 GiB RAM idle retention tuning (`8_000 ms`), `BELOW_NORMAL` D3D background thread priority, synchronous shader disk-cache fallback, and legacy `00000000` profile preservation.
+
+---
+
 ## [v0.2.5](docs/releases/v0.2.5.md) — Ultimate Polished Stable Release (`v0.2.0 → v0.2.5`)
 
 - **FPS Targets & Smooth Frame Pacing**: Engineered for **30–60+ FPS Native TAAU**, **60+ FPS Upscaling** (DLSS / FSR / XeSS), and **90–120+ FPS with Frame Generation & 2×–6× Multi-Frame Generation** via dedicated `PresentQueue` frame pacing, live **`Smooth frame pacing`** (`frame_pacing` / `LARP_FRAME_PACING`), **`120 FPS` frame-rate cap** (`Auto / 20 / 30 / 40 / 60 / 120`), atomic descriptor pools, and P-core / Ring E-core CPU topology scheduling.

@@ -972,6 +972,7 @@ fn set_enabled(api: &Api, r: &mut Running, on: bool) {
         if !on {
             r.meter.pauses += 1;
             SHOWN_EACH.store(0, Relaxed);
+            crate::dlssfg::OBSERVED.clear();
         }
     }
 }
@@ -981,9 +982,12 @@ fn set_enabled(api: &Api, r: &mut Running, on: bool) {
 pub(crate) fn before_present() {
     let mut running = held();
     // Always supply present ID + XeLL markers while Intel's proxy swap chain
-    // presents, even when frame generation is paused in bypass mode.
+    // presents, even when frame generation is paused in bypass mode, but skip
+    // cross-queue compute Wait/Signal when generation is bypassed.
     let Some(r) = running.as_mut() else { return };
-    if let Some((graphics, fence, value)) = r.after_graphics.as_mut() {
+    if r.enabled
+        && let Some((graphics, fence, value)) = r.after_graphics.as_mut()
+    {
         *value = value.saturating_add(1);
         let fence: &ID3D12Fence = fence;
         // SAFETY: queues and fence belong to the same host D3D12 device.
@@ -1000,6 +1004,16 @@ pub(crate) fn before_present() {
     }
 }
 
+fn record_present(shown: &AtomicU32, generated: &AtomicU64, enabled: bool, code: i32, status: &PresentStatus) -> bool {
+    let each = if enabled && code == SUCCESS && status.frame_gen_result >= 0 && status.frames_presented > 1 {
+        status.frames_presented
+    } else {
+        0
+    };
+    shown.store(each, Relaxed);
+    each > 1 && generated.fetch_add(u64::from(each - 1), Relaxed) == 0
+}
+
 /// Right after the present call: what the present showed.
 pub(crate) fn after_present() {
     let mut running = held();
@@ -1007,11 +1021,17 @@ pub(crate) fn after_present() {
     let Some(api) = api() else { return };
     let mut status = PresentStatus::default();
     // SAFETY: live contexts and room for the answer.
-    unsafe {
+    let status_code = unsafe {
         (api.xell_marker)(r.xell, r.id, XELL_PRESENT_END);
-        (api.last_status)(r.fg, &mut status);
-    }
+        (api.last_status)(r.fg, &mut status)
+    };
     r.id = r.id.wrapping_add(1);
+    let first_generated = record_present(&SHOWN_EACH, &GENERATED, r.enabled, status_code, &status);
+    if status_code != SUCCESS {
+        crate::dlssfg::OBSERVED.clear();
+        sleep(api, r);
+        return;
+    }
     r.meter.presented(status.frames_presented);
     // The next frame starts here on the presenting thread: XeLL's wait for it.
     sleep(api, r);
@@ -1025,11 +1045,9 @@ pub(crate) fn after_present() {
         set_enabled(api, r, false);
         return;
     }
-    if status.frames_presented > 1 {
-        if GENERATED.fetch_add(u64::from(status.frames_presented - 1), Relaxed) == 0 {
-            tracing::info!(shown = status.frames_presented, "XeSS frame generation: generating");
-        }
-        SHOWN_EACH.store(status.frames_presented, Relaxed);
+    crate::dlssfg::OBSERVED.shown(crate::dlssfg::Backend::Xess, if r.enabled { status.frames_presented } else { 0 });
+    if first_generated {
+        tracing::info!(shown = status.frames_presented, "XeSS frame generation: generating");
     }
 }
 

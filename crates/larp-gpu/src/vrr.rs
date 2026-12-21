@@ -280,7 +280,7 @@ fn probe_nvidia_gsync_drs() -> bool {
         let base_prof = query(NVDRS_GET_BASE_PROFILE);
         let get = query(NVDRS_GET_SETTING);
         if [create, destroy, load, base_prof, get].iter().any(|p| p.is_null()) {
-            return true; // NVAPI present without readable DRS; assume DXGI VRR capability.
+            return false;
         }
         type CreateFn = unsafe extern "C" fn(*mut *mut c_void) -> i32;
         type SessionFn = unsafe extern "C" fn(*mut c_void) -> i32;
@@ -289,22 +289,21 @@ fn probe_nvidia_gsync_drs() -> bool {
 
         let mut session = std::ptr::null_mut();
         if std::mem::transmute::<_, CreateFn>(create)(&mut session) != 0 || session.is_null() {
-            return true;
+            return false;
         }
         let ok = (|| {
             if std::mem::transmute::<_, SessionFn>(load)(session) != 0 {
-                return true;
+                return false;
             }
             let mut profile = std::ptr::null_mut();
             if std::mem::transmute::<_, BaseFn>(base_prof)(session, &mut profile) != 0 || profile.is_null() {
-                return true;
+                return false;
             }
             let mut setting: Setting = std::mem::zeroed();
             setting.version = version(size_of::<Setting>());
             let status = std::mem::transmute::<_, GetFn>(get)(session, profile, NVDRS_VRR_MODE_ID, &mut setting);
             if status != 0 {
-                // Default G-SYNC driver policy when no explicit override exists is active on VRR displays.
-                return true;
+                return false;
             }
             setting.current_dword != 0
         })();
@@ -322,7 +321,7 @@ fn probe_amd_freesync_adl() -> bool {
         // SAFETY: optional read-only probe of AMD Display Library (`atiadlxx.dll`).
         let module = unsafe { LoadLibraryW(name.as_ptr()) };
         if module.is_null() {
-            return true; // Modern Adrenalin / DXGI VRR works without legacy ADL loaded.
+            return false;
         }
         let has_fs = unsafe { GetProcAddress(module, c"ADL2_Display_FreeSyncCap_Get".as_ptr().cast()) }.is_some()
             || unsafe { GetProcAddress(module, c"ADL2_Display_FreeSyncState_Get".as_ptr().cast()) }.is_some();
@@ -361,12 +360,12 @@ pub fn active_backend() -> Backend {
             }
         }
         Mode::Auto => {
-            if crate::vendor::nvidia() && DRIVER_GSYNC.load(Ordering::Relaxed) != 1 {
+            if crate::vendor::nvidia() && DRIVER_GSYNC.load(Ordering::Relaxed) == 2 {
                 Backend::Gsync
-            } else if crate::vendor::amd() && DRIVER_FREESYNC.load(Ordering::Relaxed) != 1 {
+            } else if crate::vendor::amd() && DRIVER_FREESYNC.load(Ordering::Relaxed) == 2 {
                 Backend::FreeSync
             } else {
-                Backend::AdaptiveSync
+                Backend::None
             }
         }
         Mode::Off => Backend::None,

@@ -211,6 +211,7 @@ fn dlss_cause(nvidia: bool, xess_chosen: bool, cause: Option<Cause>, hooked: boo
     }
     // Results of sl_result.h, as in `streamline::support_error`.
     match cause {
+        Some(Cause::NotRequested) => Blocked::Startup,
         Some(Cause::Files) => Blocked::NotInstalled,
         Some(Cause::Unsupported(2)) => Blocked::Unsupported("DLSS needs a newer NVIDIA driver. Update it, then restart the game."),
         Some(Cause::Unsupported(3)) => Blocked::Unsupported("DLSS needs a newer Windows. Update it, then restart the PC."),

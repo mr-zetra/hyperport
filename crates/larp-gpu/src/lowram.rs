@@ -22,7 +22,7 @@ const TIGHT_HEADROOM: u64 = 4 << 30;
 const LOOK_EVERY_MS: u64 = 5_000;
 
 /// Idle retention caps when low-RAM mode is active.
-const IDLE_MS: u64 = 5_000;
+const IDLE_MS: u64 = 8_000;
 const TIGHT_IDLE_MS: u64 = 2_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -145,7 +145,7 @@ mod tests {
         assert!(tight_for(true, Some(TIGHT_HEADROOM - 1)));
         assert!(!tight_for(true, Some(TIGHT_HEADROOM)));
         assert_eq!(idle_ms_for(10_000, false, true), 10_000);
-        assert_eq!(idle_ms_for(10_000, true, false), 5_000);
+        assert_eq!(idle_ms_for(10_000, true, false), 8_000);
         assert_eq!(idle_ms_for(10_000, true, true), 2_000);
     }
 }
