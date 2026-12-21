@@ -173,6 +173,7 @@ static VERSION: OnceLock<String> = OnceLock::new();
 static WANTED_INIT_FLAGS: AtomicU32 = AtomicU32::new(INIT_INVERTED_DEPTH);
 static REBUILD_SWAPCHAIN: AtomicBool = AtomicBool::new(false);
 static SWAPCHAIN_CREATE_FAILED: AtomicBool = AtomicBool::new(false);
+static MOST: AtomicU32 = AtomicU32::new(0);
 
 /// The startup multiplier from `LARP_XESS_FG` (used before `settings::load`),
 /// clamping 5x/6x requests cleanly to XeSS FG's 4x maximum.
@@ -226,6 +227,36 @@ static SHOWN_EACH: AtomicU32 = AtomicU32::new(0);
 /// capped multiplier (`> 0`) so the overlay and logs can explain why.
 static CAPPED_TO: AtomicU32 = AtomicU32::new(0);
 static GENERATED: AtomicU64 = AtomicU64::new(0);
+
+/// Intel's swap chain was asked for in this run and could not be made.
+pub(crate) fn failed() -> bool {
+    SWAPCHAIN_CREATE_FAILED.load(Relaxed)
+}
+
+pub(crate) fn reserves_latency() -> bool {
+    presents() || (on() && installed() && !failed())
+}
+
+pub(crate) fn reserved_generated_each() -> u32 {
+    if !presents() || failed() {
+        return 0;
+    }
+    let cap = most();
+    let offered = if cap > 0 { cap } else { 2 };
+    asked().min(offered).saturating_sub(1)
+}
+
+/// Intel's two libraries are in the folder a start would load them from.
+pub(crate) fn installed() -> bool {
+    static FOUND: OnceLock<bool> = OnceLock::new();
+    *FOUND.get_or_init(|| resolve_xess_dir().is_ok())
+}
+
+/// The highest multiplier on this GPU while [`presents`], also where the one
+/// asked for at startup is lower.
+pub(crate) fn most() -> u32 {
+    MOST.load(Relaxed)
+}
 
 /// For the overlay: XeSS FG's version and the multiplier while it generates.
 pub(crate) fn status() -> Option<(String, u32)> {
@@ -290,6 +321,8 @@ fn load() -> Result<Api, String> {
     let fg = open("libxess_fg.dll")?;
     if let Err(why) = crate::xefg_mfg::prepare(fg as usize) {
         tracing::warn!(why, "XeSS frame generation unlock refused; continuing as shipped");
+    } else {
+        crate::xepacing::install(fg);
     }
     let find = |m, name: &CStr| -> Result<usize, String> {
         // SAFETY: a loaded module and a terminated name.
@@ -526,7 +559,7 @@ impl Drop for PendingShutdown {
     fn drop(&mut self) {
         if let Some(mut r) = self.0.take() {
             if let Some(api) = api() {
-                signal_and_wait(&r.queue, &r.fence, &mut r.fence_value, Duration::from_millis(100));
+                signal_and_wait(&r.queue, &r.fence, &mut r.fence_value, Duration::from_secs(2));
                 // SAFETY: presenter & proxy swap chain were already dropped and queue fence settled.
                 let code = unsafe { (api.destroy)(r.fg) };
                 if code == SUCCESS {
@@ -555,6 +588,7 @@ pub(crate) fn begin_rebuild() -> PendingShutdown {
     PRESENTS.store(false, Release);
     SHOWN_EACH.store(0, Relaxed);
     CAPPED_TO.store(0, Relaxed);
+    MOST.store(0, Relaxed);
     let old = held().take();
     if let (Some(r), Some(api)) = (old.as_ref(), api())
         && r.enabled
@@ -583,8 +617,8 @@ fn try_create_proxy(
         return Err(-1);
     }
     let latency = Owned(xell, api.xell_destroy);
-    // SAFETY: a made XeLL context. Latency reduction on (`bLowLatencyMode`, bit 0).
-    unsafe { (api.xell_sleep_mode)(xell, &SleepParams { minimum_interval_us: 0, bits: 1 }) };
+    // SAFETY: a made XeLL context. Latency reduction on (`bLowLatencyMode`, bit 0) with VRR interval ceiling when active.
+    unsafe { (api.xell_sleep_mode)(xell, &SleepParams { minimum_interval_us: crate::vrr::reflex_min_interval_us(), bits: 1 }) };
     let mut fg = null_mut();
     // SAFETY: the host device and room for the handle.
     let create_code = unsafe { (api.create)(device.as_raw(), &mut fg) };
@@ -769,6 +803,7 @@ pub(crate) fn swap_chain(
         meter: Meter::new(),
     });
     SHOWN_EACH.store(0, Relaxed);
+    MOST.store(most, Relaxed);
     PRESENTS.store(true, Release);
     Some(swap_chain)
 }
@@ -883,8 +918,9 @@ pub(crate) fn tag(
         jitter: input.jitter,
         motion_scale: input.vectors_scale,
         reset_history: u32::from(input.reset || !r.enabled || mult_changed),
-        frame_render_time: 0.0,
+        frame_render_time: crate::xepacing::render_time_ms() as f32,
     };
+    crate::xepacing::note_fed_frame_time(f64::from(constants.frame_render_time));
     let raw = list.as_raw();
     // SAFETY: a live context and an open list; the resources live until the list has run (the frame's copies are
     // kept by the next frame's dispatch only after this present).

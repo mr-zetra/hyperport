@@ -1,5 +1,16 @@
-// Copyright (C) 2026 the Kelvaroq contributors.
-// SPDX-License-Identifier: GPL-3.0-or-later
+// The entries of `by_hash::WIDE_TILES`: data only, read by the code there (which says what
+// an entry means); not part of the translator's identity (`crate::sources`): each
+// program's cache key takes what applies to it (`crate::emit::rules_for`).
+//
+// Adapted verbatim from fablinoo/kelvaroq (Copyright (C) 2026 the Kelvaroq
+// contributors, GPL-3.0-or-later), keyed by the title's own stored GFX10 code,
+// which is the same here: the title's lighting-tile programs carry a tile's
+// column in the low 8 bits of their coordinate word, whole to 255; a render of
+// more than the title's 3840 columns overflows it at pixel 4096, and every
+// lighting tile past the overflow loses the sun, the dark band at the right of
+// a 5120x2160 frame. Each entry rewrites one packing (Writer) or unpacking
+// (Reader) site to the widened word: 9 column bits, whole to 511, decoding as
+// the title's below 256 (`crate::wide_tiles`). Every entry holds on every host.
 
 &[
     WideTile {

@@ -86,6 +86,11 @@ use windows::core::Interface;
 use crate::host::{Host, HostList, transition};
 use crate::object::This;
 
+mod live;
+pub use live::{Backend, Blocked, Cap, DlssStack, Live, live};
+pub(crate) use live::OBSERVED;
+use live::Refusal;
+
 /// The most frames generated to one of the title's (a 6x Multi Frame Generation rate: 1 rendered + 5 generated).
 const MOST_GENERATED: u32 = 5;
 
@@ -147,7 +152,7 @@ static SETTINGS_SEEN: AtomicBool = AtomicBool::new(false);
 
 /// [`prepare`]'s findings by generator: the most frames it generates to one
 /// of the title's, or why it is not there.
-static OFFERED: [OnceLock<Result<u32, String>>; 2] = [OnceLock::new(), OnceLock::new()];
+static OFFERED: [OnceLock<Result<u32, Refusal>>; 2] = [OnceLock::new(), OnceLock::new()];
 
 /// The versions of FSR frame generation AMD's runtime offers on the card,
 /// newest first; and the one it runs for the last context made.
@@ -178,8 +183,9 @@ fn offered_by(generator: Generator) -> Result<u32, String> {
     OFFERED[generator.index()]
         .get()
         .cloned()
-        .unwrap_or_else(|| Err(NO_UPSCALER.to_owned()))
+        .unwrap_or_else(|| Err(Refusal { blocked: Blocked::NoUpscaler, why: NO_UPSCALER.to_owned() }))
         .map(|most| most_now(generator, most))
+        .map_err(|r| r.why)
 }
 
 /// The most frames DLSS generates to one of the title's, the highest
@@ -188,6 +194,7 @@ fn offered_by(generator: Generator) -> Result<u32, String> {
 /// know. Only ever raised ([`raise_most`]), while an explicit driver step-down
 /// cap (`streamline::stepped_down_max`) acts as a hard ceiling.
 static DLSS_MOST: AtomicU32 = AtomicU32::new(0);
+static DLSS_MOST_SETTLED: AtomicBool = AtomicBool::new(false);
 
 /// Takes `most`, a count Streamline just said, into `known` only where it
 /// is more: a transient 1 (or 0) on resume or on a first poll never lowers
@@ -279,6 +286,16 @@ pub(crate) fn asked_xess_multiplier() -> u32 {
 
 pub(crate) fn settings_seen() -> bool {
     SETTINGS_SEEN.load(Relaxed)
+}
+
+/// XeSS presents in this run. The swap chain settles that when it is made.
+pub fn xess_presents() -> bool {
+    crate::xefg::presents()
+}
+
+/// XeSS is the generator asked for, whether or not it could start.
+pub fn xess_asked() -> bool {
+    ASKED_GENERATOR.load(Relaxed) == 3
 }
 
 fn unavailable_status(why: &str) -> String {
@@ -384,6 +401,27 @@ fn wanted() -> (Generator, u32) {
     }
 }
 
+fn selected((generator, count): (Generator, u32)) -> Option<Generator> {
+    (count != 0).then_some(generator)
+}
+
+/// Whether FSR frame generation is asked for and can run, also before the
+/// present that starts it.
+pub(crate) fn fsr_wanted() -> bool {
+    selected(wanted()) == Some(Generator::Fsr)
+}
+
+/// Requested DLSS frames per real frame, limited to what the runtime offers.
+pub(crate) fn dlss_wanted_count() -> u32 {
+    if crate::xefg::on() {
+        return 0;
+    }
+    match wanted() {
+        (Generator::Dlss, count) => count,
+        (Generator::Fsr, _) => 0,
+    }
+}
+
 /// Whether DLSS Frame Generation through Streamline is currently requested.
 pub(crate) fn dlss_wanted() -> bool {
     !crate::xefg::on() && !crate::xefg::presents() && {
@@ -407,7 +445,12 @@ pub(crate) fn wants_fsr_after_xefg() -> bool {
 /// [`switch`], under the lock of [`PRESENTING`], which holds a presenting
 /// side exactly while they are not 0.
 static GENERATED_EACH: AtomicU32 = AtomicU32::new(0);
+static RESERVED_EACH: AtomicU32 = AtomicU32::new(0);
 static RUNNING: AtomicU32 = AtomicU32::new(0);
+
+pub(crate) fn reserved_generated_each() -> u32 {
+    RESERVED_EACH.load(Relaxed)
+}
 
 /// The frames generated to each of the title's now (0: off).
 pub fn generated_each() -> u32 {
@@ -481,7 +524,7 @@ pub fn prepare() -> Vec<String> {
                     Generator::Fsr => format!("; versions {}", FSR_VERSIONS.get().map_or(String::new(), |v| v.join(", "))),
                 }
             ),
-            Err(why) => format!("frame generation by {name} not there: {why}"),
+            Err(why) => format!("frame generation by {name} not there: {}", why.why),
         });
     }
     let ((generator, start), asked) = (wanted(), asked());
@@ -500,12 +543,13 @@ pub fn prepare() -> Vec<String> {
 /// The most frames DLSS generates to one of the title's, or why it is not
 /// there: Streamline with its frame generation, which it loads only on a
 /// card and driver that support it.
-fn available_dlss() -> Result<u32, String> {
+fn available_dlss() -> Result<u32, Refusal> {
     if !crate::streamline::active() {
-        return Err(crate::streamline::status().unwrap_or_else(|| "Streamline is not set up".to_owned()));
+        let why = crate::streamline::status().unwrap_or_else(|| "Streamline is not set up".to_owned());
+        return Err(Refusal { blocked: live::dlss_blocked(), why });
     }
     if CAMERA_SOURCE.get().is_none() {
-        return Err(NO_CAMERA_HOOK.to_owned());
+        return Err(Refusal { blocked: Blocked::GameBuild, why: NO_CAMERA_HOOK.to_owned() });
     }
     // The MFG Unlocker generates up to 6x (1 + 5 generated) whatever Streamline reports (#198).
     if crate::streamline::mfg_unlocker_loaded() {
@@ -517,14 +561,20 @@ fn available_dlss() -> Result<u32, String> {
 
 /// The most frames FSR generates to one of the title's, or why it is not
 /// there: AMD's runtime, and a version of its frame generation for the card.
-fn available_fsr() -> Result<u32, String> {
-    crate::ffx::prepare().map_err(|why| format!("AMD's FidelityFX runtime is not there: {why}"))?;
+fn available_fsr() -> Result<u32, Refusal> {
+    crate::ffx::prepare().map_err(|why| Refusal {
+        blocked: Blocked::NotInstalled,
+        why: format!("AMD's FidelityFX runtime is not there: {why}"),
+    })?;
     if CAMERA_SOURCE.get().is_none() {
-        return Err(NO_CAMERA_HOOK.to_owned());
+        return Err(Refusal { blocked: Blocked::GameBuild, why: NO_CAMERA_HOOK.to_owned() });
     }
     let versions: Vec<String> = crate::ffx::versions(crate::ffx::CREATE_FRAMEGENERATION).into_iter().map(|(_, name)| name).collect();
     if versions.is_empty() {
-        return Err("AMD's FidelityFX runtime offers no frame generation on this card".to_owned());
+        return Err(Refusal {
+            blocked: Blocked::Unsupported("FSR frame generation is not supported on this GPU."),
+            why: "AMD's FidelityFX runtime offers no frame generation on this card".to_owned(),
+        });
     }
     let _ = FSR_VERSIONS.set(versions);
     Ok(FSR_MOST)
@@ -1557,14 +1607,14 @@ impl Presenting {
                 if !whole || !pictures.over.is_empty() {
                     to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
                     if !whole {
-                        crate::planes::record(host, list, &back, size, format, source, DXGI_FORMAT(pictures.made_for.2), false);
+                        crate::planes::record(host, list, &back, size, format, source, DXGI_FORMAT(pictures.made_for.2), crate::planes::Layer::Scene);
                     }
                     for (plane, viewed) in &pictures.over {
-                        crate::planes::record(host, list, &back, size, format, plane, *viewed, true);
+                        crate::planes::record(host, list, &back, size, format, plane, *viewed, crate::planes::Layer::Overlay);
                     }
                 }
                 if crate::overlay::shown() {
-                    to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
+                    to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
                     panel = crate::overlay::record(host, list, &back, format, size[0], size[1]);
                 }
                 to(&mut state, D3D12_RESOURCE_STATE_PRESENT);
@@ -1572,7 +1622,7 @@ impl Presenting {
         });
         if let Some(panel) = panel {
             // Until that list has run (or at once, if it did not).
-            self.retire(Box::new(panel));
+            self.retire(Box::new(panel.submitted()));
         }
         if ran {
             self.present();
@@ -1692,6 +1742,9 @@ pub(crate) type Over<'a> = (&'a crate::resource::HostTexture, DXGI_FORMAT);
 /// off: what failed would fail again.
 fn give_up(generator: Generator, why: std::fmt::Arguments) {
     if GAVE_UP[generator.index()].set(why.to_string()).is_ok() {
+        if running() == Some(generator) {
+            RESERVED_EACH.store(0, Relaxed);
+        }
         let after = if ASKED_GENERATOR.load(Relaxed) == 0 {
             "the other generator takes over where it can"
         } else {
@@ -1790,8 +1843,10 @@ fn switch(
             p.catch_up(host);
         }
         drop_finished(presenting);
+        RESERVED_EACH.store(0, Relaxed);
         GENERATED_EACH.store(0, Relaxed);
         RUNNING.store(0, Relaxed);
+        OBSERVED.clear();
         invalidate_inputs(true);
         tracing::info!("frame generation: off; the title's frames are presented as they are");
         return 0;
@@ -1921,6 +1976,7 @@ pub(crate) fn present(
     // Why this frame is presented as it is, if it is.
     let aside = |p: &mut Presenting, counter: &AtomicU64| {
         counter.fetch_add(1, Relaxed);
+        OBSERVED.clear();
         p.anew = true;
         p.earlier = None;
         false
@@ -2081,6 +2137,7 @@ pub(crate) fn present(
         return aside(p, failed);
     }
     if feature.is_none() || failure.is_some() {
+        RESERVED_EACH.store(0, Relaxed);
         failed.fetch_add(1, Relaxed);
         if let Some(why) = failure {
             static SAID: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
@@ -2101,6 +2158,7 @@ pub(crate) fn present(
         p.show(host, Shown::Kept);
         return true;
     }
+    RESERVED_EACH.store(each, Relaxed);
     p.failures = 0;
     p.anew = false;
     p.earlier = Some(view);
@@ -2114,6 +2172,7 @@ pub(crate) fn present(
         p.waiting.push_back((now + step * k, Shown::Generated(k as usize)));
     }
     p.waiting.push_back((now + step * each, Shown::Kept));
+    OBSERVED.shown(Backend::Fsr, each + 1);
     drop(presenting);
     WAITING.notify_one();
     true
@@ -2166,11 +2225,25 @@ fn dlss_status(asked: u32, most: u32, recent: Option<u64>) -> String {
     said
 }
 
-/// Streamline's frame generation off, its resources kept.
-fn streamline_off() {
-    crate::streamline::dlssg(false, 1);
-    SL_WAS_ON.store(false, Relaxed);
+fn note_streamline(active: u32, continuous: bool, state: Option<(u32, u32, u32)>) {
+    RESERVED_EACH.store(if matches!(state, Some((0, _, _))) { active } else { 0 }, Relaxed);
+    let history = recent_presents(SL_PRESENTS.load(Relaxed), continuous, state);
+    SL_PRESENTS.store(history, Relaxed);
+    let presented = (history & 0xff) as u32;
+    OBSERVED.shown(Backend::Dlss, presented.min(active + 1));
+}
+
+fn forget_streamline() {
     SL_PRESENTS.store(0, Relaxed);
+    OBSERVED.clear();
+}
+
+/// Streamline's frame generation off, releasing its VRAM when switching away from DLSS-G.
+fn streamline_off() {
+    crate::streamline::dlssg(false, 1, false);
+    SL_WAS_ON.store(false, Relaxed);
+    RESERVED_EACH.store(0, Relaxed);
+    forget_streamline();
     SL_EACH.store(0, Relaxed);
     GENERATED_EACH.store(0, Relaxed);
     RUNNING.store(0, Relaxed);
@@ -2273,12 +2346,12 @@ fn streamline_frame(
     }
     let off = |earlier: &mut Option<View>, counter: &AtomicU64, reason: &'static str| {
         counter.fetch_add(1, Relaxed);
-        SL_PRESENTS.store(0, Relaxed);
+        forget_streamline();
         *earlier = None;
         if SL_WAS_ON.swap(false, Relaxed) {
             tracing::info!(reason, "DLSS frame generation: paused for frame");
         }
-        crate::streamline::dlssg(false, count);
+        crate::streamline::dlssg(false, count, true);
         false
     };
     if plain {
@@ -2358,7 +2431,7 @@ fn streamline_frame(
     // letterbox borders. Still allocate `kept` when Frame Warp needs a target.
     let stretch = size != window;
     let tag_hudless_enabled = use_hudless_tag(over.len());
-    let path = crate::framewarp::generation_path(p.field_refused);
+    let path = crate::framewarp::generation_path(!over.is_empty(), p.field_refused);
     if crate::framewarp::active() {
         // Say why no warp is recorded under DLSS-G; a recorded one says its own.
         use crate::framewarp::{WarpState, note};
@@ -2392,7 +2465,7 @@ fn streamline_frame(
                     let (read, unread) = crate::barriers::bracket(shown, crate::barriers::ACCESS_SHADER_RESOURCE);
                     crate::barriers::record_textures(list, &read);
                     list.ResourceBarrier(&[transition(kept, PICTURE_REST, D3D12_RESOURCE_STATE_RENDER_TARGET)]);
-                    crate::planes::record(host, list, kept, window, format, &shown.texture, format, false);
+                    crate::planes::record(host, list, kept, window, format, &shown.texture, format, crate::planes::Layer::Scene);
                     list.ResourceBarrier(&[transition(kept, D3D12_RESOURCE_STATE_RENDER_TARGET, PICTURE_REST)]);
                     sanitize_letterbox_vectors(
                         host,
@@ -2571,7 +2644,7 @@ fn streamline_frame(
         );
         rearmed
     } else {
-        let Some(active) = crate::streamline::dlssg(true, count) else {
+        let Some(active) = crate::streamline::dlssg(true, count, true) else {
             return off(&mut earlier, &FAILED[Generator::Dlss.index()], "dlssg_on_failed");
         };
         active
@@ -2593,7 +2666,7 @@ fn streamline_frame(
     let state = crate::streamline::dlssg_state();
     // This reading covers the preceding interval. Exclude transitions and
     // record it before F9 applies its post-rearm grace estimate.
-    SL_PRESENTS.store(recent_presents(SL_PRESENTS.load(Relaxed), continuous, state), Relaxed);
+    note_streamline(active_count, continuous, state);
     let (status, presented) = if let Some((status, presented, most)) = state {
         // The panel's shown rate (F9) counts only the frames Streamline actually
         // generated. Allow a brief post-rearm grace window (5 presents) so
@@ -2612,6 +2685,9 @@ fn streamline_frame(
         // What the menu offers and a count asked for is held to (monotonic: a
         // transient 1 on resume never downgrades an offered 4x).
         raise_most(&DLSS_MOST, most);
+        if presented >= 2 {
+            DLSS_MOST_SETTLED.store(true, Relaxed);
+        }
         static STATUS: AtomicU32 = AtomicU32::new(0);
         if STATUS.swap(status, Relaxed) != status {
             tracing::warn!(
@@ -2745,8 +2821,8 @@ pub(crate) fn before_resize() {
     crate::framewarp::clear_field_refused();
     if crate::streamline::active() && SL_EACH.load(Relaxed) != 0 {
         crate::streamline::resizing();
-        SL_PRESENTS.store(0, Relaxed);
     }
+    forget_streamline();
 }
 
 /// Drops any retained swap-chain COM references and waiting frame-generation state

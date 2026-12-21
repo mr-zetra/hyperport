@@ -68,21 +68,11 @@
 // - What the table bin's bits (0x1000, 0x800, 0x3c000, 9) and the outputs mean to the code after X.
 // - Which scene the two views are: the views file places them; what the title builds there is not read here.
 
-#include "ray_safe.hlsli"
-
 static uint _592;
-#include "ray_safe.hlsli"
-
 static bool _13229;
 
-#include "ray_safe.hlsli"
-
 ByteAddressBuffer table_lists : register(t252, space1);
-#include "ray_safe.hlsli"
-
 ByteAddressBuffer view_shifts : register(t253, space1);
-#include "ray_safe.hlsli"
-
 cbuffer _44_46 : register(b0, space0)
 {
     float4 _46_m0[4] : packoffset(c0);
@@ -90,40 +80,22 @@ cbuffer _44_46 : register(b0, space0)
 
 
 // The host top level of structure view 0 (3adb6fc86da11a5b.compute.views: table at root parameter 1, dword 24; site 1).
-#include "ray_safe.hlsli"
-
 RaytracingAccelerationStructure scene0 : register(t248, space1);
 // The host top level of structure view 1 (table at root parameter 1, dword 48; sites 2, 3).
-#include "ray_safe.hlsli"
-
 RaytracingAccelerationStructure scene1 : register(t249, space1);
 // The queries of sites 1, 2 and 3.
-#include "ray_safe.hlsli"
-
 static RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> _q1;
-#include "ray_safe.hlsli"
-
 static RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> _q2;
-#include "ray_safe.hlsli"
-
 static RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> _q3;
 
 // The views the code takes from the view heap by index, typed as the translation's handles.
 Buffer<float4> heap_Buffer_float4(uint i) { Buffer<float4> r = ResourceDescriptorHeap[i]; return r; }
-#include "ray_safe.hlsli"
-
 ByteAddressBuffer heap_ByteAddressBuffer(uint i) { ByteAddressBuffer r = ResourceDescriptorHeap[i]; return r; }
 RWBuffer<float4> heap_RWBuffer_float4(uint i) { RWBuffer<float4> r = ResourceDescriptorHeap[i]; return r; }
 RWByteAddressBuffer heap_RWByteAddressBuffer(uint i) { RWByteAddressBuffer r = ResourceDescriptorHeap[i]; return r; }
 
-#include "ray_safe.hlsli"
-
 static uint3 gl_WorkGroupID;
-#include "ray_safe.hlsli"
-
 static uint gl_LocalInvocationIndex;
-#include "ray_safe.hlsli"
-
 struct SPIRV_Cross_Input
 {
     uint3 gl_WorkGroupID : SV_GroupID;
@@ -769,7 +741,7 @@ void comp_main()
                                     {
                                         RayDesc _q1_ray = {float3(_1197, _1196, _1194), 0.0f, float3(_463, _474, _479), _q1_tmax};
                                         // site 1
-                                        _q1.TraceRayInline(scene0, RAY_FLAG_CULL_BACK_FACING_TRIANGLES, 218u, ray_safe(_q1_ray));
+                                        _q1.TraceRayInline(scene0, RAY_FLAG_CULL_BACK_FACING_TRIANGLES, 218u, _q1_ray);
                                     }
                                     // The body's accumulators, their values at E (0x7b0-0x878): v15 nearest bit-9 t, v24 its
                                     // instance, v26 least 0x1000 t, v31 0x800 instance + 1, v32 nearest 0x800 t, v35 nearest
@@ -899,12 +871,23 @@ void comp_main()
                                         {
                                             _q1_hit = _q1.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
                                             _q1_t = _q1.CommittedRayT();
-                                            _q1_front = _q1.CommittedTriangleFrontFace();
-                                            _q1_bary = _q1.CommittedTriangleBarycentrics();
-                                            _q1_contribution = _q1_hit ? _q1.CommittedInstanceContributionToHitGroupIndex() : 0u;
-                                            _q1_instance_index = _q1_hit ? _q1.CommittedInstanceIndex() : 0u;
-                                            _q1_geometry = _q1_hit ? (_q1.CommittedGeometryIndex() << 8u) : 0u;
-                                            _q1_primitive = _q1_hit ? _q1.CommittedPrimitiveIndex() : 0u;
+                                            [branch]
+                                            if (_q1_hit)
+                                            {
+                                                _q1_front = _q1.CommittedTriangleFrontFace();
+                                                _q1_bary = _q1.CommittedTriangleBarycentrics();
+                                                _q1_contribution = _q1.CommittedInstanceContributionToHitGroupIndex();
+                                                _q1_instance_index = _q1.CommittedInstanceIndex();
+                                                _q1_geometry = _q1.CommittedGeometryIndex() << 8u;
+                                                _q1_primitive = _q1.CommittedPrimitiveIndex();
+                                            }
+                                            else
+                                            {
+                                                _q1_contribution = 0u;
+                                                _q1_instance_index = 0u;
+                                                _q1_geometry = 0u;
+                                                _q1_primitive = 0u;
+                                            }
                                         }
                                         _4505 = _2730;
                                         _4506 = _q1_count;
@@ -1323,7 +1306,7 @@ void comp_main()
                                 {
                                     RayDesc _q2_ray = {float3(_660, _663, _666), 0.0f, float3(_463, _474, _479), 10000.0f};
                                     // site 2
-                                    _q2.TraceRayInline(scene1, RAY_FLAG_FORCE_NON_OPAQUE, 255u, ray_safe(_q2_ray));
+                                    _q2.TraceRayInline(scene1, RAY_FLAG_FORCE_NON_OPAQUE, 255u, _q2_ray);
                                 }
                                 // The body's accumulator v27, the nearest front face's t: 10000.0 at E.
                                 uint _6529 = 1176256512u;
@@ -1515,7 +1498,7 @@ void comp_main()
                                     {
                                         RayDesc _q3_ray = {float3(_660, _663, _666), 0.0f, float3(_463, _474, _479), 10000.0f};
                                         // site 3
-                                        _q3.TraceRayInline(scene1, RAY_FLAG_FORCE_NON_OPAQUE, 255u, ray_safe(_q3_ray));
+                                        _q3.TraceRayInline(scene1, RAY_FLAG_FORCE_NON_OPAQUE, 255u, _q3_ray);
                                     }
                                     // The body's accumulator v29, the nearest front face's t: 10000.0 at E.
                                     uint _9390 = 1176256512u;

@@ -154,6 +154,38 @@ pub fn load(data_dir: &Path) -> Result<Values> {
     Ok(parse(&read_optional(&path(data_dir))?))
 }
 
+pub(crate) use crate::budget::vram::VramObserved;
+
+pub(crate) fn load_vram_observed(data_dir: &Path) -> Option<VramObserved> {
+    use std::io::Read;
+    const LIMIT: u64 = 64 * 1024;
+    let file = path(data_dir).with_file_name("vram-observed.json");
+    let meta = fs::symlink_metadata(&file).ok()?;
+    if !meta.is_file() || meta.len() > LIMIT {
+        return None;
+    }
+    let file = fs::File::open(file).ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(LIMIT + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > LIMIT {
+        return None;
+    }
+    let o: VramObserved =
+        serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes)).ok()?;
+    (o.schema == 1
+        && o.windows >= 3
+        && o.median_budget_mb > 0
+        && o.median_used_mb <= o.peak_used_mb
+        && o.total_samples >= o.windows
+        && o.over_target_samples <= o.total_samples
+        && !o.gpu.trim().is_empty()
+        && !o.driver_version.trim().is_empty())
+    .then_some(o)
+}
+
 fn comment_only(line: &str) -> Option<String> {
     let (_, value) = line.split_once('=')?;
     let i = value.find([';', '#'])?;

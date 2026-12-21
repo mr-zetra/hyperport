@@ -41,8 +41,12 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use super::{Band, Panel, Row, Span, Tone};
+use larp_overlay::{KeyHint, Limiter, Notice};
 use crate::console::Console;
+
+const VRAM_MODEL: &str = include_str!("../../../../launcher/src/vram-model.json");
+#[path = "../vram.rs"]
+pub(crate) mod vram;
 
 /// The key that dismisses an alert, as its text says. F8 is taken by the
 /// vehicle auto-center cycle (`larp_hle` mnk) and, in diagnostics builds,
@@ -89,16 +93,14 @@ const CAP_IMPAIRED: f32 = 0.90;
 pub const UNCAPPED_IMPAIRED: f32 = 45.0;
 /// The highest cap F10's `Frame-rate cap` offers (`larp_game` settings'
 /// `frame_rate` choices): at it, raising the cap is no advice.
-pub const HIGHEST_CAP: u32 = 60;
+pub const HIGHEST_CAP: u32 = 120;
 
-/// Columns of the alert banner and of the `always` limiter bar.
+/// Columns of the alert banner.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) const ALERT_COLUMNS: u16 = 84;
-/// Where the summary starts in the bar, after `Limiter:`.
-const BAR_VALUE_AT: u16 = 9;
 /// The longest summary ([`Diagnosis::summary`]), figures up to 9999 GB:
 /// what the settings menu's row holds after its `Limiter:` label.
 pub const SUMMARY_MOST: usize = 66;
-const BAR_COLUMNS: u16 = BAR_VALUE_AT + SUMMARY_MOST as u16;
 
 /// `perf_alerts`: when the advisor shows anything outside F9 and F10.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -572,14 +574,54 @@ impl Diagnosis {
         matches!(self, Diagnosis::VramFull { .. } | Diagnosis::LowMemory { .. })
     }
 
-    /// The colour the limiter is said in.
-    pub fn tone(&self) -> Tone {
-        match self {
-            Diagnosis::Measuring => Tone::Dim,
-            Diagnosis::VramFull { .. } | Diagnosis::LowMemory { .. } => Tone::Rgb(super::danger_rgb()),
-            Diagnosis::CompilingShaders { .. } => Tone::Fixed,
-            Diagnosis::FrameCap { .. } | Diagnosis::GpuBound { .. } | Diagnosis::CpuBound { .. } => Tone::Value,
-        }
+    /// Structured limiter for F9, F10, and the top bar.
+    pub fn limiter(&self) -> Option<Limiter> {
+        let (headline, figure, tip) = match *self {
+            Diagnosis::Measuring => return None,
+            Diagnosis::VramFull { usage, fix } => (
+                "VRAM is full".into(),
+                usage.map(|u| format!("{:.1} / {:.1} GB", gb(u.used), gb(u.budget))),
+                match fix {
+                    VramFix::NeuralRendering => "Turn off Neural Rendering or lower Texture detail",
+                    VramFix::RayReconstruction => "Lower Texture detail or turn off Ray Reconstruction",
+                    VramFix::TextureDetail => "Lower Texture detail or DLSS mode",
+                },
+            ),
+            Diagnosis::LowMemory { left, shared } => {
+                let what = if shared { "Shared GPU memory is low" } else { "System memory is low" };
+                (what.into(), Some(format!("{:.1} GB left", gb(left))), "Close background apps")
+            }
+            Diagnosis::CompilingShaders { left } => (
+                "Preparing shaders".into(),
+                Some(format!("{} left", larp_overlay::count(left))),
+                "Stutters ease when this finishes",
+            ),
+            Diagnosis::FrameCap { cap } => {
+                let tip = if cap < HIGHEST_CAP {
+                    "Raise the frame rate cap in F10"
+                } else {
+                    "F10 has no higher frame rate cap"
+                };
+                (format!("Capped at {cap} FPS"), None, tip)
+            }
+            Diagnosis::GpuBound { busy, fix } => {
+                let tip = match fix {
+                    GpuFix::NeuralRendering => "Turn off Neural Rendering",
+                    GpuFix::FrameGeneration => "Enable Frame Generation",
+                    GpuFix::Resolution => "Lower DLSS mode or resolution",
+                };
+                ("GPU limited".into(), Some(format!("{busy:.0}% busy")), tip)
+            }
+            Diagnosis::CpuBound { busy, frame_generation } => {
+                let tip = if frame_generation {
+                    "Close background apps"
+                } else {
+                    "Enable Frame Gen; graphics settings will not help"
+                };
+                ("CPU limited".into(), Some(format!("GPU {busy:.0}%")), tip)
+            }
+        };
+        Some(Limiter { headline, figure, tip: Some(tip.into()), urgent: self.is_memory() })
     }
 }
 
@@ -760,10 +802,10 @@ impl Alerts {
 
     /// The banner for the top of the picture: the alert shown, with what
     /// raised it, else the limiter bar with `always`, else none.
-    pub fn banner(&self, mode: Mode, diagnosis: &Diagnosis) -> Option<Panel> {
+    pub fn banner(&self, mode: Mode, diagnosis: &Diagnosis) -> Option<Notice> {
         match (self.shown, mode) {
-            (Some(kind), _) => self.tracks[kind as usize].cause.map(alert_panel),
-            (None, Mode::Always) if !self.bar_hidden => Some(bar_panel(diagnosis)),
+            (Some(kind), _) => self.tracks[kind as usize].cause.map(alert_notice),
+            (None, Mode::Always) if !self.bar_hidden => diagnosis.limiter().map(Notice::Limiter),
             _ => None,
         }
     }
@@ -811,27 +853,17 @@ pub fn alert_lines(cause: Cause) -> [String; 3] {
     [what, fix.to_owned(), format!("{DISMISS_KEY} to dismiss  |  F10 -> HDR & FX -> Perf Alerts to disable")]
 }
 
-/// The alert's panel, for the overlay's top ([`super::show_alert`]).
-pub(super) fn alert_panel(cause: Cause) -> Panel {
-    let first = match cause {
-        Cause::Vram { .. } | Cause::LowCommit { .. } | Cause::SharedFull { .. } => Tone::Rgb(super::danger_rgb()),
-        Cause::Shaders { .. } => Tone::Rgb(super::warn_rgb()),
-    };
-    let tones = [first, Tone::Rgb(super::ok_rgb()), Tone::Dim];
-    let rows = alert_lines(cause)
-        .into_iter()
-        .zip(tones)
-        .map(|(text, tone)| Row { band: Band::Plain, spans: vec![Span { column: 0, text, tone }] })
-        .collect();
-    Panel { columns: ALERT_COLUMNS, rows }
-}
-
-fn bar_panel(diagnosis: &Diagnosis) -> Panel {
-    let spans = vec![
-        Span { column: 0, text: "Limiter:".into(), tone: Tone::Dim },
-        Span { column: BAR_VALUE_AT, text: diagnosis.summary(), tone: diagnosis.tone() },
-    ];
-    Panel { columns: BAR_COLUMNS, rows: vec![Row { band: Band::Plain, spans }] }
+/// The alert's notice card, for the overlay's top (`super::show_notice`).
+pub(super) fn alert_notice(cause: Cause) -> Notice {
+    let lines = alert_lines(cause);
+    Notice::Warning {
+        headline: lines[0].clone(),
+        detail: lines[1].clone(),
+        keys: vec![
+            KeyHint { keys: vec![DISMISS_KEY.into()], action: "Dismiss".into() },
+            KeyHint { keys: vec!["F10".into()], action: "Perf Alerts".into() },
+        ],
+    }
 }
 
 /// The latest diagnosis, and a number that changes with its summary.
@@ -858,9 +890,9 @@ pub fn generation() -> u64 {
     GENERATION.load(Ordering::Relaxed)
 }
 
-/// The settings menu's `Limiter:` row: its text and colour.
-pub fn limiter() -> (String, Tone) {
-    latest().map_or_else(|| ("measuring...".into(), Tone::Dim), |d| (d.summary(), d.tone()))
+/// The settings menu's `Limiter:` row.
+pub fn limiter() -> Option<Limiter> {
+    latest().and_then(|d| d.limiter())
 }
 
 /// What the alerts' state says for the settings menu; empty with nothing
@@ -878,7 +910,7 @@ pub fn status() -> String {
 struct Shared {
     alerts: Alerts,
     /// The banner given to the overlay last.
-    drawn: Option<Panel>,
+    drawn: Option<Notice>,
 }
 
 static STATE: Mutex<Shared> = Mutex::new(Shared { alerts: Alerts::new(), drawn: None });
@@ -980,12 +1012,13 @@ fn tick(now: Instant, fps: Option<f32>) {
     let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
     let previous = state.alerts.shown;
     state.alerts.step_sample(now, &sample, mode);
-    let banner = state.alerts.banner(mode, &diagnosis);
+    let told = matches!(diagnosis, Diagnosis::CompilingShaders { .. }) && super::top_shown();
+    let banner = state.alerts.banner(mode, &diagnosis).filter(|b| !(told && matches!(b, Notice::Limiter(_))));
     if banner == state.drawn {
         return;
     }
     match &banner {
-        Some(panel) => super::show_alert(panel.clone()),
+        Some(notice) => super::show_notice(notice.clone()),
         None => super::hide_alert(),
     }
     let shown = state.alerts.shown;
@@ -1352,7 +1385,7 @@ mod tests {
             assert!(matches!(diagnosis, Diagnosis::VramFull { .. }));
             if mode == Mode::Always {
                 let bar = alerts.banner(mode, &diagnosis).unwrap();
-                assert_eq!(bar.rows[0].spans[1].text, diagnosis.summary());
+                assert_eq!(bar, Notice::Limiter(diagnosis.limiter().unwrap()));
             } else {
                 assert_eq!(alerts.banner(mode, &diagnosis), None);
             }
@@ -1382,15 +1415,19 @@ mod tests {
             alerts.step(t0 + TICK * n, conditions(&low), Mode::Auto);
         }
         assert_eq!(alerts.shown, Some(AlertKind::Memory));
-        let said = alerts.banner(Mode::Auto, &diagnose(&low)).unwrap().rows[0].spans[0].text.clone();
+        let Notice::Warning { headline: said, .. } = alerts.banner(Mode::Auto, &diagnose(&low)).unwrap() else {
+            panic!("expected warning notice");
+        };
         assert!(said.starts_with("LOW MEMORY (1.4 GB RAM + pagefile left)"), "{said}");
         // Solved: while the alert clears it says the same, never something
         // made of the healthy sample's figures.
         let fine = healthy();
         for n in 11..17 {
             assert_eq!(alerts.step(t0 + TICK * n, conditions(&fine), Mode::Auto), Some(AlertKind::Memory));
-            let banner = alerts.banner(Mode::Auto, &diagnose(&fine)).unwrap();
-            assert_eq!(banner.rows[0].spans[0].text, said);
+            let Notice::Warning { headline, .. } = alerts.banner(Mode::Auto, &diagnose(&fine)).unwrap() else {
+                panic!("expected warning notice");
+            };
+            assert_eq!(headline, said);
         }
         assert_eq!(alerts.step(t0 + TICK * 17, conditions(&fine), Mode::Auto), None);
         // A cause that holds again replaces the figures it says.
@@ -1400,8 +1437,10 @@ mod tests {
             alerts.step(t0 + TICK * n, conditions(&low), Mode::Auto);
         }
         alerts.step(t0 + TICK * 11, conditions(&lower), Mode::Auto);
-        let banner = alerts.banner(Mode::Auto, &diagnose(&lower)).unwrap();
-        assert!(banner.rows[0].spans[0].text.starts_with("LOW MEMORY (0.5 GB"));
+        let Notice::Warning { headline, .. } = alerts.banner(Mode::Auto, &diagnose(&lower)).unwrap() else {
+            panic!("expected warning notice");
+        };
+        assert!(headline.starts_with("LOW MEMORY (0.5 GB"));
     }
 
     #[test]
@@ -1546,9 +1585,7 @@ mod tests {
         let t0 = Instant::now();
         alerts.step(t0, conditions(&s), Mode::Always);
         let bar = alerts.banner(Mode::Always, &d).expect("the bar");
-        assert_eq!(bar.rows.len(), 1);
-        assert_eq!(bar.rows[0].spans[0].text, "Limiter:");
-        assert_eq!(bar.rows[0].spans[1].text, d.summary());
+        assert_eq!(bar, Notice::Limiter(d.limiter().unwrap()));
         assert_eq!(alerts.banner(Mode::Auto, &d), None);
         assert_eq!(alerts.banner(Mode::Off, &d), None);
         assert!(alerts.hotkey(Mode::Always));
@@ -1560,9 +1597,10 @@ mod tests {
         assert!(alerts.hotkey(Mode::Always));
         // Shown again, the alert takes the bar's place.
         assert_eq!(alerts.step(t0 + TICK * 20, conditions(&full), Mode::Always), Some(AlertKind::Vram));
-        let banner = alerts.banner(Mode::Always, &diagnose(&full)).unwrap();
-        assert_eq!(banner.rows.len(), 3);
-        assert!(banner.rows[0].spans[0].text.starts_with("VRAM NEARLY FULL (9.0 / 15.0 GB)"));
+        let Notice::Warning { headline, .. } = alerts.banner(Mode::Always, &diagnose(&full)).unwrap() else {
+            panic!("expected warning notice");
+        };
+        assert!(headline.starts_with("VRAM NEARLY FULL (9.0 / 15.0 GB)"));
     }
 
     #[test]
@@ -1707,7 +1745,7 @@ mod tests {
             let d = Diagnosis::FrameCap { cap };
             assert!(!d.summary().contains("raise") && !d.tip().unwrap().contains("raise"), "{}", d.summary());
         }
-        assert_eq!(Diagnosis::FrameCap { cap: 60 }.summary(), "Capped at 60 FPS (F10 -> Frame-rate cap)");
+        assert_eq!(Diagnosis::FrameCap { cap: HIGHEST_CAP }.summary(), "Capped at 120 FPS (F10 -> Frame-rate cap)");
         assert_eq!(
             Diagnosis::CpuBound { busy: 54.0, frame_generation: false }.summary(),
             "CPU (GPU 54% busy) - enable Frame Gen (lower graphics won't help)"
@@ -1729,9 +1767,9 @@ mod tests {
         assert_eq!(generation(), g);
         publish(Some(Diagnosis::GpuBound { busy: 96.0, fix: GpuFix::Resolution }));
         assert_ne!(generation(), g);
-        assert_eq!(limiter().0, "GPU (96% busy) - lower DLSS mode or resolution");
+        assert_eq!(limiter().unwrap().tip.as_deref(), Some("Lower DLSS mode or resolution"));
         publish(None);
-        assert_eq!(limiter(), ("measuring...".to_owned(), Tone::Dim));
+        assert_eq!(limiter(), None);
     }
 
     #[test]

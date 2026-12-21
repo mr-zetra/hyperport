@@ -54,22 +54,10 @@ const FEATURE_DLSS_G: u32 = 1000;
 /// `PreferenceFlags`.
 const DISABLE_CL_STATE_TRACKING: u64 = 1 << 0;
 const USE_MANUAL_HOOKING: u64 = 1 << 2;
-const ALLOW_OTA: u64 = 1 << 3;
-const LOAD_DOWNLOADED_PLUGINS: u64 = 1 << 6;
 /// Needed for slSetTagForFrame (tags by frame token); without it every tag is refused.
 const USE_FRAME_BASED_RESOURCE_TAGGING: u64 = 1 << 7;
 /// `PreferenceFlags::eDisableDebugText`: keep Streamline's on-screen debug text off.
 const DISABLE_DEBUG_TEXT: u64 = 1 << 8;
-
-fn allow_ota_flags() -> u64 {
-    let disabled = std::env::var_os("LARP_STREAMLINE_OTA")
-        .is_some_and(|v| v == "0" || v.eq_ignore_ascii_case("off") || v.eq_ignore_ascii_case("false"));
-    if !disabled && mfg_unlocker_loaded() {
-        ALLOW_OTA | LOAD_DOWNLOADED_PLUGINS
-    } else {
-        0
-    }
-}
 
 const RESULT_OK: i32 = 0;
 /// `sl::Result::eWarnOutOfVRAM` in Streamline v2.14.16 (`sl_result.h`: 39; 24 is `eErrorExceptionHandler`).
@@ -342,7 +330,34 @@ struct Api {
 unsafe impl Send for Api {}
 unsafe impl Sync for Api {}
 
-static API: OnceLock<Result<Api, String>> = OnceLock::new();
+/// What kept Streamline from being set up, for the advice in F10.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Cause {
+    /// Its files are not in the folder.
+    Files,
+    /// `slIsFeatureSupported` refused DLSS-G with this result.
+    Unsupported(i32),
+    Other,
+}
+
+struct Refused {
+    cause: Cause,
+    why: String,
+}
+
+impl From<String> for Refused {
+    fn from(why: String) -> Self {
+        Refused { cause: Cause::Other, why }
+    }
+}
+
+impl From<&str> for Refused {
+    fn from(why: &str) -> Self {
+        why.to_owned().into()
+    }
+}
+
+static API: OnceLock<Result<Api, Refused>> = OnceLock::new();
 
 /// Whether Streamline is set up: the swap chain is its proxy, Reflex goes
 /// through it and DLSS frame generation is there.
@@ -372,9 +387,15 @@ fn api() -> Option<&'static Api> {
 /// is not.
 pub fn status() -> Option<String> {
     match API.get() {
-        Some(Err(why)) => Some(why.clone()),
+        Some(Err(refused)) => Some(refused.why.clone()),
         _ => None,
     }
+}
+
+/// The cause behind [`status`]. `None` while Streamline is set up, or was
+/// not tried in this run.
+pub(crate) fn refused() -> Option<Cause> {
+    API.get()?.as_ref().err().map(|refused| refused.cause)
 }
 
 /// Sets Streamline up for `device`: right after the host device is made,
@@ -387,31 +408,11 @@ pub(crate) fn init(device: &ID3D12Device) {
         Ok(_) => tracing::info!(
             "Streamline: on; DLSS frame generation and Reflex go through it, the swap chain is its proxy"
         ),
-        Err(why) => tracing::info!(
+        Err(Refused { why, .. }) => tracing::info!(
             "Streamline: not set up ({why}); no DLSS frame generation, Reflex is the driver's own, the swap chain \
              the system's"
         ),
     }
-}
-
-fn parse_mfg_unlocker_path(raw: Option<std::ffi::OsString>) -> Option<std::ffi::OsString> {
-    let raw = raw?;
-    if let Some(text) = raw.to_str() {
-        let trimmed = text.trim();
-        if trimmed.is_empty()
-            || matches!(
-                trimmed.to_ascii_lowercase().as_str(),
-                "0" | "off" | "false" | "no" | "disabled"
-            )
-        {
-            return None;
-        }
-    }
-    Some(raw)
-}
-
-fn mfg_unlocker_env_path() -> Option<std::ffi::OsString> {
-    parse_mfg_unlocker_path(std::env::var_os("LARP_MFG_UNLOCKER"))
 }
 
 /// Loads the DLL requested by the user for the life of the process. Title
@@ -420,7 +421,7 @@ fn mfg_unlocker_env_path() -> Option<std::ffi::OsString> {
 pub(crate) fn load_mfg_unlocker() {
     static LOAD: std::sync::Once = std::sync::Once::new();
     LOAD.call_once(|| {
-        let Some(path) = mfg_unlocker_env_path() else { return };
+        let Some(path) = std::env::var_os("LARP_MFG_UNLOCKER").filter(|p| !p.is_empty()) else { return };
         if dlss_int8_wanted() && dlss_int8_fg() {
             tracing::info!(
                 "MFG Unlocker: not loaded; DLSS INT8 provides frame generation (the two crash together; LARP_DLSS_INT8_FG)"
@@ -455,14 +456,26 @@ pub(crate) fn mfg_unlocker_resident() -> bool {
     MFG_UNLOCKER_LOADED.load(Relaxed)
 }
 
+/// The DLSS INT8 proxy DLL was loaded with its frame-generation hook enabled.
+static DLSS_INT8_FG_LOADED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether a non-native DLSS-G unlocker (MFG Unlocker or DLSS INT8 FG proxy)
+/// is resident in this process. Native RTX 40/50 DLSS-G returns false.
+pub(crate) fn dlss_fg_unlocker_active() -> bool {
+    mfg_unlocker_resident() || DLSS_INT8_FG_LOADED.load(Relaxed)
+}
+
+fn unlocker_multiplier(resident: bool, most: Option<&str>) -> bool {
+    resident && most.map(str::trim) != Some("1")
+}
+
 /// Whether the MFG Unlocker is loaded: it changes the generated-frame count
 /// inside DLSS-G, while Streamline still reports the card's own most (one on
 /// RTX 20/30/40), so [`crate::dlssfg`] does not hold to that most. A count
 /// Streamline refuses is still stepped down ([`stepped_down_max`]).
 /// `LARP_MFG_STREAMLINE_MOST=1` holds to Streamline's most anyway (#198).
 pub(crate) fn mfg_unlocker_loaded() -> bool {
-    MFG_UNLOCKER_LOADED.load(Relaxed)
-        && !matches!(std::env::var("LARP_MFG_STREAMLINE_MOST").as_deref().map(str::trim), Ok("1"))
+    unlocker_multiplier(mfg_unlocker_resident(), std::env::var("LARP_MFG_STREAMLINE_MOST").ok().as_deref())
 }
 
 fn dlss_int8_modes(value: &str) -> Result<Option<(&'static str, &'static str)>, ()> {
@@ -490,7 +503,7 @@ fn dlss_int8_fg() -> bool {
     match std::env::var("LARP_DLSS_INT8_FG").as_deref().map(str::trim) {
         Ok("1") => true,
         Ok("0") => false,
-        _ => mfg_unlocker_env_path().is_some(),
+        _ => std::env::var_os("LARP_MFG_UNLOCKER").is_some_and(|p| !p.is_empty()),
     }
 }
 
@@ -555,7 +568,11 @@ pub(crate) fn load_dlss_int8() {
             let error = std::io::Error::last_os_error();
             tracing::warn!(path = %dll.display(), %error, "DLSS INT8: could not load the DLL");
         } else {
-            tracing::info!(path = %dll.display(), sr_mode, rr_mode, frame_generation = dlss_int8_fg(), "DLSS INT8: DLL loaded");
+            let fg = dlss_int8_fg();
+            if fg {
+                DLSS_INT8_FG_LOADED.store(true, Relaxed);
+            }
+            tracing::info!(path = %dll.display(), sr_mode, rr_mode, frame_generation = fg, "DLSS INT8: DLL loaded");
         }
     });
 }
@@ -581,8 +598,10 @@ unsafe extern "C" fn log_message(kind: u32, message: *const c_char) {
     let text = unsafe { CStr::from_ptr(message) }.to_string_lossy();
     let text = text.trim_end();
     match kind {
+        2 if text.contains("updateNGXFeature") && text.contains("0xbad00002") => {
+            tracing::debug!("Streamline: {text}");
+        }
         2 => tracing::error!("Streamline: {text}"),
-        1 if text.contains("duplicate of already-loaded") => tracing::debug!("Streamline: {text}"),
         1 => tracing::warn!("Streamline: {text}"),
         _ => tracing::debug!("Streamline: {text}"),
     }
@@ -628,12 +647,12 @@ pub(crate) fn support_error(result: i32) -> String {
     format!("{SUPPORT_RESULT}{result} - {advice}")
 }
 
-fn load(device: &ID3D12Device) -> Result<Api, String> {
+fn load(device: &ID3D12Device) -> Result<Api, Refused> {
     use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
     let dir = folder().ok_or("no folder for its files")?;
     let interposer = dir.join("sl.interposer.dll");
     if !interposer.is_file() {
-        return Err(format!("no {}", interposer.display()));
+        return Err(Refused { cause: Cause::Files, why: format!("no {}", interposer.display()) });
     }
     verify_signature(&interposer)?;
     if !crate::host::on_wine() {
@@ -655,7 +674,7 @@ fn load(device: &ID3D12Device) -> Result<Api, String> {
     // SAFETY: a terminated full path to a signed library.
     let module = unsafe { LoadLibraryW(path.as_ptr()) };
     if module.is_null() {
-        return Err(format!("{} would not load", interposer.display()));
+        return Err(format!("{} would not load", interposer.display()).into());
     }
     let export = |name: &CStr| {
         // SAFETY: a loaded module and a terminated name.
@@ -708,11 +727,8 @@ fn load(device: &ID3D12Device) -> Result<Api, String> {
         allocate_callback: std::ptr::null(),
         release_callback: std::ptr::null(),
         log_message_callback: Some(log_message),
-        flags: USE_MANUAL_HOOKING
-            | DISABLE_CL_STATE_TRACKING
-            | USE_FRAME_BASED_RESOURCE_TAGGING
-            | DISABLE_DEBUG_TEXT
-            | allow_ota_flags(),
+        // No over-the-air updates: only the signed files in the folder.
+        flags: USE_MANUAL_HOOKING | DISABLE_CL_STATE_TRACKING | USE_FRAME_BASED_RESOURCE_TAGGING | DISABLE_DEBUG_TEXT,
         features_to_load: features.as_ptr(),
         num_features_to_load: features.len() as u32,
         application_id: 0,
@@ -725,11 +741,11 @@ fn load(device: &ID3D12Device) -> Result<Api, String> {
     // pointers for the run).
     let result = unsafe { sl_init(&preferences, SDK_VERSION) };
     if result != 0 {
-        return Err(format!("slInit: result {result} (sl_result.h)"));
+        return Err(format!("slInit: result {result} (sl_result.h)").into());
     }
     // From here Streamline is initialised: all of it is there, or it is
     // shut down again and the run goes on without it.
-    let set_up = || -> Result<Api, String> {
+    let set_up = || -> Result<Api, Refused> {
         // Frame generation on this card, system and driver, before anything
         // is made for it: the card the host device is on.
         // SAFETY: the host device.
@@ -743,12 +759,12 @@ fn load(device: &ID3D12Device) -> Result<Api, String> {
         // SAFETY: an adapter description of the SDK's layout, alive for the call.
         let result = unsafe { supported(FEATURE_DLSS_G, &adapter) };
         if result != 0 {
-            return Err(support_error(result));
+            return Err(Refused { cause: Cause::Unsupported(result), why: support_error(result) });
         }
         // SAFETY: the host device, which lives as long as the process.
         let result = unsafe { set_device(device.as_raw()) };
         if result != 0 {
-            return Err(format!("slSetD3DDevice: result {result}"));
+            return Err(format!("slSetD3DDevice: result {result}").into());
         }
         let function = |feature: u32, name: &CStr| {
             let mut f = std::ptr::null_mut();
@@ -987,6 +1003,20 @@ fn said(call: &'static str, result: i32) {
     }
 }
 
+fn parse_markers_opt(value: Option<&str>) -> bool {
+    value.is_some_and(|v| {
+        let v = v.trim();
+        v == "1" || v.eq_ignore_ascii_case("on") || v.eq_ignore_ascii_case("true")
+    })
+}
+
+/// Match NVIDIA Streamline's `sl_reflex.h` default and `recompdev/tequila`
+/// 0704de8a7e (GPL-3.0). Using markers for optimization is diagnostic opt-in.
+pub(crate) fn markers_to_optimize() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| parse_markers_opt(std::env::var("LARP_SL_REFLEX_MARKERS_OPT").ok().as_deref()))
+}
+
 /// Reflex's mode through Streamline: 0 off, 1 low latency, 2 with boost.
 /// False if Streamline refused it.
 pub(crate) fn reflex_mode(mode: u32, frame_limit_us: u32) -> bool {
@@ -995,7 +1025,7 @@ pub(crate) fn reflex_mode(mode: u32, frame_limit_us: u32) -> bool {
         base: Base::new(Guid(0xf03af81a, 0x6d0b, 0x4902, [0xa6, 0x51, 0xc4, 0x96, 0x5e, 0x21, 0x54, 0x34]), 1),
         mode,
         frame_limit_us,
-        use_markers_to_optimize: true,
+        use_markers_to_optimize: markers_to_optimize(),
         virtual_key: 0,
         id_thread: 0,
     };
@@ -1105,8 +1135,7 @@ pub(crate) fn tag(frame: u64, list: &ID3D12GraphicsCommandList, depth: Tag, vect
     result == 0
 }
 
-/// The DLSS-G options last given: 0 for none yet, else 1 + mode * 8 +
-/// frames generated.
+/// Last successful DLSS-G options, or zero before the first request.
 static GIVEN: AtomicU32 = AtomicU32::new(0);
 /// If Streamline rejected a higher requested `num_frames_to_generate` (e.g.
 /// 3x/4x on a card whose driver caps DLSS-G at 2x), remember the stepped-down
@@ -1120,12 +1149,18 @@ pub(crate) fn stepped_down_max() -> Option<u32> {
     (cap > 0).then_some(cap)
 }
 
+// Preserve the existing on and pause keys. Releasing after a pause must
+// reach Streamline even when the mode and generated count did not change.
+fn dlssg_key(on: bool, count: u32, retain: bool) -> u32 {
+    1 + count + u32::from(on) * 8 + u32::from(!on && !retain) * 16
+}
+
 /// DLSS-G on (`count` frames generated to each of the title's) or off,
-/// for the presents after this; given only where it changes. Its resources
-/// are kept while it is off, so it comes back without a stall.
+/// for the presents after this; given only where it changes. Temporary pauses retain
+/// resources for a fast restart. Leaving DLSS-G releases them.
 /// Returns `Some(active_count)` on success (possibly stepped down to what the
 /// card supports), or `None` if Streamline refused even 1 generated frame.
-pub(crate) fn dlssg(on: bool, count: u32) -> Option<u32> {
+pub(crate) fn dlssg(on: bool, count: u32, retain: bool) -> Option<u32> {
     let api = api()?;
     let requested = count.max(1);
     let effective = if on {
@@ -1134,7 +1169,7 @@ pub(crate) fn dlssg(on: bool, count: u32) -> Option<u32> {
     } else {
         requested
     };
-    let key = 1 + u32::from(on) * 8 + effective;
+    let key = dlssg_key(on, effective, retain);
     if GIVEN.load(Relaxed) == key {
         return Some(effective);
     }
@@ -1145,7 +1180,7 @@ pub(crate) fn dlssg(on: bool, count: u32) -> Option<u32> {
             base: Base::new(Guid(0xfac5f1cb, 0x2dfd, 0x4f36, [0xa1, 0xe6, 0x3a, 0x9e, 0x86, 0x52, 0x56, 0xc5]), 5),
             mode: u32::from(on),
             num_frames_to_generate: try_count,
-            flags: RETAIN_RESOURCES_WHEN_OFF,
+            flags: if retain { RETAIN_RESOURCES_WHEN_OFF } else { 0 },
             dynamic_res_width: 0,
             dynamic_res_height: 0,
             num_back_buffers: 0,
@@ -1175,8 +1210,8 @@ pub(crate) fn dlssg(on: bool, count: u32) -> Option<u32> {
                     "Streamline: stepped DLSS-G generated frame count down to what this card supports"
                 );
             }
-            GIVEN.store(1 + u32::from(on) * 8 + try_count, Relaxed);
-            tracing::debug!(on, count = try_count, result, "Streamline: DLSS-G options given");
+            GIVEN.store(dlssg_key(on, try_count, retain), Relaxed);
+            tracing::debug!(on, retain, count = try_count, result, "Streamline: DLSS-G options given");
             return Some(try_count);
         }
         if on && try_count > 1 {
@@ -1193,14 +1228,14 @@ pub(crate) fn dlssg(on: bool, count: u32) -> Option<u32> {
 /// retries without calling `slDLSSGSetOptions` twice on the same frame (#227).
 ///
 /// This frame calls `slDLSSGSetOptions(Off)` once and leaves `GIVEN` in the off
-/// state; the next present's `dlssg(true, count)` call sees `GIVEN != on` and
+/// state; the next present's `dlssg(true, count, true)` call sees `GIVEN != on` and
 /// re-enables DLSS-G cleanly on frame N+1. Returns the count for that next
 /// request, or `None` if Streamline is unavailable or refused the off call.
 pub(crate) fn dlssg_rearm(count: u32) -> Option<u32> {
     // A failed off call must also invalidate the cached on state so the
     // next present retries instead of reporting a cache hit.
     GIVEN.store(0, Relaxed);
-    dlssg(false, 1)?;
+    dlssg(false, 1, true)?;
     let requested = count.clamp(1, 5);
     let cap = STEPPED_DOWN_MAX.load(Relaxed);
     Some(if cap > 0 { requested.min(cap) } else { requested })
@@ -1213,7 +1248,7 @@ pub(crate) fn resizing() {
     if !active() {
         return;
     }
-    let _ = dlssg(false, 1);
+    let _ = dlssg(false, 1, true);
     GIVEN.store(0, Relaxed);
 }
 
@@ -1281,7 +1316,36 @@ pub(crate) fn dlssg_state() -> Option<(u32, u32, u32)> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pause_cannot_suppress_a_release() {
+        for count in 1..=3 {
+            assert_ne!(super::dlssg_key(false, count, true), super::dlssg_key(false, count, false));
+            for retain in [false, true] {
+                assert_eq!(super::dlssg_key(true, count, retain), 9 + count);
+            }
+        }
+    }
+
     use super::{dlss_int8_ini, dlss_int8_modes};
+
+    #[test]
+    fn reflex_marker_optimization_requires_explicit_opt_in() {
+        assert!(!super::parse_markers_opt(None));
+        for value in ["0", "false", "off", "", "unknown"] {
+            assert!(!super::parse_markers_opt(Some(value)), "{value:?}");
+        }
+        for value in ["1", "on", "ON", "true", "TRUE", " 1 "] {
+            assert!(super::parse_markers_opt(Some(value)), "{value:?}");
+        }
+    }
+
+    #[test]
+    fn multiplier_mask_does_not_define_residency() {
+        assert!(!super::unlocker_multiplier(false, None));
+        assert!(super::unlocker_multiplier(true, None));
+        assert!(super::unlocker_multiplier(true, Some("0")));
+        assert!(!super::unlocker_multiplier(true, Some(" 1 ")));
+    }
 
     #[test]
     fn support_error_keeps_the_probe_result_and_only_its_remedy() {
@@ -1390,19 +1454,5 @@ mod tests {
     fn dlssg_rearm_fails_without_streamline() {
         assert!(super::api().is_none());
         assert_eq!(super::dlssg_rearm(2), None);
-    }
-
-    #[test]
-    fn mfg_unlocker_disabled_values_are_ignored() {
-        use std::ffi::OsString;
-        assert_eq!(super::parse_mfg_unlocker_path(None), None);
-        assert_eq!(super::parse_mfg_unlocker_path(Some(OsString::from(""))), None);
-        assert_eq!(super::parse_mfg_unlocker_path(Some(OsString::from("0"))), None);
-        assert_eq!(super::parse_mfg_unlocker_path(Some(OsString::from(" off "))), None);
-        assert_eq!(super::parse_mfg_unlocker_path(Some(OsString::from("FALSE"))), None);
-        assert_eq!(
-            super::parse_mfg_unlocker_path(Some(OsString::from("nvapi_mfg_unlocker.dll"))),
-            Some(OsString::from("nvapi_mfg_unlocker.dll"))
-        );
     }
 }

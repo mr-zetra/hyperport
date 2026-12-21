@@ -36,7 +36,7 @@ fn guard() -> Option<&'static Guard> {
 fn set_up() -> Option<Guard> {
     let dir = super::blobs::dir()?;
     let list_file = dir.join("crashed.txt");
-    let build: String = crate::shader_cache::build()
+    let build: String = crate::shader_cache::translation_settings()
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();

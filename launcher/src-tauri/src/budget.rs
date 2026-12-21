@@ -1,9 +1,10 @@
-//! Approximate graphics memory in hundredths of a GB, matching src/budget.ts.
-//! This is advisory only and never overrides user choices without an explicit click.
+//! Launcher diagnostics use the runtime advisor's integer MiB model.
 use crate::{Config, hardware::Hardware, settings::Values};
 use serde::Serialize;
 
-const TIGHT_MARGIN: u64 = 55;
+const VRAM_MODEL: &str = include_str!("../../src/vram-model.json");
+#[path = "../../../crates/larp-gpu/src/vram.rs"]
+pub(crate) mod vram;
 
 #[derive(Debug, PartialEq, Serialize)]
 pub(crate) struct Segment {
@@ -39,71 +40,46 @@ pub(crate) struct ConfigFit {
     pub trim_actions: Vec<TrimAction>,
 }
 
-fn gb(units: u64) -> f32 {
-    units as f32 / 100.0
+fn gb(mib: i64) -> f32 {
+    mib as f32 / 1024.0
 }
 
-fn output_cost(output: &str) -> u64 {
-    let Some((w, h)) = output.split_once('x') else {
-        return 0;
-    };
-    let (Ok(w), Ok(h)) = (w.parse::<u16>(), h.parse::<u16>()) else {
-        return 0;
-    };
-    let pixels = u64::from(w) * u64::from(h);
-    let linear = |pixels: u64, cost: u64, span: u64| (pixels * cost + span / 2) / span;
-    if pixels <= 3_686_400 {
-        linear(pixels.saturating_sub(2_073_600), 50, 1_612_800)
-    } else {
-        50 + linear(pixels - 3_686_400, 60, 4_608_000)
-    }
-}
-
-fn measure(hw: &Hardware, config: &Config, values: &Values) -> ConfigFit {
+fn measure(hw: &Hardware, config: &Config, values: &Values, observed: i64) -> ConfigFit {
     let opt = &config.launch;
-    let value = |key: &str| values.get(key).map_or("default", String::as_str);
-    let x = opt.console == "series-x";
     let output = match opt.resolution.as_str() {
-        "default" if x => "3840x2160",
-        "default" => "1920x1080",
-        other => other,
+        "default" => crate::hardware::auto_output(
+            &opt.console,
+            opt.ultrawide,
+            hw.display_width.zip(hw.display_height),
+        ),
+        other => other.into(),
     };
+    let mut s = vram::Settings::from_choices(&opt.console, &output, |key| {
+        values.get(key).cloned().unwrap_or_else(|| "default".into())
+    });
+    s.dlss_preset.clone_from(&opt.dlss_preset);
+    s.dlss_int8.clone_from(&opt.dlss_int8);
+    s.stream_budget = opt.stream_budget.unwrap_or_default();
+    s.card_budget = opt.card_budget.unwrap_or_default();
+    s.kept_mips_mb = opt.kept_mips_mb.unwrap_or_default();
+    let total = (hw.vram_bytes.unwrap_or_default() as f64 / 1048576.0).round() as i64;
+    let model = vram::model();
+    let budget = model.budget(total, observed, s.card_budget);
     let nvidia = hw.vendor_id == Some(0x10de)
         || matches!(hw.arch.as_str(), "turing" | "ampere" | "ada" | "blackwell");
-    let dlss = nvidia && matches!(value("upscaler"), "dlss" | "default");
-    let rr = dlss && value("ray_reconstruction") == "on";
-    let mode = match value("upscaler_mode") {
-        "default" | "auto" if !x => "quality",
-        "native"
-            if !x
-                && !matches!(
-                    output,
-                    "1280x720"
-                        | "1280x800"
-                        | "1664x936"
-                        | "1680x1050"
-                        | "1920x1080"
-                        | "1920x1200"
-                        | "2560x1440"
-                ) =>
-        {
-            "quality"
-        }
-        other => other,
+    let amd = hw.vendor_id == Some(0x1002) || hw.arch.starts_with("rdna");
+    let adapter = vram::Adapter {
+        dedicated_bytes: hw.vram_bytes.unwrap_or_default() as u64,
+        nvidia,
+        amd,
+        nvidia_wine: false,
     };
-    let fg = match value("frame_generation") {
-        "2x" => 45,
-        "3x" => 60,
-        "4x" => 75,
-        "5x" => 90,
-        "6x" => 105,
-        _ => 0,
-    };
+    let c = model.costs(&s, budget, adapter);
+    let x = opt.console == "series-x";
+    let dlss = nvidia && matches!(s.upscaler.as_str(), "dlss" | "default");
     let mut segments = Vec::new();
-    let mut estimate = 0;
     let mut add = |id, label_key, cost, kind| {
         if cost > 0 {
-            estimate += cost;
             segments.push(Segment {
                 id,
                 label_key,
@@ -115,72 +91,46 @@ fn measure(hw: &Hardware, config: &Config, values: &Values) -> ConfigFit {
     add(
         "console",
         if x { "Series X" } else { "Series S" },
-        if x { 570 } else { 540 },
+        c.base,
         "base",
     );
-    add("resolution", "Resolution", output_cost(output), "base");
-    if rr {
-        add(
-            "ray_reconstruction",
-            "Ray Reconstruction",
-            90,
-            "experimental",
-        );
-    }
-    if nvidia && value("upscaler") != "off" && value("neural_rendering") == "on" {
-        add(
-            "neural_rendering",
-            "Neural Rendering (DLSS 5)",
-            80,
-            "experimental",
-        );
-    }
-    add("frame_generation", "Frame generation", fg, "feature");
-    if nvidia
-        && value("upscaler") != "off"
-        && value("frame_warp") == "on"
-        && (fg == 0 || matches!(value("frame_generator"), "default" | "dlss"))
-    {
-        add("frame_warp", "Reflex 2 Frame Warp", 25, "experimental");
-    }
-    if dlss {
-        add(
-            "upscaler_mode",
-            "Upscaler mode",
-            match mode {
-                "quality" => 15,
-                "ultra quality" => 30,
-                "native" => 45,
-                _ => 0,
-            },
-            "feature",
-        );
-    }
-
-    let total = (hw.vram_bytes.unwrap_or_default() as f64 * 100.0 / 1_073_741_824.0).round() as u64;
-    let budget = (total * 88 + 50) / 100;
-    let over = budget > 0 && estimate >= budget;
-    let tight = budget > 0 && estimate + TIGHT_MARGIN >= budget;
+    add("proDetail", "PS5 Pro detail", c.pro, "base");
+    add("resolution", "Resolution", c.output, "base");
+    add("upscaler_mode", "Upscaler mode", c.internal, "feature");
+    add(
+        "ray_reconstruction",
+        "Ray Reconstruction",
+        c.rr,
+        "experimental",
+    );
+    add(
+        "neural_rendering",
+        "Neural Rendering (DLSS 5)",
+        c.neural,
+        "experimental",
+    );
+    add("frame_generation", "Frame generation", c.fg, "feature");
+    add("frame_warp", "Reflex 2 Frame Warp", c.warp, "experimental");
+    let memory = model.verdict(c.total(), budget, false);
     let mut flagged_controls = Vec::new();
     let mut reasons = Vec::new();
-    if tight {
+    if memory != "fits" {
         flagged_controls.extend(
             segments
                 .iter()
                 .map(|s| s.id)
                 .filter(|&id| id != "console" || x),
         );
+        if s.texture_detail != "2 levels down" {
+            flagged_controls.push("texture_detail");
+        }
         reasons.push(Reason {
-            key: if over {
-                "Estimated VRAM use meets or exceeds the usable budget of {0} GB."
+            key: if memory == "over" {
+                "Estimated VRAM use meets or exceeds the usable budget."
             } else {
-                "At most {0} GB of VRAM headroom."
+                "Tight VRAM headroom. Distant textures may soften in busy areas."
             },
-            params: vec![if over {
-                gb(budget).to_string()
-            } else {
-                gb(TIGHT_MARGIN).to_string()
-            }],
+            params: vec![],
         });
     }
     let (control, preset) = match opt.dlss_int8.as_str() {
@@ -190,7 +140,7 @@ fn measure(hw: &Hardware, config: &Config, values: &Values) -> ConfigFit {
     };
     let compute = budget > 0
         && dlss
-        && !rr
+        && c.rr == 0
         && matches!(hw.arch.as_str(), "turing" | "ampere")
         && matches!(preset, "M" | "L");
     if compute {
@@ -201,14 +151,8 @@ fn measure(hw: &Hardware, config: &Config, values: &Values) -> ConfigFit {
         });
     }
     ConfigFit {
-        verdict: if over {
-            "over"
-        } else if tight || compute {
-            "tight"
-        } else {
-            "fits"
-        },
-        estimated_gb: gb(estimate),
+        verdict: model.verdict(c.total(), budget, compute),
+        estimated_gb: gb(c.total()),
         budget_gb: gb(budget),
         total_vram_gb: gb(total),
         arch: hw.arch.clone(),
@@ -220,8 +164,26 @@ fn measure(hw: &Hardware, config: &Config, values: &Values) -> ConfigFit {
 }
 
 pub(crate) fn evaluate_config_fit(hw: &Hardware, config: &Config, settings: &Values) -> ConfigFit {
+    let observed = config
+        .paths
+        .data_dir
+        .is_absolute()
+        .then(|| crate::settings::load_vram_observed(&config.paths.data_dir))
+        .flatten()
+        .filter(|o| {
+            Some(o.gpu.as_str()) == hw.gpu.as_deref()
+                && hw
+                    .driver
+                    .as_deref()
+                    .is_some_and(|d| d == o.driver_version)
+        })
+        .map_or(0, |o| i64::from(o.median_budget_mb));
+    evaluate(hw, config, settings, observed)
+}
+
+fn evaluate(hw: &Hardware, config: &Config, settings: &Values, observed: i64) -> ConfigFit {
     let mut values = settings.clone();
-    let fit = measure(hw, config, &values);
+    let fit = measure(hw, config, &values, observed);
     if fit.verdict == "fits" {
         return fit;
     }
@@ -234,6 +196,8 @@ pub(crate) fn evaluate_config_fit(hw: &Hardware, config: &Config, settings: &Val
         ("frame_warp", "off"),
         ("dlssInt8", "off"),
         ("dlssPreset", "default"),
+        ("texture_detail", "1 level down"),
+        ("texture_detail", "2 levels down"),
         ("frame_generation", "off"),
         ("upscaler_mode", "performance"),
         ("console", "series-s"),
@@ -242,12 +206,13 @@ pub(crate) fn evaluate_config_fit(hw: &Hardware, config: &Config, settings: &Val
         if current.verdict == "fits" {
             break;
         }
-        // Stop reducing memory as soon as we're below budget. Only a remaining
-        // compute advisory can still require clearing a preset (including after RR).
         if current.verdict != "over" && !matches!(key, "dlssInt8" | "dlssPreset") {
             continue;
         }
         if !current.flagged_controls.contains(&key) {
+            continue;
+        }
+        if key == "texture_detail" && values.get(key).is_some_and(|v| v == value) {
             continue;
         }
         match key {
@@ -259,7 +224,7 @@ pub(crate) fn evaluate_config_fit(hw: &Hardware, config: &Config, settings: &Val
             }
         }
         actions.push(TrimAction { key, value });
-        updated = Some(measure(hw, &next, &values));
+        updated = Some(measure(hw, &next, &values, observed));
     }
     ConfigFit {
         trim_actions: actions,
@@ -278,6 +243,8 @@ mod tests {
             arch: "ampere".into(),
             vendor_id: Some(0x10de),
             vram_bytes: Some(8usize << 30),
+            display_width: Some(2560),
+            display_height: Some(1440),
             logical_cores: 16,
             os: "Windows 11".into(),
             driver: Some("572.16".into()),
@@ -286,11 +253,13 @@ mod tests {
         config.launch.console = "series-x".into();
         config.launch.dlss_preset = "M".into();
         let mut settings = Values::new();
+        settings.insert("upscaler_mode".into(), "native".into());
         settings.insert("ray_reconstruction".into(), "on".into());
-        settings.insert("frame_generation".into(), "4x".into());
+        settings.insert("neural_rendering".into(), "on".into());
+        settings.insert("frame_generation".into(), "6x".into());
         let fit = evaluate_config_fit(&hw, &config, &settings);
         assert_eq!(fit.verdict, "over");
         assert!(!fit.trim_actions.is_empty());
-        assert!(fit.trim_actions.iter().any(|a| a.key == "ray_reconstruction"));
+        assert!(fit.trim_actions.iter().any(|a| a.key == "neural_rendering"));
     }
 }

@@ -167,10 +167,15 @@ pub fn resolve_path(bindings: &Path, game_dir: &Path, base: &Path) -> PathBuf {
     if !bindings.as_os_str().is_empty() {
         return bindings.to_owned();
     }
+    // Read-only game folder support: use game_dir/bindings.ini only if it already
+    // exists there, and never create a new file inside the game installation.
     if !game_dir.as_os_str().is_empty() {
-        return game_dir.join("bindings.ini");
+        let in_game = game_dir.join("bindings.ini");
+        if in_game.is_file() {
+            return in_game;
+        }
     }
-    base.join("bindings.ini")
+    base.join("config").join("bindings.ini")
 }
 
 fn parse_flag(input: &str) -> Option<bool> {

@@ -26,6 +26,14 @@ pub const PARAMETER: u32 = 6;
 /// Description types (`ffx_api.h`, `ffx_api_dx12.h`, `ffx_upscale.h`,
 /// `ffx_framegeneration.h`).
 pub const QUERY_GET_VERSIONS: u64 = 4;
+pub const OVERRIDE_VERSION: u64 = 5;
+
+/// `ffxOverrideVersion`: forces a FidelityFX provider version ID.
+#[repr(C)]
+pub struct OverrideVersion {
+    pub header: Header,
+    pub version_id: u64,
+}
 pub const QUERY_GET_PROVIDER_VERSION: u64 = 6;
 pub const CREATE_BACKEND_DX12: u64 = 0x0000_0002;
 pub const CREATE_UPSCALE: u64 = 0x0001_0000;
@@ -339,6 +347,24 @@ pub fn versions(create_desc_type: u64) -> Vec<(u64, String)> {
             (id, text)
         })
         .collect()
+}
+
+/// The providers to try making an effect with, in order: the one asked for
+/// (`None`: the runtime's own pick), then the runtime's pick, then each 3.x
+/// it offers (FSR 3.1 runs on every card: where a newer one is listed and
+/// then refused, the effect still comes up).
+pub(crate) fn attempts(offered: &[(u64, String)], asked: Option<u64>) -> Vec<Option<u64>> {
+    let mut order = vec![asked];
+    if asked.is_some() {
+        order.push(None);
+    }
+    order.extend(
+        offered
+            .iter()
+            .filter(|(id, name)| name.starts_with("3.") && asked != Some(*id))
+            .map(|(id, _)| Some(*id)),
+    );
+    order
 }
 
 /// The version a made context runs, as the runtime names it.

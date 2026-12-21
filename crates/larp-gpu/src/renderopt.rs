@@ -4,18 +4,28 @@ use std::sync::{Condvar, Mutex, MutexGuard, OnceLock, TryLockError};
 
 use windows::Win32::Graphics::Direct3D12::{D3D12_RESOURCE_DESC, D3D12_RESOURCE_DIMENSION_BUFFER, ID3D12Resource};
 
-fn enabled_opt_in(var: &str) -> bool {
-    std::env::var(var).is_ok_and(|v| matches!(v.trim(), "1" | "on" | "true" | "yes"))
+fn enabled(var: &str) -> bool {
+    // The other render options remain opt-in. They are independent of slot locking.
+    std::env::var(var).is_ok_and(|v| matches!(v.trim(), "1" | "on" | "true"))
 }
 
 pub(crate) fn release_held() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| enabled_opt_in("LARP_OPT_RELEASE_HELD"))
+    *ENABLED.get_or_init(|| enabled("LARP_OPT_RELEASE_HELD"))
 }
 
 // Streaming bursts can touch several thousand descriptors in one drain.
 // Allocate the padded locks directly on the heap (256 KiB at most).
 const STRIPES: usize = 4096;
+
+#[inline]
+fn stripe_at(index: u32, len: usize) -> usize {
+    if len == STRIPES {
+        (index.wrapping_mul(0x9e37_79b1) >> (u32::BITS - STRIPES.ilog2())) as usize
+    } else {
+        index as usize % len
+    }
+}
 
 #[repr(align(64))]
 struct Stripe(Mutex<()>);
@@ -64,23 +74,21 @@ impl Made {
     }
 
     pub(crate) fn lock(&self, index: u32) -> MadeSlot<'_> {
-        let index = index as usize;
         match self {
-            Self::Single(keys) => MadeSlot::Single(lock(keys), index),
+            Self::Single(keys) => MadeSlot::Single(lock(keys), index as usize),
             Self::Striped(table) => MadeSlot::Striped {
-                _lock: lock(&table.locks[index % STRIPES].0),
-                key: &table.keys[index],
+                _lock: lock(&table.locks[stripe_at(index, table.locks.len())].0),
+                key: &table.keys[index as usize],
             },
         }
     }
 
     pub(crate) fn try_lock(&self, index: u32) -> Option<MadeSlot<'_>> {
-        let index = index as usize;
         match self {
-            Self::Single(keys) => Some(MadeSlot::Single(try_lock(keys)?, index)),
+            Self::Single(keys) => Some(MadeSlot::Single(try_lock(keys)?, index as usize)),
             Self::Striped(table) => Some(MadeSlot::Striped {
-                _lock: try_lock(&table.locks[index % STRIPES].0)?,
-                key: &table.keys[index],
+                _lock: try_lock(&table.locks[stripe_at(index, table.locks.len())].0)?,
+                key: &table.keys[index as usize],
             }),
         }
     }
@@ -104,7 +112,27 @@ impl MadeSlot<'_> {
 
 #[cfg(test)]
 mod made_tests {
-    use super::{Made, STRIPES};
+    use super::{Made, STRIPES, stripe_at};
+
+    #[test]
+    fn hashed_4096_stripes_spread_power_of_two_strides_and_match_lock_try_lock() {
+        for stride in [64, 4096] {
+            let mut seen = [false; STRIPES];
+            for i in 0..256 {
+                seen[stripe_at(i * stride, STRIPES)] = true;
+            }
+            assert!(seen.into_iter().filter(|&hit| hit).count() > 200);
+        }
+        for len in [17, STRIPES + 1] {
+            let made = Made::with_stripes(len, true);
+            for i in 0..len as u32 {
+                let guard = made.lock(i);
+                assert!(made.try_lock(i).is_none());
+                drop(guard);
+                assert!(made.try_lock(i).is_some());
+            }
+        }
+    }
 
     #[test]
     fn unrelated_slots_can_progress_without_exposing_a_write_in_flight() {
@@ -114,7 +142,7 @@ mod made_tests {
         std::thread::scope(|scope| {
             scope.spawn(|| {
                 assert!(made.try_lock(0).is_none());
-                assert!(made.try_lock(STRIPES as u32).is_none());
+                assert!(made.try_lock(STRIPES as u32).is_some());
                 made.try_lock(1).expect("independent slot").set(123);
             });
         });
@@ -162,7 +190,7 @@ impl Mirror {
     pub(crate) fn new(words: usize, slots: usize) -> Option<Box<Self>> {
         static ENABLED: OnceLock<bool> = OnceLock::new();
         ENABLED
-            .get_or_init(|| enabled_opt_in("LARP_OPT_VIEW_MIRROR"))
+            .get_or_init(|| enabled("LARP_OPT_VIEW_MIRROR"))
             .then(|| Box::new(Self::allocate(words, slots)))
     }
 

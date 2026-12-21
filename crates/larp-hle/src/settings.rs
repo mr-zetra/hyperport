@@ -28,6 +28,7 @@
 
 mod file;
 mod menu;
+mod panels;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -37,7 +38,7 @@ use std::time::{Instant, UNIX_EPOCH};
 use larp_game::hooks::SettingsManager;
 use larp_game::settings::{BLOCK_SIZE, Kind, SETTINGS, ScreenEffect, Setting, Target, When, size, size_of};
 
-pub(crate) use menu::{BACK_PADS, BackPads, PAD_BACK, SCRIPT_BACK, input_with_pad_ids};
+pub(crate) use menu::{BACK_PADS, BackPads, PAD_BACK, RESET, SCRIPT_BACK, input_with_pad_ids, pointer, suspend};
 pub use menu::{
     BACK, CONFIRM, DOWN, FIRST_PERSON, LEFT, NEXT_PAGE, PREV_PAGE, RIGHT, TOGGLE, UP, input,
     input_with_keys,
@@ -66,6 +67,19 @@ struct Opt {
     env: Option<(String, f64)>,
 }
 
+/// Options shown to the user: title/layer settings plus overlay panel styling.
+fn definitions() -> impl Iterator<Item = &'static Setting> {
+    SETTINGS.iter().chain(panels::EXTRA)
+}
+
+fn layer_default(def: &Setting) -> Option<&'static str> {
+    match def.key {
+        "panel_position" => Some("top-left"),
+        "overlay_opacity" => Some("80%"),
+        _ => def.target.layer_default(),
+    }
+}
+
 impl Opt {
     /// The number this run writes, if any.
     fn written(&self) -> Option<f64> {
@@ -85,7 +99,20 @@ impl Opt {
             When::Reset if matches!(self.def.target, Target::Upscaler | Target::UpscalerScale) && !larp_gpu::dlss::live() => {
                 When::Start("none of DLSS, FSR and XeSS is there, or no hook of the title's frame reset")
             }
+            When::Now if self.waits_for_xess() => When::Start("XeSS frame generation is chosen at startup"),
             w => w,
+        }
+    }
+
+    /// Intel's swap chain generates, so XeSS comes and goes with a start.
+    fn waits_for_xess(&self) -> bool {
+        use larp_gpu::dlssfg::{xess_asked, xess_presents};
+        match self.def.target {
+            Target::FrameGeneration => xess_presents() || xess_asked(),
+            Target::FrameGenerator => {
+                xess_presents() || self.wanted.is_some_and(|i| self.def.choices[i].text == "xess")
+            }
+            _ => false,
         }
     }
 
@@ -101,7 +128,7 @@ impl Opt {
                 let scale = larp_gpu::dlss::default_scale(crate::console::current());
                 format!("default ({})", self.number(f64::from(scale)))
             }
-            None if let Some(ours) = self.def.target.layer_default() => format!("default ({ours})"),
+            None if let Some(ours) = layer_default(self.def) => format!("default ({ours})"),
             None => match self.title {
                 Some(v) => format!("title ({})", self.number(v)),
                 None => "title".to_owned(),
@@ -195,16 +222,15 @@ fn parse(s: &Setting, value: &str) -> Option<Pick> {
         .map(Some)
 }
 
-/// LARP_PANEL_SCALE accepts either a percentage (120 or 120%) or the
-/// equivalent factor (1.2). A bare percentage is unique to this setting.
-fn parse_panel_scale_env(text: &str) -> Option<f64> {
+/// Overlay percentages accept 85, 85% and the equivalent factor 0.85.
+fn parse_panel_scale_env(text: &str, min: u32, max: u32) -> Option<f64> {
     let text = text.trim();
     if let Ok(percent) = text.parse::<f64>()
-        && (75.0..=200.0).contains(&percent)
+        && (f64::from(min)..=f64::from(max)).contains(&percent)
     {
         return Some(percent / 100.0);
     }
-    parse_scale_env(text, 0.75, 2.0)
+    parse_scale_env(text, f64::from(min) / 100.0, f64::from(max) / 100.0)
 }
 
 fn parse_scale_env(text: &str, min: f64, max: f64) -> Option<f64> {
@@ -281,7 +307,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             "2" if s.target == Target::TextureDetail => Some(2.0),
             t => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value),
         },
-        Target::RayReconstruction | Target::ScreenEffect(_) | Target::Hdr => {
+        Target::RayReconstruction | Target::ScreenEffect(_) | Target::Hdr | Target::FramePacing => {
             match text.trim().to_ascii_lowercase().as_str() {
                 "0" | "off" | "false" | "no" => Some(0.0),
                 "1" | "on" | "true" | "yes" => Some(1.0),
@@ -300,10 +326,17 @@ fn env(s: &Setting) -> Option<(String, f64)> {
         | Target::NeuralRendering
         | Target::NeuralRenderingScale
         | Target::RainFix
+        | Target::StickSensitivity(_)
+        | Target::StickCurve(_)
         | Target::PerfAlerts => None,
         Target::DrawScale => parse_scale_env(&text, 0.20, 1.50),
         Target::CrowdDensity | Target::TrafficDensity => parse_scale_env(&text, 0.0, 1.50),
-        Target::PanelScale => parse_panel_scale_env(&text),
+        Target::PanelScale => match s.key {
+            "panel_position" => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text.trim())).map(|c| c.value),
+            "menu_scale" => parse_panel_scale_env(&text, 75, 115),
+            "overlay_opacity" => parse_panel_scale_env(&text, 40, 100),
+            _ => parse_panel_scale_env(&text, 75, 200),
+        },
         Target::HdrPaperWhite => larp_gpu::hdr::parse_paper_white(&text).map(f64::from),
     };
     match value {
@@ -323,9 +356,10 @@ fn note_frame_cap(fps: Option<f64>) {
 
 /// Gives the layer the value of one of its own options that takes effect
 /// while the title runs (`None`: its default); nothing for the others.
-fn ours(target: Target, value: Option<f64>) {
+fn ours(def: &Setting, value: Option<f64>) {
+    use crate::modules::gameinput::sticks;
     use larp_gpu::reflex::{self, Mode};
-    match target {
+    match def.target {
         Target::Reflex => reflex::set(match value {
             Some(0.0) => Mode::Off,
             Some(2.0) => Mode::Boost,
@@ -335,6 +369,7 @@ fn ours(target: Target, value: Option<f64>) {
             value.unwrap_or(0.0) as u8,
         )),
         Target::FrameWarpReach => larp_gpu::framewarp::set_reach(value.map(|v| v as f32)),
+        Target::FramePacing => larp_gpu::frame::set_frame_pacing(value.is_none_or(|v| v != 0.0)),
         Target::Vrr => larp_gpu::vrr::ask(larp_gpu::vrr::Mode::from_u32(value.unwrap_or(0.0) as u32)),
         Target::FrameGeneration => {
             larp_gpu::dlssfg::ask(value.unwrap_or(0.0) as u32);
@@ -379,7 +414,9 @@ fn ours(target: Target, value: Option<f64>) {
         Target::CrowdDensity => crate::population::set_crowd(value.map(|v| v as f32)),
         Target::TrafficDensity => crate::population::set_traffic(value.map(|v| v as f32)),
         Target::RainFix => RAIN_FIX.store(value.map_or(0, |v| if v == 0.0 { 1 } else { 2 }), Ordering::Relaxed),
-        Target::PanelScale => larp_gpu::overlay::ask_panel_scale((value.unwrap_or(1.0) * 100.0).round() as u32),
+        Target::PanelScale => panels::apply(def, value),
+        Target::StickSensitivity(stick) => sticks::set_sensitivity(stick, value.unwrap_or(1.0)),
+        Target::StickCurve(stick) => sticks::set_quadratic(stick, value == Some(1.0)),
         Target::PerfAlerts => {
             use larp_gpu::overlay::advisor;
             advisor::set_mode(advisor::Mode::from_setting(value));
@@ -421,8 +458,16 @@ fn ours_status(def: &Setting) -> String {
         Target::CrowdDensity => crate::population::crowd_status(),
         Target::TrafficDensity => crate::population::traffic_status(),
         Target::PerfAlerts => larp_gpu::overlay::advisor::status(),
+        Target::StickSensitivity(_) | Target::StickCurve(_) => {
+            if crate::mouselook::pad_screens_supported() {
+                String::new()
+            } else {
+                "Stick response inactive on this build. Your choices are saved.".into()
+            }
+        }
         Target::FirstPerson
         | Target::FirstPersonFov
+        | Target::FramePacing
         | Target::ScreenEffect(_)
         | Target::DrawScale
         | Target::PanelScale
@@ -458,7 +503,20 @@ fn save(path: &Path, previous: Option<&str>, text: &str) -> std::io::Result<()> 
         if read_settings(path)?.as_deref() != previous {
             return Err(std::io::Error::other("settings.ini changed while saving"));
         }
-        std::fs::rename(&new, path)
+        let mut retries = 12;
+        loop {
+            match std::fs::rename(&new, path) {
+                Ok(()) => break Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && retries > 0 => {
+                    retries -= 1;
+                    std::thread::sleep(std::time::Duration::from_millis(15));
+                    if read_settings(path)?.as_deref() != previous {
+                        break Err(std::io::Error::other("settings.ini changed while saving"));
+                    }
+                }
+                Err(e) => break Err(e),
+            }
+        }
     })();
     if result.is_err() {
         let _ = std::fs::remove_file(new);
@@ -529,7 +587,7 @@ fn sync_from_disk_locked(s: &mut State) -> bool {
         match o.when(s.live) {
             When::Now | When::Reset if !o.def.target.in_block() => {
                 o.running = pick;
-                ours(o.def.target, pick.map(|i| o.def.choices[i].value));
+                ours(o.def, pick.map(|i| o.def.choices[i].value));
             }
             When::Now | When::Reset => {
                 o.queued = Some(pick);
@@ -549,15 +607,25 @@ fn save_choice(
     def: &Setting,
     value: &str,
 ) -> std::io::Result<()> {
-    let previous = read_settings(path)?;
-    let mut pending = match &previous {
-        Some(text) => file::File::parse(text),
-        None => file::File::parse(&file.text()),
-    };
-    pending.set(def.key, value, def.page);
-    save(path, previous.as_deref(), &pending.text())?;
-    *file = pending;
-    Ok(())
+    for attempt in 0..4 {
+        let previous = read_settings(path)?;
+        let mut pending = match &previous {
+            Some(text) => file::File::parse(text),
+            None => file::File::parse(&file.text()),
+        };
+        pending.set(def.key, value, def.page);
+        match save(path, previous.as_deref(), &pending.text()) {
+            Ok(()) => {
+                *file = pending;
+                return Ok(());
+            }
+            Err(e) if attempt < 3 && e.to_string().contains("changed while saving") => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    unreachable!()
 }
 
 /// Offline translation needs the same screen effects as gameplay before
@@ -571,7 +639,7 @@ pub fn prepare_screen_effects(path: &Path) {
     let file = file::File::parse(text.as_deref().unwrap_or_default());
     for o in options(path, &file) {
         if matches!(o.def.target, Target::ScreenEffect(_)) {
-            ours(o.def.target, o.written());
+            ours(o.def, o.written());
         }
     }
 }
@@ -665,7 +733,7 @@ pub fn load(path: PathBuf) {
     let file = file::File::parse(&text);
     let opts = options(&path, &file);
     for o in &opts {
-        ours(o.def.target, o.written());
+        ours(o.def, o.written());
         if o.def.key == "frame_rate" {
             larp_gpu::frame::configure_fps(o.written().map(|v| v.round() as u32));
             note_frame_cap(o.written());
@@ -677,8 +745,7 @@ pub fn load(path: PathBuf) {
 /// The last valid file choice wins, with environment overrides taking
 /// precedence through `Opt::written` on both startup paths.
 fn options(path: &Path, file: &file::File) -> Vec<Opt> {
-    let mut opts: Vec<Opt> = SETTINGS
-        .iter()
+    let mut opts: Vec<Opt> = definitions()
         .map(|def| Opt {
             def,
             wanted: None,
@@ -959,6 +1026,7 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::Reflex
             | Target::FrameWarp
             | Target::FrameWarpReach
+            | Target::FramePacing
             | Target::Vrr
             | Target::Upscaler
             | Target::Sharpening
@@ -980,6 +1048,8 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::TrafficDensity
             | Target::PanelScale
             | Target::RainFix
+            | Target::StickSensitivity(_)
+            | Target::StickCurve(_)
             | Target::PerfAlerts => None,
         }
     }
@@ -1004,6 +1074,7 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::Reflex
             | Target::FrameWarp
             | Target::FrameWarpReach
+            | Target::FramePacing
             | Target::Vrr
             | Target::Upscaler
             | Target::Sharpening
@@ -1025,6 +1096,8 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::TrafficDensity
             | Target::PanelScale
             | Target::RainFix
+            | Target::StickSensitivity(_)
+            | Target::StickCurve(_)
             | Target::PerfAlerts => {}
         }
     }
@@ -1038,6 +1111,19 @@ fn draw_scale_value(opts: &[Opt]) -> Option<f64> {
     opts.iter()
         .find(|o| o.def.target == Target::DrawScale)
         .and_then(Opt::written)
+}
+
+/// The title's `base` for `key` with the draw distance `scale` in it:
+/// `lod_scale`, `grass_lod` and, inversely and below 1.0, `small_cull_threshold`.
+fn scaled_default(key: &str, base: f64, scale: Option<f64>) -> f64 {
+    let Some(s) = scale else { return base };
+    match key {
+        "lod_scale" if base > 0.0 => (base * s).clamp(0.15, 4.0),
+        "grass_lod" if base > 0.0 => (base * s).clamp(0.10, 4.0),
+        "small_cull_threshold" if s < 1.0 && base > 0.0 => (base / s).min(4.0),
+        "small_cull_threshold" if s < 1.0 => ((1.0 - s) * 2.5).clamp(0.0, 4.0),
+        _ => base,
+    }
 }
 
 /// Scales un-overridden draw-distance fields (`lod_scale`, `grass_lod`,
@@ -1054,37 +1140,7 @@ unsafe fn apply_draw_scale(block: *mut u8, opts: &[Opt], scale: Option<f64>) {
         let Some(base) = o.title else {
             continue;
         };
-        let val = match scale {
-            None => base,
-            Some(s) => match o.def.key {
-                "lod_scale" => {
-                    if base > 0.0 {
-                        (base * s).clamp(0.15, 4.0)
-                    } else {
-                        base
-                    }
-                }
-                "grass_lod" => {
-                    if base > 0.0 {
-                        (base * s).clamp(0.10, 4.0)
-                    } else {
-                        base
-                    }
-                }
-                "small_cull_threshold" => {
-                    if s < 1.0 {
-                        if base > 0.0 {
-                            (base / s).min(4.0)
-                        } else {
-                            ((1.0 - s) * 2.5).clamp(0.0, 4.0)
-                        }
-                    } else {
-                        base
-                    }
-                }
-                _ => base,
-            },
-        };
+        let val = scaled_default(o.def.key, base, scale);
         // SAFETY: `o.def.target` is a valid `Target::Field` within `BLOCK_SIZE` bytes of `block`.
         unsafe { put(block, o.def.target, val) };
     }
@@ -1870,10 +1926,10 @@ mod tests {
             ("120", 1.2), ("120%", 1.2), ("1.2", 1.2), (" 75 % ", 0.75),
             ("0.75", 0.75), ("200", 2.0), ("2", 2.0), ("200%", 2.0),
         ] {
-            assert_eq!(parse_panel_scale_env(text), Some(factor), "{text}");
+            assert_eq!(parse_panel_scale_env(text, 75, 200), Some(factor), "{text}");
         }
         for text in ["50", "74.99%", "200.01", "0.5", "3", "1.2%", "big", "", "NaN", "inf"] {
-            assert_eq!(parse_panel_scale_env(text), None, "{text}");
+            assert_eq!(parse_panel_scale_env(text, 75, 200), None, "{text}");
         }
     }
 
@@ -1913,25 +1969,30 @@ mod tests {
         press(TOGGLE);
         press(NEXT_PAGE);
         press(UP);
-        press(UP); // Performance overlay size sits just above alerts on HDR & FX.
+        press(UP); // Overlay opacity
+        press(UP); // Settings menu size
+        press(UP); // Performance overlay position
+        press(UP); // Performance overlay size
         if case == "50" {
             // An invalid override leaves the saved choice editable.
             assert_eq!(panel_scale(), 75);
-            for (label, percent) in [
-                ("100%", 100), ("125%", 125), ("150%", 150), ("200%", 200), ("default", 100), ("75%", 75),
+            for (action, label, percent) in [
+                (RIGHT, "100%", 100), (RIGHT, "125%", 125), (RIGHT, "150%", 150),
+                (RIGHT, "200%", 200), (RESET, "default", 100), (LEFT, "75%", 75),
             ] {
-                press(CONFIRM);
-                press(RIGHT);
-                press(CONFIRM);
+                press(action);
+                press(DOWN);
+                press(UP);
                 assert_eq!(panel_scale(), percent);
                 assert_eq!(fs::read_to_string(&path).unwrap(), text.replace("75%", label));
                 assert!(!QUEUED.load(Ordering::Acquire));
             }
         } else {
             assert_eq!(panel_scale(), 124);
-            press(CONFIRM);
             press(RIGHT);
-            press(CONFIRM);
+            press(DOWN);
+            press(UP);
+            press(RESET);
             assert_eq!(panel_scale(), 124);
             assert_eq!(fs::read_to_string(&path).unwrap(), text);
         }
@@ -1988,12 +2049,16 @@ mod tests {
         };
         press(TOGGLE);
         press(NEXT_PAGE);
-        press(UP); // Wrap to the performance alerts row at the bottom of HDR & FX.
-        // F10 offers default, auto, always, off; each applies at once.
-        for (label, mode) in [("off", Mode::Off), ("default", Mode::Auto), ("auto", Mode::Auto), ("always", Mode::Always)] {
-            press(CONFIRM);
-            press(RIGHT);
-            press(CONFIRM);
+        press(UP); // Wrap to performance alerts at the bottom of Display.
+        for (action, label, mode) in [
+            (LEFT, "auto", Mode::Auto),
+            (LEFT, "off", Mode::Off),
+            (RESET, "default", Mode::Auto),
+            (RIGHT, "always", Mode::Always),
+        ] {
+            press(action);
+            press(UP); // Leaving the row commits any pending step.
+            press(DOWN);
             assert_eq!(advisor::mode(), mode, "{label}");
             assert_eq!(fs::read_to_string(&path).unwrap(), text.replace("always", label));
             assert!(!QUEUED.load(Ordering::Acquire));
@@ -2019,7 +2084,7 @@ mod tests {
         }
         for (text, nits) in [("203", 203.0), ("80", 80.0), ("default", 150.0)] {
             let pick = parse(def, text).unwrap();
-            ours(def.target, pick.map(|i| def.choices[i].value));
+            ours(def, pick.map(|i| def.choices[i].value));
             assert_eq!(larp_gpu::hdr::paper_white(), nits, "{text}");
         }
     }
@@ -2192,6 +2257,21 @@ mod tests {
 
     #[test]
     fn ray_reconstruction_changes_live_and_saves_from_picture_menu() {
+        const CHILD: &str = "LARP_TEST_RR_MENU";
+        if std::env::var(CHILD).is_err() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", std::thread::current().name().unwrap(), "--nocapture"])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed;"),
+                "{stdout}{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
         let def = SETTINGS.iter().find(|setting| setting.target == Target::RayReconstruction).unwrap();
         let path = std::env::temp_dir().join(format!("larp-rr-menu-{}.ini", std::process::id()));
         let contents = "[picture]\nray_reconstruction = off\n";
@@ -2207,7 +2287,7 @@ mod tests {
             applied: false,
             disk_stamp: None,
         });
-        ours(def.target, Some(0.0));
+        ours(def, Some(0.0));
 
         let press = |action| {
             assert!(input(action, true));
@@ -2215,15 +2295,15 @@ mod tests {
         };
         press(TOGGLE);
         press(CONFIRM);
-        press(RIGHT);
-        press(CONFIRM);
+        press(NEXT_PAGE);
+        press(PREV_PAGE);
         assert!(larp_gpu::rr::asked());
         assert_eq!(state().as_ref().unwrap().opts[0].running, on);
         assert!(std::fs::read_to_string(&path).unwrap().contains("ray_reconstruction = on"));
 
         press(CONFIRM);
-        press(LEFT);
-        press(CONFIRM);
+        press(NEXT_PAGE);
+        press(PREV_PAGE);
         assert!(!larp_gpu::rr::asked());
         assert_eq!(state().as_ref().unwrap().opts[0].running, off);
         assert!(std::fs::read_to_string(&path).unwrap().contains("ray_reconstruction = off"));

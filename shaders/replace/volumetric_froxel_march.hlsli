@@ -1075,9 +1075,7 @@ void march_segment(
                 for (uint cz = lo_cz; cz <= hi_cz; ++cz)
                 {
                     uint cz_first = WaveReadLaneFirst(cz);
-                    uint cell_word = ((hdr_word & (1u << (cz_first & 31u))) != 0u)
-                        ? g.t0_tex3d_u232.Load(int4(g.depth_uv_i.x, g.depth_uv_i.y, (int)(z_base + cz_first), 0)).x
-                        : 0u;
+                    uint cell_word = g.t0_tex3d_u232.Load(int4(g.depth_uv_i.x, g.depth_uv_i.y, (int)(z_base + cz_first), 0)).x;
                     uint active_med = WaveActiveBitOr(cell_word);
                     if (active_med == 0u)
                         continue;
@@ -1092,8 +1090,6 @@ void march_segment(
                         uint med_base = med_id * 9u;
                         uint med_bit = 1u << (bit_m & 31u);
 
-                        if ((cell_word & med_bit) != 0u)
-                        {
                         float4 m_col0 = g.t0_buf_20.Load(min(med_id * 2u, 134217727u));
                         float4 m_col1 = g.t0_buf_20.Load(min((med_id * 2u) | 1u, 134217727u));
                         float4 m_2 = asfloat(g.media_cb.Load4(raw_addr(g.media_cb_off, (med_base + 2u) * 16u)));
@@ -1185,9 +1181,8 @@ void march_segment(
                             }
                             box_g = mad(mad(mg1, box_g - mg0, mg0 - box_g), m_fade, box_g);
                         }
-                        }
-                        active_med &= ~med_bit;
-                        if (active_med == 0u || ++m_guard >= 32u)
+                        active_med ^= med_bit;
+                        if (active_med == 0u || ++m_guard >= 4096u)
                             break;
                     }
                 }
@@ -1596,7 +1591,7 @@ void march_segment(
         cur_last_r = next_last_r;
 
         step_idx++;
-        if (!(next_t < g.depth_t) || !((float)step_idx < steps) || step_idx >= 1024u)
+        if (next_t >= g.depth_t || (float)step_idx >= steps)
             break;
         cur_t = next_t;
     }
@@ -1866,9 +1861,6 @@ void main(uint3 gid3 : SV_GroupID, uint lane_id : SV_GroupIndex)
             float t0_b = asfloat(0x7f7fffffu);
             float t1_b = asfloat(0xff7fffffu);
 
-            bool lane_has_light = (cmask & light_bit) != 0u;
-            if (lane_has_light)
-            {
             if (is_type_1)
             {
                 intersect_shape1(g, lh, ldir_w, r_max, f16tof32(lh.w132 & 65535u), t0_a, t1_a, t0_b, t1_b);
@@ -1930,10 +1922,9 @@ void main(uint3 gid3 : SV_GroupID, uint lane_id : SV_GroupIndex)
                               g, lh, ldir_w, l_inv_r2, r_max, w44_hi, w80_lo_sq,
                               f16tof32(lh.w32_44.z >> 16u), shape, is_type_1, has_shape, st, global_dens);
             }
-            }
 
-            active_mask &= ~light_bit;
-            if (active_mask == 0u || ++guard >= 32u)
+            active_mask ^= light_bit;
+            if (active_mask == 0u || ++guard >= 4096u)
                 break;
         }
     }

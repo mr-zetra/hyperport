@@ -1,4 +1,4 @@
-import type { Definition, LaunchOptions, Paths, SettingsTab } from './types'
+import type { Definition, Hardware, LaunchOptions, Paths, SettingsTab } from './types'
 
 export interface PathFieldMeta {
   key: keyof Paths
@@ -489,6 +489,7 @@ export const graphicsTabFields: string[] = [
   'allowTearing',
   'vsync',
   'frame_rate',
+  'frame_pacing',
   'texture_detail',
   'gamma',
   'first_person',
@@ -579,6 +580,7 @@ export const friendlyDescriptions: Record<string, string> = {
   perf_alerts: 'F9 Auto Perf Alerts warn on low VRAM headrooms or driver limits (press F11 to dismiss).',
   resolution: 'Higher resolutions look sharper and use more video memory.',
   frame_rate: 'Limits FPS for steadier motion.',
+  frame_pacing: 'Keeps frames evenly spaced when the game runs below the frame rate limit. May add a little input delay.',
   upscaler: 'Boosts FPS by rendering fewer pixels.',
   upscaler_mode: 'Choose Quality for detail, Performance for speed or DLAA for native resolution.',
   ray_reconstruction: 'Uses DLSS to reduce noise in reflections and lighting.',
@@ -639,6 +641,7 @@ export const segmentedTitleControls: Record<string, SegmentedOption[]> = {
     { value: '30', label: '30' },
     { value: '40', label: '40' },
     { value: '60', label: '60' },
+    { value: '120', label: '120' },
   ],
   upscaler: [
     { value: 'default', label: 'Auto' },
@@ -764,7 +767,7 @@ export const runtimeHighlights: Record<string, string> = {
 /* Crisp 1.5px stroke monochrome SVG icons (100% inline, CSP 'self' compliant) */
 export const icons = {
   setup: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 1.8 13.2 4v3.6c0 3.1-2.2 5.6-5.2 6.6-3-1-5.2-3.5-5.2-6.6V4L8 1.8Z"/><path d="m5.6 8 1.7 1.7 3.2-3.4"/></svg>`,
-  brand: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M7.5 7.5 12 16.5l4.5-9" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+  brand: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M8 7v10M16 7v10M8 12h8" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
   play: `<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4.2 2.8a.6.6 0 0 1 .9-.52l8.1 4.8a.6.6 0 0 1 0 1.04l-8.1 4.8a.6.6 0 0 1-.9-.52V2.8Z"/></svg>`,
   stop: `<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx="1.2"/></svg>`,
   shaders: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.2 13.5 5.4v5.2L8 13.8 2.5 10.6V5.4L8 2.2Z"/><path d="M2.5 5.4 8 8.6l5.5-3.2M8 8.6v5.2"/></svg>`,
@@ -804,20 +807,41 @@ export const icons = {
 // Mirror the title presets. Runtime eligibility also requires working DLSS and
 // verified memory budgets for the output that the game actually creates.
 const seriesSNative = new Set(['1280x720', '1280x800', '1664x936', '1680x1050', '1920x1080', '1920x1200', '2560x1440'])
+const listedResolutions: [number, number][] = [
+  [1280, 720], [1280, 800], [1664, 936], [1680, 1050], [1920, 1080], [1920, 1200],
+  [2560, 1440], [2560, 1600], [3440, 1440], [3840, 2160], [3840, 2400],
+]
 
-export function outputSize(profile: string, resolution: string): string {
+export function outputSize(profile: string, resolution: string, hw?: Hardware, ultrawide = false): string {
   if (resolution !== 'default') return resolution
-  return profile === 'series-s' ? '1920x1080' : '3840x2160'
+  const w = hw?.displayWidth ?? 0
+  const h = hw?.displayHeight ?? 0
+  if (ultrawide && w >= 640 && w <= 7680 && h >= 360 && h <= 4320) {
+    return `${w}x${h}`
+  }
+  const x = profile === 'series-x'
+  if (w <= 0 || h <= 0) return x ? '3840x2160' : '1920x1080'
+  const cap = x ? 3840 * 2400 : 2560 * 1440
+  let best: [boolean, number, string] | undefined
+  for (const [rw, rh] of listedResolutions) {
+    if (rw > w || rh > h || rw * rh > cap) continue
+    const sameAspect = rw * h === rh * w
+    const area = rw * rh
+    if (!best || (sameAspect && !best[0]) || (sameAspect === best[0] && area > best[1])) {
+      best = [sameAspect, area, `${rw}x${rh}`]
+    }
+  }
+  return best ? best[2] : '1280x720'
 }
 
 export function defaultUpscalerMode(profile: string): string {
   return profile === 'series-s' ? 'quality' : 'performance'
 }
 
-export function allowsNative(profile: string, resolution: string, upscaler: string, nvidia: boolean): boolean {
+export function allowsNative(profile: string, resolution: string, upscaler: string, nvidia: boolean, hw?: Hardware, ultrawide = false): boolean {
   if (profile !== 'series-s') return true
   return nvidia && (upscaler === 'dlss' || upscaler === 'default')
-    && seriesSNative.has(outputSize(profile, resolution))
+    && seriesSNative.has(outputSize(profile, resolution, hw, ultrawide))
 }
 
 export function fovSlider(
@@ -848,10 +872,10 @@ const renderScales = new Map([
 ])
 
 // Preview the requested size. F9 reports the actual dispatch after any backend fallback.
-export function renderDimensions(profile: string, resolution: string, mode: string, upscaler: string, nvidia: boolean): string {
-  const output = outputSize(profile, resolution)
+export function renderDimensions(profile: string, resolution: string, mode: string, upscaler: string, nvidia: boolean, hw?: Hardware, ultrawide = false): string {
+  const output = outputSize(profile, resolution, hw, ultrawide)
   const backend = upscaler === 'default' ? (nvidia ? 'dlss' : 'fsr') : upscaler
-  const effective = mode === 'native' && !allowsNative(profile, resolution, upscaler, nvidia) ? 'quality' : mode
+  const effective = mode === 'native' && !allowsNative(profile, resolution, upscaler, nvidia, hw, ultrawide) ? 'quality' : mode
   const scale = renderScales.get(effective)
   if (!scale || !/^\d+x\d+$/.test(output) || !['dlss', 'fsr', 'xess'].includes(backend)) return ''
   const unit = backend === 'dlss' && scale === 1 ? 1 : 16

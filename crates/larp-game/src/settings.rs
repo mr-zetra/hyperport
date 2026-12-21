@@ -38,6 +38,9 @@ pub enum Target {
     /// The most Frame Warp turns a frame, in degrees
     /// (`larp_gpu::framewarp::set_reach`).
     FrameWarpReach,
+    /// Adaptive pacing of the title's blocking flips
+    /// (`larp_gpu::frame::set_frame_pacing`): 0 off, 1 on (default).
+    FramePacing,
     /// Variable Refresh Rate (`larp_gpu::vrr`): 0 auto, 1 NVIDIA G-SYNC,
     /// 2 AMD FreeSync, 3 off.
     Vrr,
@@ -96,10 +99,19 @@ pub enum Target {
     PanelScale,
     /// Live override of the launcher rain fix. Default follows LARP_RAIN_FIX.
     RainFix,
-    /// When the performance advisor shows alerts or its limiter bar
-    /// (`larp_gpu::overlay::advisor::Mode`): 0 off, 1 auto (problems only,
-    /// default), 2 always.
+    /// Auto warns when VRAM, memory or shader compiling lowers FPS.
     PerfAlerts,
+    /// How strong one of the pad's sticks is (`larp_hle` `gameinput::sticks`).
+    StickSensitivity(Stick),
+    /// How one of the pad's sticks answers small moves: 0 linear, 1 quadratic.
+    StickCurve(Stick),
+}
+
+/// One of the pad's sticks ([`Target::StickSensitivity`], [`Target::StickCurve`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stick {
+    Left,
+    Right,
 }
 
 impl Target {
@@ -120,6 +132,7 @@ impl Target {
             Target::Vrr => Some("auto"),
             Target::FrameWarp => Some("off"),
             Target::FrameWarpReach => Some("1.9"),
+            Target::FramePacing => Some("on"),
             Target::FrameGeneration => Some("off"),
             Target::FrameGenerator => Some("DLSS where the card has it, else FSR"),
             Target::TextureDetail => Some("full"),
@@ -131,7 +144,12 @@ impl Target {
             Target::HdrPaperWhite => Some("150"),
             Target::RainFix => Some("launcher"),
             Target::PerfAlerts => Some("auto"),
-            Target::DrawScale | Target::CrowdDensity | Target::TrafficDensity | Target::PanelScale => Some("100%"),
+            Target::StickCurve(_) => Some("linear"),
+            Target::DrawScale
+            | Target::CrowdDensity
+            | Target::TrafficDensity
+            | Target::PanelScale
+            | Target::StickSensitivity(_) => Some("100%"),
         }
     }
 
@@ -144,6 +162,7 @@ impl Target {
             | Target::Reflex
             | Target::FrameWarp
             | Target::FrameWarpReach
+            | Target::FramePacing
             | Target::Vrr
             | Target::Upscaler
             | Target::Sharpening
@@ -164,7 +183,9 @@ impl Target {
             | Target::TrafficDensity
             | Target::PanelScale
             | Target::RainFix
-            | Target::PerfAlerts => false,
+            | Target::PerfAlerts
+            | Target::StickSensitivity(_)
+            | Target::StickCurve(_) => false,
         }
     }
 }
@@ -382,6 +403,24 @@ const PANEL_SCALES: &[Choice] = &[
 /// `perf_alerts`, in the order the launcher and F10 offer them.
 const PERF_ALERTS: &[Choice] = &[c("auto", 1.0), c("always", 2.0), c("off", 0.0)];
 
+const STICK_SCALES: &[Choice] = &[
+    c("25%", 0.25),
+    c("50%", 0.50),
+    c("60%", 0.60),
+    c("70%", 0.70),
+    c("80%", 0.80),
+    c("90%", 0.90),
+    c("100%", 1.0),
+    c("110%", 1.10),
+    c("120%", 1.20),
+    c("130%", 1.30),
+    c("140%", 1.40),
+    c("150%", 1.50),
+    c("175%", 1.75),
+    c("200%", 2.0),
+];
+const STICK_CURVES: &[Choice] = &[c("linear", 0.0), c("quadratic", 1.0)];
+
 const DENSITY_SCALE: &[Choice] = &[
     c("0%", 0.0),
     c("10%", 0.10),
@@ -549,7 +588,7 @@ pub const SETTINGS: &[Setting] = &[
         // target interval and the game timer's least step from it at
         // every apply.
         target: field(0x660, Kind::U32),
-        choices: &[c("20", 20.0), c("30", 30.0), c("40", 40.0), c("60", 60.0)],
+        choices: &[c("20", 20.0), c("30", 30.0), c("40", 40.0), c("60", 60.0), c("120", 120.0)],
         when: When::Now,
         env: Some("LARP_FRAME_RATE"),
     },
@@ -701,6 +740,16 @@ pub const SETTINGS: &[Setting] = &[
         choices: &[c("auto", 0.0), c("gsync", 1.0), c("freesync", 2.0), c("off", 3.0)],
         when: When::Now,
         env: Some("LARP_VRR"),
+    },
+    Setting {
+        key: "frame_pacing",
+        page: Page::Picture,
+        label: "Smooth frame pacing",
+        about: "Keeps frames evenly spaced when the game runs below the frame rate limit. May add a little input delay.",
+        target: Target::FramePacing,
+        choices: SWITCH,
+        when: When::Now,
+        env: Some("LARP_FRAME_PACING"),
     },
     Setting {
         key: "texture_detail",
@@ -942,6 +991,46 @@ pub const SETTINGS: &[Setting] = &[
         about: "Auto warns only when VRAM, memory or shader compiling hurts FPS (F11 hides it). Always shows what limits FPS at the top. Off: none.",
         target: Target::PerfAlerts,
         choices: PERF_ALERTS,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "left_stick_sensitivity",
+        page: Page::Picture,
+        label: "Left stick sensitivity",
+        about: "Controller only. Below 100%, a full push reduces movement and steering.",
+        target: Target::StickSensitivity(Stick::Left),
+        choices: STICK_SCALES,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "left_stick_curve",
+        page: Page::Picture,
+        label: "Left stick curve",
+        about: "Controller only. Quadratic softens small moves and keeps the full push.",
+        target: Target::StickCurve(Stick::Left),
+        choices: STICK_CURVES,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "right_stick_sensitivity",
+        page: Page::Picture,
+        label: "Right stick sensitivity",
+        about: "Controller only. Below 100%, a full push turns the camera more slowly.",
+        target: Target::StickSensitivity(Stick::Right),
+        choices: STICK_SCALES,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "right_stick_curve",
+        page: Page::Picture,
+        label: "Right stick curve",
+        about: "Controller only. Quadratic softens small moves and keeps the full push.",
+        target: Target::StickCurve(Stick::Right),
+        choices: STICK_CURVES,
         when: When::Now,
         env: None,
     },

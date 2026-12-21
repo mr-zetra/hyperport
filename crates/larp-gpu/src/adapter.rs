@@ -92,15 +92,15 @@ pub(crate) fn automatic(
     if listed.iter().filter(|card| !card.software).count() <= 1 {
         return (Pick::Default, Why::OnlyOne);
     }
-    // Hyperport NVIDIA policy: prefer discrete NVIDIA GeForce (`0x10DE`) if card 0 is non-NVIDIA or integrated.
+    // Hyperport discrete vendor policy: prefer discrete primary vendor if card 0 is other/integrated.
     if let Some((nv_idx, _)) = listed
         .iter()
         .enumerate()
-        .filter(|(_, c)| !c.software && c.vendor == 0x10de && c.integrated != Some(true))
+        .filter(|(_, c)| !c.software && crate::vendor::is_nvidia_id(c.vendor) && c.integrated != Some(true))
         .max_by_key(|(_, c)| c.dedicated)
     {
         let first = &listed[0];
-        if first.software || first.vendor != 0x10de || first.integrated == Some(true) {
+        if first.software || !crate::vendor::is_nvidia_id(first.vendor) || first.integrated == Some(true) {
             return (
                 if nv_idx == 0 {
                     Pick::Default
@@ -344,7 +344,7 @@ pub fn select_geforce() -> Option<Listed> {
     let adapters = enumerate_adapters();
     adapters
         .into_iter()
-        .filter(|a| !a.software && a.vendor == 0x10de && a.integrated != Some(true))
+        .filter(|a| !a.software && crate::vendor::is_nvidia_id(a.vendor) && a.integrated != Some(true))
         .max_by_key(|a| a.dedicated)
 }
 
@@ -354,12 +354,12 @@ pub fn select_best_gpu() -> Option<Listed> {
     let discrete = |a: &Listed| !a.software && a.integrated != Some(true);
     adapters
         .iter()
-        .filter(|a| discrete(a) && a.vendor == 0x10de)
+        .filter(|a| discrete(a) && crate::vendor::is_nvidia_id(a.vendor))
         .max_by_key(|a| a.dedicated)
         .or_else(|| {
             adapters
                 .iter()
-                .filter(|a| discrete(a) && matches!(a.vendor, 0x1002 | 0x8086))
+                .filter(|a| discrete(a) && crate::vendor::is_amd_or_intel_id(a.vendor))
                 .max_by_key(|a| a.dedicated)
         })
         .or_else(|| adapters.iter().filter(|a| !a.software).max_by_key(|a| a.dedicated))
@@ -556,13 +556,6 @@ fn choose() -> Option<Picked<LUID>> {
         Pick::Listed(at) => at,
     };
     if let Some(card) = listed.get(at) {
-        if card.vendor != 0x10de {
-            tracing::warn!(
-                name = %card.name,
-                vendor = format_args!("{:#06x}", card.vendor),
-                "Hyperport targets NVIDIA GeForce GPUs; selected adapter is non-NVIDIA"
-            );
-        }
         tracing::info!(
             at,
             name = %card.name,
@@ -656,8 +649,8 @@ mod tests {
 
     fn hybrid() -> Vec<Listed> {
         vec![
-            card("Intel(R) UHD Graphics 730", 0x8086, 128),
-            card("NVIDIA GeForce RTX 5060", 0x10de, 8192),
+            card("Intel(R) UHD Graphics 730", crate::vendor::INTEL, 128),
+            card("NVIDIA GeForce RTX 5060", crate::vendor::NVIDIA, 8192),
             basic_render(),
         ]
     }
@@ -681,7 +674,7 @@ mod tests {
     #[test]
     fn one_hardware_card_keeps_the_default() {
         let one = vec![
-            card("NVIDIA GeForce RTX 5060", 0x10de, 8192),
+            card("NVIDIA GeForce RTX 5060", crate::vendor::NVIDIA, 8192),
             basic_render(),
         ];
         assert_eq!(
@@ -694,8 +687,8 @@ mod tests {
     #[test]
     fn first_card_already_nvidia_keeps_default() {
         let listed = vec![
-            card("NVIDIA GeForce RTX 5060", 0x10de, 8192),
-            card("Intel(R) UHD Graphics 730", 0x8086, 128),
+            card("NVIDIA GeForce RTX 5060", crate::vendor::NVIDIA, 8192),
+            card("Intel(R) UHD Graphics 730", crate::vendor::INTEL, 128),
         ];
         assert_eq!(
             automatic(&listed, &[0, 1], false),

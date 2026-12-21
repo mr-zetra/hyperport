@@ -4,6 +4,15 @@ All notable changes to **Hyperport** are documented below. Full per-version note
 
 ---
 
+## [v0.2.5](docs/releases/v0.2.5.md) — Ultimate Polished Stable Release (`v0.2.0 → v0.2.5`)
+
+- **FPS Targets & Smooth Frame Pacing**: Engineered for **30–60+ FPS Native TAAU**, **60+ FPS Upscaling** (DLSS / FSR / XeSS), and **90–120+ FPS with Frame Generation & 2×–6× Multi-Frame Generation** via dedicated `PresentQueue` frame pacing, live **`Smooth frame pacing`** (`frame_pacing` / `LARP_FRAME_PACING`), **`120 FPS` frame-rate cap** (`Auto / 20 / 30 / 40 / 60 / 120`), atomic descriptor pools, and P-core / Ring E-core CPU topology scheduling.
+- **Neural Rendering Ultra, Ray Tracing Ultra & Shader Fixes**: Fixed **DLSS 5 Neural Rendering Ultra** (`SignedNgx` & `openNR`), **Ray Tracing Ultra** & **Ray Reconstruction** G-buffer conversion / guide rings, wait-free prebuilt BLAS compaction, dedicated 4 MiB RT slab heaps, clean **mirrors** & safe Phase 11 / lighting splits, 9-bit wide lighting tiles, `inline_v2` shader specialization, upgraded water/bloom/shadow replacement shaders, and Focus Mode / Mobile Case DoF integrity.
+- **New Emerald `H` Logo, Launcher UI & Translucent `F9`/`F10` HUD**: Replaced launcher, runtime, Windows multi-size `.ico`, and 3-in-1 portal icons/headers with the new `logo` and transparent `logonobg` emerald `H` mark; redesigned Launcher Play/Settings with expandable MiB-precision VRAM headroom + observed `vram-observed.json` last-run breakdown, Auto + Ultrawide display matching, Live Sync badges, 12-locale parity, and translucent **Forest Green & Black** `F9`/`F10` overlays (`larp-overlay`) branded to **Zetra** with independent left/right stick sensitivity curves, `vrr_mode`, `F3` Capture keybind, and `Fullscreen`.
+- **Multi-Vendor Devices, DirectStorage, Audio & Security**: Verified support across **NVIDIA GTX / RTX 20–50**, **AMD RDNA 1–4** (incl. **RDNA 4 Navi 48** gather barriers & DCC preservation), **Intel Arc A & B-series**, and **Intel / AMD CPUs**; upgraded **DirectStorage** with GhostFilter admission + NVTEX1 bypass + AVX2 `fast_bcpack`, fixed **`64-bit` XMA** audio quantization, hardened `HyperportLauncher.exe` against proxy DLL hijacking (`/DEPENDENTLOADFLAG:0x800` + `SetDefaultDllDirectories`), prevented `bindings.ini` creation inside read-only game directories, pruned stale `.dxil` sidecars, upgraded `launcher.log` to 5 MiB size rotation, and cleaned obsolete temporary files.
+
+---
+
 ## [v0.2.0](docs/releases/v0.2.0.md) — Main Stable Release (v0.1.6 → v0.2.0 Convergence)
 
 - **8 GB+ VRAM & Memory Overhaul**: Added slot-reusing 4 MiB producer-segregated copy slabs (`LARP_COPY_SLAB_REUSE`), wait-free prebuilt BLAS compaction, dedicated 4 MiB RT slabs, `CardGeometryTiles` (16/32 MiB), `32 MiB` small card heaps, `LARP_COPY_ADMIT_RESERVE_MB`, 60-frame calm promotion gate, `0.5 s` over-budget sparse tile unmap (`PRESSURE_IDLE_US`), elastic pager shrink (`#3521`), eliminated the progressive `2.4 GB` `AliasPool` upscaler-switch leak, and added `VirtualFree` allocator guards (`hostheap` + `vmem`).

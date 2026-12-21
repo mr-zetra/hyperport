@@ -4,7 +4,7 @@
 //! Converts the title's G-buffer targets into linear diffuse albedo (`RGBA16F`),
 //! integrated specular albedo (`RGBA16F`, `EnvBRDFApprox2`), and world-space normals + linear
 //! roughness (`RGBA16F`, decoded from 24-bit octahedral normals and `1 - gloss`). Falls back to
-//! DLSS Super Resolution transparently on any frame whose G-buffer or HDR input is absent.
+//! a short menu upscale for stale guides, or DLSS Super Resolution otherwise.
 
 mod convert;
 pub(crate) mod gbuffer;
@@ -42,6 +42,24 @@ static FAILED_IN_A_ROW: AtomicU64 = AtomicU64::new(0);
 static USED: AtomicU64 = AtomicU64::new(0);
 static FELL_BACK: AtomicU64 = AtomicU64::new(0);
 static LAST_TAKEN: AtomicU8 = AtomicU8::new(0);
+// Only the dispatch that saw a stale G-buffer may use the menu pass.
+// A different recording thread may be gathering its own guides.
+thread_local! {
+    static STALE_GAP: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+const PLAIN_GAP_MOST: u64 = 3600;
+
+fn plain_for(on: bool, last_taken: u8, stale_gap: Option<u64>) -> bool {
+    on && last_taken == 2 && stale_gap.is_some_and(|gap| gap <= PLAIN_GAP_MOST)
+}
+
+pub(crate) fn menu_frame() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    let Some(gap) = STALE_GAP.get() else { return false };
+    let on = crate::perf_flags::env_bool(&ON, "LARP_RR_MENU_PLAIN", "bilinear upscale during short RR menu gaps");
+    ready() && plain_for(on, LAST_TAKEN.load(Relaxed), Some(gap))
+}
+
 static SWITCHES: AtomicU64 = AtomicU64::new(0);
 static HIT: Mutex<Option<(usize, u64)>> = Mutex::new(None);
 static VIEW: Mutex<Option<(View, u64)>> = Mutex::new(None);
@@ -354,21 +372,6 @@ pub(crate) fn note_hit_distance(resource: usize) {
     *HIT.lock().unwrap_or_else(|e| e.into_inner()) = Some((resource, crate::queue::presented() + 1));
 }
 
-/// Drops cached view matrices and hit-distance textures from earlier frames
-/// when a camera cut or reset occurs, preventing Ray Reconstruction from
-/// feeding stale pre-reset inputs into NGX.
-pub(crate) fn reset_stale_inputs() {
-    let now = crate::queue::presented() + 1;
-    let mut view = VIEW.lock().unwrap_or_else(|e| e.into_inner());
-    if view.is_some_and(|(_, frame)| frame < now) {
-        *view = None;
-    }
-    let mut hit = HIT.lock().unwrap_or_else(|e| e.into_inner());
-    if hit.is_some_and(|(_, frame)| frame < now) {
-        *hit = None;
-    }
-}
-
 /// Whether `LARP_RR_<name>` (or `DARNER_RR_<name>`) turns a part of the
 /// guides off: read once, as the environment is the launch's.
 fn turned_off(cell: &OnceLock<bool>, larp: &str, darner: Option<&str>) -> bool {
@@ -478,7 +481,7 @@ fn fallback(why: &str) -> Option<Guides> {
         tracing::warn!(
             used = USED.load(Relaxed),
             fell_back = FELL_BACK.load(Relaxed),
-            "Ray Reconstruction: {why}; DLSS SR upscales this frame"
+            "Ray Reconstruction: {why}"
         );
         why.clone_into(&mut last);
     }
@@ -515,6 +518,7 @@ pub(crate) fn gather(
     flags: u32,
     color: Option<&ID3D12Resource>,
 ) -> Option<Guides> {
+    STALE_GAP.set(None);
     if !ready() {
         return None;
     }
@@ -540,6 +544,7 @@ pub(crate) fn gather(
     let limit = fresh_frames();
     let fresh = now.saturating_sub(limit)..=now;
     if !fresh.contains(&bound.frame) {
+        STALE_GAP.set(now.checked_sub(bound.frame));
         return fallback(&format!("G-buffer {} not bound in the last {limit} frames", gbuffer::pass_key(&map.pass)));
     }
     let mut held = Vec::new();
@@ -695,6 +700,29 @@ mod tests {
     }
 
     #[test]
+    fn plain_only_during_a_short_stale_gap_after_rr() {
+        assert!(plain_for(true, 2, Some(5)));
+        assert!(plain_for(true, 2, Some(3600)));
+        assert!(!plain_for(true, 2, Some(3601)));
+        assert!(!plain_for(true, 2, None));
+        assert!(!plain_for(true, 1, Some(5)));
+        assert!(!plain_for(true, 0, Some(5)));
+        assert!(!plain_for(false, 2, Some(5)));
+    }
+
+    #[test]
+    fn gather_clears_stale_gap_even_when_rr_is_off() {
+        if crate::descriptor::stage::run_isolated("rr::tests::gather_clears_stale_gap_even_when_rr_is_off") {
+            return;
+        }
+        let list = crate::host::host().expect("D3D12 device").new_list().unwrap();
+        ASKED_OVERRIDE.store(1, Relaxed);
+        STALE_GAP.set(Some(5));
+        assert!(gather(&list, [16, 16], FFX_HDR, None).is_none());
+        assert_eq!(STALE_GAP.get(), None);
+    }
+
+    #[test]
     fn switching_triggers_reset_only_when_changing_mode() {
         LAST_TAKEN.store(0, Relaxed);
         assert!(!has_evaluated());
@@ -753,37 +781,5 @@ mod tests {
         for (actual, expected) in transformed.iter().zip([0.0f32, 0.0, 0.0, 1.0]) {
             assert!((actual - expected).abs() < 1e-5, "got {transformed:?}");
         }
-    }
-
-    #[test]
-    fn reset_stale_inputs_drops_earlier_frames_and_keeps_current() {
-        let mut r = [[0.0f32; 4]; 4];
-        r[0][0] = 1.0;
-        r[1][1] = 1.0;
-        r[2][2] = 1.0;
-        r[3][3] = 1.0;
-        let sample = View {
-            world_to_view: r,
-            view_to_world: r,
-            position: [1.0, 2.0, 3.0],
-            scale: [1.0, 1.0],
-        };
-        let now = crate::queue::presented() + 1;
-
-        *VIEW.lock().unwrap_or_else(|e| e.into_inner()) = Some((sample, now.saturating_sub(1)));
-        *HIT.lock().unwrap_or_else(|e| e.into_inner()) = Some((0x1234, now.saturating_sub(1)));
-        reset_stale_inputs();
-        assert!(VIEW.lock().unwrap_or_else(|e| e.into_inner()).is_none());
-        assert!(HIT.lock().unwrap_or_else(|e| e.into_inner()).is_none());
-        assert!(view(&(now..=now)).is_none());
-
-        *VIEW.lock().unwrap_or_else(|e| e.into_inner()) = Some((sample, now));
-        *HIT.lock().unwrap_or_else(|e| e.into_inner()) = Some((0x5678, now));
-        reset_stale_inputs();
-        assert!(view(&(now..=now)).is_some());
-        assert_eq!(*HIT.lock().unwrap_or_else(|e| e.into_inner()), Some((0x5678, now)));
-
-        *VIEW.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        *HIT.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 }

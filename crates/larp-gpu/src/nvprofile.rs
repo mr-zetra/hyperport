@@ -26,12 +26,9 @@
 //!   `NvAPI_DRS_SetSetting` to a user without them with
 //!   `NVAPI_INVALID_USER_PRIVILEGE` (-137, `nvapi_lite_common.h`), and the
 //!   game is not started as administrator. So the steps are also the
-//!   command `larp nvprofile` ([`command`]), whose exit code says whether
-//!   it needs those rights; the Windows package's `configure.cmd` runs it
-//!   as the user and, where it says so, again as administrator (one prompt
-//!   of Windows'), before the game is ever started. At each start the game
-//!   takes the same steps ([`apply`]): with the setting there they read and
-//!   write nothing.
+//!   command `vodka.exe nvprofile` ([`command`]). If it exits with code 2,
+//!   run it once as administrator. At each start the game checks the same
+//!   setting ([`apply`]) and only writes it if needed.
 //!
 //! Not known: whether a write takes effect in the process that made it
 //! (the driver may have read the profile already), so the line of a write
@@ -53,31 +50,12 @@ const FIND_APPLICATION_BY_NAME: u32 = 0xEEE5_66B2;
 const SET_SETTING: u32 = 0x577D_D202;
 const GET_SETTING: u32 = 0x73BF_8338;
 
-/// The settings and bits written for the profile.
-/// Shader heap address space (`0x001ABC0F`): 1 GiB by default, or 2 GiB on 16+ GB VRAM cards.
+/// The setting and the bit of its value that is set.
 const SETTING: u32 = 0x001A_BC0F;
 const BIT: u32 = 0x4000_0000;
-/// Driver shader cache cap (`0x00AC8497`): 10 GB (`0x2800`) on >16 GB RAM, 4 GB (`0x1000`) on <=16 GB RAM
-/// so the NVIDIA driver does not bloat system RAM opening its whole DX cache on start.
-const SHADER_CACHE_SETTING: u32 = 0x00AC_8497;
-const SHADER_CACHE_10GB: u32 = 0x2800;
-const SHADER_CACHE_4GB: u32 = 0x1000;
-
-fn desired_shader_cache_mb() -> u32 {
-    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
-    let mut mem = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
-    // SAFETY: `mem.dwLength` matches `MEMORYSTATUSEX` size.
-    if unsafe { GlobalMemoryStatusEx(&mut mem) } != 0 {
-        let gib = (mem.ullTotalPhys + (1 << 29)) >> 30;
-        if gib <= 16 {
-            return SHADER_CACHE_4GB;
-        }
-    }
-    SHADER_CACHE_10GB
-}
 
 /// The profile a program with none is put into.
-const PROFILE: &str = "Hyperport";
+const PROFILE: &str = "larp";
 
 /// `NvAPI_Status` values with a meaning here.
 const SETTING_NOT_FOUND: i32 = -160;
@@ -332,7 +310,6 @@ fn write(api: &Api) -> Result<Done, Refused> {
         _ => return Err(Refused { why: format!("NvAPI_DRS_GetSetting: status {status}"), status }),
     };
     let now = before | BIT;
-    let mut changed = false;
     if now != before {
         let mut setting = zeroed::<Setting>();
         setting.version = crate::reflex::version::<Setting>();
@@ -340,30 +317,8 @@ fn write(api: &Api) -> Result<Done, Refused> {
         setting.current.dword = now;
         // SAFETY: the session, the profile and the setting.
         ok(unsafe { (api.set_setting)(session.handle, profile, &mut *setting) }, "NvAPI_DRS_SetSetting")?;
-        changed = true;
     }
-    let cache_want = desired_shader_cache_mb();
-    let mut cache_setting = zeroed::<Setting>();
-    cache_setting.version = crate::reflex::version::<Setting>();
-    // SAFETY: the session, the profile and an out structure.
-    let cache_status = unsafe { (api.get_setting)(session.handle, profile, SHADER_CACHE_SETTING, &mut *cache_setting) };
-    let cache_needs_write = match cache_status {
-        SETTING_NOT_FOUND => true,
-        0 if cache_setting.kind == 0 => cache_setting.current.dword != cache_want,
-        _ => false,
-    };
-    if cache_needs_write {
-        let mut setting = zeroed::<Setting>();
-        setting.version = crate::reflex::version::<Setting>();
-        setting.id = SHADER_CACHE_SETTING;
-        setting.current.dword = cache_want;
-        // SAFETY: Best-effort driver cache cap (10 GB on >16 GB RAM, 4 GB on <=16 GB RAM)
-        // to avoid multi-second DX cache bloat; ignore unsupported driver rejections.
-        if unsafe { (api.set_setting)(session.handle, profile, &mut *setting) } == 0 {
-            changed = true;
-        }
-    }
-    if added || changed {
+    if added || now != before {
         // SAFETY: the session.
         ok(unsafe { (api.save_settings)(session.handle) }, "NvAPI_DRS_SaveSettings")?;
     }
@@ -433,7 +388,7 @@ pub(crate) fn apply() {
             bit = format_args!("{BIT:#010x}"),
             why,
             "NVIDIA driver profile: the shader heap setting is not set, and writing it needs administrator rights: \
-             run `larp nvprofile` as administrator once (the package's configure.cmd does, with one prompt), or set \
+             run `vodka.exe nvprofile` as administrator once, or set \
              it by hand in this program's profile (NVIDIA Profile Inspector)"
         ),
         Outcome::Refused { why, needs_administrator: false } => tracing::warn!(
@@ -446,7 +401,7 @@ pub(crate) fn apply() {
     }
 }
 
-/// `larp nvprofile`: [`ensure`], said in one line on standard output. The
+/// `vodka.exe nvprofile`: [`ensure`], said in one line on standard output. The
 /// exit code: 0 the setting is set (now or before), 1 a step failed, 2 the
 /// write needs administrator rights, 3 nothing to do here (no NVIDIA
 /// driver settings).

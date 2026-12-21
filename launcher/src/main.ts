@@ -7,6 +7,7 @@ import { evaluateConfigFit, fitSignature, trimEdits, type ConfigFit } from './bu
 import {
   advancedEngineFields,
   allowsNative,
+  outputSize,
   renderDimensions,
   advancedGroup,
   advancedGroups,
@@ -92,6 +93,7 @@ import type {
   UpdateInfo,
   UpdateProgress,
   Values,
+  VramObserved,
 } from './types'
 import { backendText } from './backend-text'
 import hyperportLogo from './assets/hyperport-logo.png'
@@ -214,7 +216,9 @@ let bindingsSaveTimer: number | undefined
 let capturingBind: { action: string; index: number | null } | null = null
 let lookKeysOpen = false
 
-let telemetry: LiveTelemetry = { startedAt: null, fps: null, frameMs: null }
+let telemetry: LiveTelemetry = { startedAt: null, fps: null, frameMs: null, hasIntervalTotal: false }
+let vramObserved: VramObserved | undefined
+let vramDetailsOpen = false
 let shaderStats: ShaderStats = { translated: null, total: null, cached: null, pipelines: null }
 let shaderPipelineSum = 0
 interface ShaderPrepResult {
@@ -272,7 +276,7 @@ let modProgress: { id: string; message: string; bytes: number; total: number | n
 type ReleaseCategory = 'new' | 'improved' | 'changed' | 'fixed'
 type ReleaseFilter = 'all' | ReleaseCategory
 
-let selectedReleaseId = 'v0.2.0'
+let selectedReleaseId = 'v0.2.5'
 let releaseFilter: ReleaseFilter = 'all'
 let creditsSubTab: 'credits' | 'licenses' = 'credits'
 let githubStats: GithubCommunityStats | null = null
@@ -319,11 +323,11 @@ function currentFit(): ConfigFit {
       lastVramTrim = undefined
     }
   }
-  return evaluateConfigFit(readyHw, config, fitValues())
+  return evaluateConfigFit(readyHw, config, fitValues(), vramObserved)
 }
 
 function formatFitNum(v: number): string {
-  return v.toLocaleString(getLanguage(), { maximumFractionDigits: 2 })
+  return v.toLocaleString(getLanguage(), { minimumFractionDigits: 1, maximumFractionDigits: 1 })
 }
 
 function fitReasonText({ key, params }: ConfigFit['reasons'][number]): string {
@@ -332,21 +336,46 @@ function fitReasonText({ key, params }: ConfigFit['reasons'][number]): string {
 
 function renderFitBar(fit: ConfigFit): string {
   if (!fit.budget_gb) return ''
-  const scale = Math.max(fit.estimated_gb, fit.total_vram_gb)
+  const scale = Math.max(fit.estimated_gb, fit.total_vram_gb, fit.budget_gb)
   const percent = (gb: number) => (100 * gb) / scale
   const shade = (index: number) => '--shade:' + [78, 48, 100, 59, 90, 52, 100][index % 7] + '%'
-  const parts = fit.segments.map((part, index) => `<i style="width:${percent(part.gb)}%;${shade(index)}"></i>`).join('')
-  const legend = fit.segments
-    .map((part, index) => `<span style="${shade(index)}">${tx(part.labelKey)} <bdi>${formatFitNum(part.gb)}</bdi></span>`)
-    .join('')
-  return `<div class="fit-meter ${fit.verdict}">
-    <div class="fit-summary"><strong>${tx('Approx. VRAM fit')}</strong>
-      <span>${tx('{0} / {1} GB usable', formatFitNum(fit.estimated_gb), formatFitNum(fit.budget_gb))}</span>
+  const last = fit.observed
+  const uncertainty = last ? 0.15 : 0.3
+  const low = formatFitNum(Math.max(0, fit.estimated_gb - uncertainty))
+  const high = formatFitNum(fit.estimated_gb + uncertainty)
+  const rangeText = tx('About {0}-{1} GB of ~{2} GB', low, high, formatFitNum(fit.budget_gb))
+  const sorted = [...fit.segments].sort((a, b) => b.gb - a.gb)
+  const parts = sorted.map((part, index) => `<i data-segment="${esc(part.id)}" style="width:${percent(part.gb)}%;${shade(index)}"></i>`).join('')
+  const spread = Math.min(uncertainty, Math.max(0, scale - fit.estimated_gb))
+  const history = last
+    ? tx(
+        last.maxPressureLevel <= 1 && last.overTargetSamples * 100 <= last.totalSamples
+          ? 'Last run: {0} GB peak of {1} GB (no memory slowdowns)'
+          : 'Last run: {0} GB peak of {1} GB (memory pressure seen)',
+        formatFitNum(last.peakUsedMb / 1024),
+        formatFitNum(fit.budget_gb),
+      )
+    : ''
+  const detail = fitValues().texture_detail
+  const reasons = fit.verdict === 'fits'
+    ? [['1 level down', '2 levels down'].includes(detail) ? tx('Fits.') : tx('Fits. Full texture detail.')]
+    : fit.reasons.map(fitReasonText)
+  return `<section class="fit-meter ${fit.verdict}${vramDetailsOpen ? ' open' : ''}" aria-label="${tx('Approx. VRAM fit')}">
+    <button type="button" id="vram-toggle" data-action="toggle-vram" aria-expanded="${vramDetailsOpen}" aria-controls="vram-uses"
+      title="${tx('Show what uses VRAM')}" aria-label="${tx('VRAM')} · ${rangeText}">
+      <strong>${tx('VRAM')}</strong>
+      <span class="fit-range">${tx('{0} of {1} GB', '\u0000', formatFitNum(fit.budget_gb)).replace('\u0000', `<b>${low}–${high}</b>`)}</span>
+      ${icons.chevron}
+    </button>
+    <div class="fit-track" aria-hidden="true" style="--limit:${percent(fit.budget_gb)}%">${parts}${spread > 0 ? `<i class="fit-spread" style="width:${percent(spread)}%"></i>` : ''}</div>
+    <div class="fit-uses" id="vram-uses"${vramDetailsOpen ? '' : ' hidden'}>
+      ${reasons.map(reason => `<p class="fit-reason">${reason}</p>`).join('')}
+      ${sorted.map(part => `<button type="button" id="uses-${esc(part.id)}" data-use="${esc(part.id)}" data-jump-settings="${part.id === 'upscaler_mode' || part.id === 'ray_reconstruction' || part.id === 'neural_rendering' || part.id === 'frame_generation' || part.id === 'frame_warp' ? 'upscaling' : 'graphics'}">
+        <span>${tx(part.labelKey)}</span><bdi>${tx('{0} GB', formatFitNum(part.gb))}</bdi>
+      </button>`).join('')}
+      ${history ? `<p class="fit-history">${history}</p>` : ''}
     </div>
-    <div class="fit-track" aria-hidden="true" style="--limit:${percent(fit.budget_gb)}%">${parts}</div>
-    <div class="fit-legend">${legend}</div>
-    ${fit.reasons.map(reason => `<div class="fit-reason">${fitReasonText(reason)}</div>`).join('')}
-  </div>`
+  </section>`
 }
 
 function renderFitHint(): string {
@@ -877,20 +906,22 @@ function flashSaved(label: string): void {
 }
 
 function updateSyncPill(): void {
-  const pill = el('settings-sync-pill')
-  if (!pill) return
-  if (savingCount > 0) {
-    pill.classList.add('is-busy')
-    pill.innerHTML = `<span class="dot live"></span><span>${tx('Saving…')}</span>`
-  } else if (saveFlashText) {
-    pill.classList.remove('is-busy')
-    pill.innerHTML = `<span class="dot ok"></span><span>${esc(saveFlashText)}</span>`
-  } else {
-    pill.classList.remove('is-busy')
-    pill.innerHTML = `<span class="dot ok"></span><span>${tx('Auto-saved')}</span>`
+  for (const id of ['settings-sync-pill', 'quick-sync-pill']) {
+    const pill = el(id)
+    if (!pill) continue
+    if (savingCount > 0) {
+      pill.classList.add('is-busy')
+      pill.innerHTML = `<span class="dot live"></span><span>${tx('Saving…')}</span>`
+    } else if (saveFlashText) {
+      pill.classList.remove('is-busy')
+      pill.innerHTML = `<span class="dot ok"></span><span>${esc(saveFlashText)}</span>`
+    } else {
+      pill.classList.remove('is-busy')
+      pill.innerHTML = `<span class="dot ok"></span><span>${tx('Auto-saved')}</span>`
+    }
+    pill.classList.toggle('is-flash', savingCount === 0 && !!saveFlashText)
+    pill.title = t('Changes save automatically')
   }
-  pill.classList.toggle('is-flash', savingCount === 0 && !!saveFlashText)
-  pill.title = t('Changes save automatically')
 }
 
 function saveConfig(flashLabel?: string): Promise<void> {
@@ -993,7 +1024,7 @@ function scheduleColorSave(): void {
  * ============================================================================ */
 
 function resetLiveMetrics(kind: ProcessKind): void {
-  telemetry = { startedAt: Date.now(), fps: null, frameMs: null }
+  telemetry = { startedAt: Date.now(), fps: null, frameMs: null, hasIntervalTotal: false }
   if (kind === 'shaders') {
     shaderStats = { translated: null, total: null, cached: null, pipelines: null }
     shaderPipelineSum = 0
@@ -1003,16 +1034,29 @@ function resetLiveMetrics(kind: ProcessKind): void {
 function ingestLogMetrics(line: LogLine): void {
   const text = line.text
   if (process?.active && process.kind === 'play') {
-    const fpsMatch = text.match(/\b(\d+(?:\.\d+)?)\s*fps(?:,\s*(\d+(?:\.\d+)?)\s*ms\/frame)?/i)
-    if (fpsMatch) {
-      const fps = Number.parseFloat(fpsMatch[1])
-      if (Number.isFinite(fps)) telemetry.fps = fps
-      if (fpsMatch[2]) {
-        const ms = Number.parseFloat(fpsMatch[2])
-        if (Number.isFinite(ms)) telemetry.frameMs = ms
+    const report = text.match(/\btimes between presents over (\d+) frames:.*\btotal interval (\d+) us\b/)
+    if (report) {
+      const frames = Number(report[1])
+      const us = Number(report[2])
+      if (Number.isSafeInteger(frames) && Number.isSafeInteger(us) && frames > 0 && us > 0) {
+        telemetry.fps = (frames * 1e6) / us
+        telemetry.frameMs = us / (frames * 1000)
+        telemetry.hasIntervalTotal = true
+        updateHeroLiveReadout()
+        updateTopbarLiveChip()
       }
-      updateHeroLiveReadout()
-      updateTopbarLiveChip()
+    } else if (!telemetry.hasIntervalTotal) {
+      const fpsMatch = text.match(/\b(\d+(?:\.\d+)?)\s*fps(?:,\s*(\d+(?:\.\d+)?)\s*ms\/frame)?/i)
+      if (fpsMatch) {
+        const fps = Number.parseFloat(fpsMatch[1])
+        if (Number.isFinite(fps)) telemetry.fps = fps
+        if (fpsMatch[2]) {
+          const ms = Number.parseFloat(fpsMatch[2])
+          if (Number.isFinite(ms)) telemetry.frameMs = ms
+        }
+        updateHeroLiveReadout()
+        updateTopbarLiveChip()
+      }
     }
   }
 
@@ -1319,9 +1363,9 @@ function formatSliderReadout(
 }
 
 function defaultResolutionLabel(): string {
-  return isSeriesS()
-    ? t('Default ({0} · {1})', '1920×1080', 'Series S')
-    : t('Default ({0} · {1})', '3840×2160', 'Series X')
+  const size = outputSize(config.launch.console, 'default', hardware, config.launch.ultrawide).replace('x', '×')
+  const profileLabel = isSeriesS() ? 'Series S' : 'Series X'
+  return t('Default ({0} · {1})', size, profileLabel)
 }
 
 function renderResolutionSelectHtml(id: string): string {
@@ -1346,7 +1390,7 @@ function isSeriesS(): boolean {
 }
 
 function nativeAvailable(): boolean {
-  return allowsNative(config.launch.console, config.launch.resolution, settingValue('upscaler'), isNvidiaGpu())
+  return allowsNative(config.launch.console, config.launch.resolution, settingValue('upscaler'), isNvidiaGpu(), hardware, config.launch.ultrawide)
 }
 
 // Keep a saved Native preference when changing profile or resolution. Display
@@ -1368,7 +1412,7 @@ function renderUpscalerModeSelectHtml(id: string, disabled = false): string {
   const backend = settingValue('upscaler')
   const opts = ['default', ...choices].map(mode => {
     const label = mode === 'default' ? t('Auto') : formatChoiceLabel(mode)
-    const size = renderDimensions(profile, resolution, mode, backend, isNvidiaGpu())
+    const size = renderDimensions(profile, resolution, mode, backend, isNvidiaGpu(), hardware, config.launch.ultrawide)
     return [mode, size ? `${label} · \u2066${size}\u2069` : label]
   })
   return `
@@ -1832,6 +1876,7 @@ function renderPlay(): string {
         <div class="section-head">
           <h2 class="section-title">${tx('Quick settings')}</h2>
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <span class="sync-pill" id="quick-sync-pill"><span class="dot ok"></span><span>${tx('Auto-saved')}</span></span>
             <span class="setting-desc" style="margin:0">${tx('Shader Prep Mode')}:</span>
             <div class="segmented" role="radiogroup" aria-label="${tx('Shader Preparation Mode')}">
               <button type="button" class="seg-btn" data-shader-prep="full" aria-pressed="${config.launch.shaderPrepMode === 'full'}" title="${tx('Translate shaders and compile compute + all graphics/mesh pipelines up front.')}">${tx('Full')}</button>
@@ -4131,6 +4176,20 @@ async function refreshReady(): Promise<void> {
   }
 }
 
+async function refreshVramObserved(): Promise<void> {
+  if (!config?.paths.dataDir) {
+    vramObserved = undefined
+    return
+  }
+  try {
+    const obs = await invoke<VramObserved | null>('load_vram_observed', { dataDir: config.paths.dataDir })
+    vramObserved = obs ?? undefined
+    if (tab === 'Play') updateQuickGraphics()
+  } catch {
+    vramObserved = undefined
+  }
+}
+
 async function refreshSettings(report = false): Promise<void> {
   if (savingCount > 0 || Object.keys(pendingSettingWrites).length > 0 || !config.paths.dataDir) return
   const request = ++settingsRequest
@@ -4167,6 +4226,7 @@ async function changePath(key: keyof Paths | 'mfgUnlocker', value: string): Prom
       settingsRequest++
       values = {}
       await refreshSettings()
+      void refreshVramObserved()
       if (previous) {
         setNotice(t('Data folder changed. Existing saves in "{0}" were not moved — use PC Setup → Import Saves if you want to copy them here.', previous))
       }
@@ -5187,6 +5247,10 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       }
       break
     }
+    case 'toggle-vram':
+      vramDetailsOpen = !vramDetailsOpen
+      if (tab === 'Play') updateQuickGraphics()
+      break
     case 'trim-fit':
       handleFitAction('trim-fit')
       break
@@ -5417,24 +5481,21 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
  * ============================================================================ */
 
 const BUILTIN_WHATS_NEW = {
-  version: '0.2.0',
+  version: '0.2.5',
   launcherNotes: [
-    'Focused launcher defaults and one-time config migration cleanly onto Main Server (`main` / `stable` release channel)',
-    'Updated What\'s New timeline & release notes covering all v0.2.0 8 GB+ VRAM, CPU/GPU submission, DirectStorage, Audio, Input, and shader fixes',
-    'Preserved seamless Main ↔ Testing server switching, live player/ticket counters, and zero-neon Royal Green Clay/Glassmorphism UI',
-    'Aligned `vrr_mode` (Auto / G-SYNC / FreeSync / Off), Allow Tearing, Reflex 2.0, and per-setting `settings.ini` sync',
+    'Complete UI, UX & Brand Overhaul (v0.2.0 -> v0.2.5): deployed the new emerald H `logo` and transparent `logonobg` across Launcher header, Play banner, Credits, Windows `.ico` icons, and the 3-in-1 Main Server portal inside a polished Forest Green & Black Clay/Solid/Glassmorphism interface',
+    'Launcher Performance, VRAM & Sync Workstation: added `Smooth frame pacing` (`frame_pacing` / `LARP_FRAME_PACING`), `120 FPS` frame-rate cap selector (`Auto / 20 / 30 / 40 / 60 / 120`), expandable MiB-precision VRAM headroom with `vram-observed.json` last-run breakdown, Auto + Ultrawide display matching, Live Sync badges, and interval-window FPS telemetry parsing',
+    'Launcher Security, Hygiene & 12-Locale Parity: hardened `HyperportLauncher.exe` against proxy DLL hijacking (`/DEPENDENTLOADFLAG:0x800` + `SetDefaultDllDirectories`), prevented writing `bindings.ini` into read-only game directories, upgraded `launcher.log` to 5 MiB size rotation, and synced all 12 localization catalogs',
   ],
   clientNotes: [
-    'Major 8 GB+ VRAM Overhaul: slot-reusing 4 MiB copy slabs (`LARP_COPY_SLAB_REUSE`), 16/32 MiB `CardGeometryTiles`, 32 MiB small card heaps, 0.5 s over-budget sparse unmap, wait-free BLAS compaction, and elastic pager shrink with bounded backoff (`#3521`)',
-    'Three waves of CPU/GPU draw & descriptor hot-path upgrades: `StagedMemo`, `TransientTableCache`, `FlatBundleCache`, `BundleRecordCache`, `FedTableSrvCache`, `read_records_table_batch`, `raw_at_fast`, static RS 1.1 `Sent` tracking, empty state-only thin list elision, async compute prelude split (`split_async_prelude`), and lock-free paged `RangeSet`',
-    'Persistent plain-ZLIB DirectStorage decode cache (8 GiB default cap via `LARP_DSTORAGE_ZLIB_CAP_MB`, 4 GiB free-space floor, uninitialized `libdeflate`, OOM eviction retry) plus 64-bit XMA audio bit reservoir, bit-exact SIMD `to_i16`, and `#1020` quantization fix',
-    'Per-stage root-signature overflow retry (`#2810`), non-blocking device-removal diagnostics (`#2752`), Windows swapped mouse button (`SM_SWAPBUTTON`) support, and openNR / MFG timing guardrails (`#3123`)',
+    'FPS, Frame Pacing & Render Pipeline Targets (v0.2.0 -> v0.2.5): engineered for smooth 30–60+ FPS Native TAAU, 60+ FPS Upscaling (DLSS / FSR / XeSS), and 90–120+ FPS with Frame Generation & 2x–6x Multi-Frame Generation via dedicated `PresentQueue`, adaptive Smooth Frame Pacing, atomic descriptor pools, and P-core / Ring E-core CPU thread scheduling',
+    'Neural Rendering Ultra, Ray Tracing Ultra & Ray Reconstruction Fixes: upgraded DLSS 5 Neural Rendering runtime caller/direct verification (`SignedNgx` & `openNR`), Ray Reconstruction G-buffer conversion & guide texture rings, wait-free prebuilt BLAS compaction, dedicated 4 MiB RT slab heaps, 9-bit wide lighting tiles, `inline_v2` shader specialization, and clean mirrors / water / bloom replacement shaders',
+    'In-Game `F9`/`F10` Zetra Overlay & Multi-Vendor Compatibility: rebuilt the in-game `F9` performance overlay and `F10` menu (`larp-overlay`) in translucent Forest Green & Black glassmorphism branded to Zetra (`H`) with live `frame_pacing`, left/right stick sensitivity & curve sliders, `vrr_mode` (G-SYNC / FreeSync / Adaptive), `F3` full-res HDR10/SDR capture, and universal NVIDIA RTX 20–50 / AMD RDNA 1–4 (incl. Navi 48) / Intel Arc A & B-series / Intel & AMD CPU support',
   ],
   fixes: [
-    'Fixed Focus Mode (`CapsLock`) & Mobile Case Purchase rectangular tile corruption using clean lens-closing DoF (`f-number = 1000.0`) and `wide_tiles` bit-0 safety across 1080p/1440p',
-    'Eliminated the progressive 2.4 GB `AliasPool` VRAM leak across upscaler switches, restored `R11G11B10_FLOAT` ESRAM page sharing, and added `late_alias` view tracking + 60-frame calm promotion gate',
-    'Added Wave32 pixel lane masking (`#2573`), unified water transmission compute shader (`6f225b641c5b0708`), native AMD empty join-edge bypass (`#164`), and native AMD tinted-glass exclusion (`#1928`)',
-    'Fixed Intel XeSS FG teardown crashes, 1440p native buffer-budget crashes, and `hash_amd_settings` shader cache separation',
+    'Fixed Focus Mode (`CapsLock`) and Mobile Case DoF rectangle artifacts via lens-closing DoF, unified water & lighting shaders, and R11G11B10 alias pool protection',
+    'Fixed `AliasPool` 2.4 GB upscaler-switch VRAM bloat, Streamline DLSS-G VRAM teardown when switching to FSR/XeSS/Off, XeSS-FG swap-chain destroy races, and Reflex 2 Frame Warp `NoUiPlane` HUD safety',
+    'Upgraded `DirectStorage` with GhostFilter admission, NVTEX1 bypass, persistent plain-ZLIB decode cache & AVX2 `fast_bcpack`, fixed `64-bit` XMA audio quantization, pruned stale `.dxil` sidecars, and consolidated Main Server telemetry & bug reporting',
   ],
   contributors: ['Zetra (mr-zetra) — Creator, Architecture, Integration, Build & Verification'],
 }
@@ -5458,10 +5519,21 @@ interface ReleaseTimelineItem {
 
 const RELEASE_TIMELINE: ReleaseTimelineItem[] = [
   {
+    id: 'v0.2.5',
+    version: '0.2.5',
+    group: '0.2',
+    latest: true,
+    entries: [
+      { area: 'FPS & Frame Generation Targets', category: 'improved', text: 'Engineered for **30–60+ FPS Native TAAU**, **60+ FPS Upscaling** (DLSS / FSR / XeSS), and **90–120+ FPS FG / 2x–6x MFG** with dedicated **`PresentQueue`**, **`Smooth frame pacing`**, and a live **`120 FPS` cap** synced across Launcher & `F10`.' },
+      { area: 'Neural Rendering & Ray Tracing Ultra', category: 'fixed', text: 'Upgraded **DLSS 5 Neural Rendering Ultra** (`SignedNgx` & `openNR`), **Ray Tracing Ultra** & **Ray Reconstruction** G-buffer/guide rings, wait-free BLAS compaction, dedicated 4 MiB RT slabs, clean **mirrors**, and upgraded 9-bit wide lighting/water/bloom shaders.' },
+      { area: 'New Logo, Launcher Look & `F9`/`F10` HUD', category: 'new', text: 'Deployed the new emerald **H `logo` & `logonobg`** across the Forest Green & Black Clay/Glassmorphism Launcher, Windows icons, Portal Website, and Zetra-branded translucent **`F9`/`F10` HUD** with expandable MiB VRAM telemetry, Auto + Ultrawide sizing, stick curves, and Live Sync badges.' },
+      { area: 'All Hardware, Storage & Report Fixes', category: 'fixed', text: 'Hardened **NVIDIA RTX 20–50**, **AMD RDNA 1–4** (incl. **Navi 48** gather barriers & DCC), **Intel Arc A/B**, and **Intel/AMD P/Ring-E CPU** scheduling; added **DirectStorage GhostFilter** + NVTEX1 bypass + AVX2 `fast_bcpack`, **64-bit XMA** audio fix, **G-SYNC/FreeSync/Reflex 2**, Focus Mode & Case DoF fixes, and `/DEPENDENTLOADFLAG:0x800` launcher DLL security.' },
+    ],
+  },
+  {
     id: 'v0.2.0',
     version: '0.2.0',
     group: '0.2',
-    latest: true,
     entries: [
       { area: '8 GB+ VRAM & Memory Overhaul', category: 'improved', text: 'Overhauled 8 GB+ memory efficiency with slot-reusing **4 MiB copy slabs (`LARP_COPY_SLAB_REUSE`)**, **wait-free prebuilt BLAS compaction**, **`CardGeometryTiles` (`16/32 MiB`)** + **`32 MiB` small card heaps**, **`LARP_COPY_ADMIT_RESERVE_MB`**, **60-frame calm promotion gate**, **0.5 s over-budget sparse tile unmap (`PRESSURE_IDLE_US`)**, and **elastic pager shrink (`#3521`)**.' },
       { area: 'CPU & GPU Draw Hot Paths', category: 'improved', text: 'Upgraded draw & descriptor hot paths with **`StagedMemo`**, **`TransientTableCache`**, **`FlatBundleCache`**, **`BundleRecordCache`**, **`FedTableSrvCache`**, **`read_records_table_batch`**, **`raw_at_fast`**, static **Root Signature 1.1 `Sent` invalidation**, **per-stage root-signature overflow retry (`#2810`)**, empty state-only thin command list elision, async compute prelude split (**`split_async_prelude`**), and lock-free paged **`RangeSet`**.' },
@@ -6411,11 +6483,17 @@ function wireEvents(): void {
 
   window.addEventListener('focus', () => {
     void refreshSettings()
+    if (tab === 'Settings' && settingsTab === 'keybinds' && !capturingBind && !bindingsSaveTimer) {
+      void refreshBindings()
+    }
   })
 
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden && (tab === 'Settings' || tab === 'Play')) {
       void refreshSettings()
+      if (tab === 'Settings' && settingsTab === 'keybinds' && !capturingBind && !bindingsSaveTimer) {
+        void refreshBindings()
+      }
     }
   })
 
@@ -6423,7 +6501,7 @@ function wireEvents(): void {
   window.setInterval(() => {
     if (document.hidden || (tab !== 'Settings' && tab !== 'Play')) return
     const now = Date.now()
-    const interval = process?.active ? 2500 : 1000
+    const interval = process?.active ? 2000 : 1000
     if (now - lastBackgroundPoll < interval) return
     lastBackgroundPoll = now
     void refreshSettings()
@@ -6689,7 +6767,11 @@ async function main(): Promise<void> {
         } else {
           setNotice(process.message, process.failed)
         }
-        if (process.kind === 'play') void refreshSettings()
+        if (process.kind === 'play') {
+          void refreshSettings()
+          void refreshBindings()
+          void refreshVramObserved()
+        }
         if (process.kind === 'shaders' && !process.failed) {
           lastShaderPrepResult = {
             mode: config.launch.shaderPrepMode || 'balanced',
@@ -6777,6 +6859,7 @@ async function main(): Promise<void> {
   void refreshReady()
   void refreshSettings()
   void refreshBindings()
+  void refreshVramObserved()
   void refreshServerOverview()
   window.setInterval(() => {
     if (!document.hidden) void refreshServerOverview()

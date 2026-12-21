@@ -181,6 +181,8 @@ export interface UpdateProgress {
 export interface Hardware {
   gpu: string | null
   vramBytes: number | null
+  displayWidth?: number | null
+  displayHeight?: number | null
   logicalCores: number
   os: string
   arch?: string
@@ -288,6 +290,40 @@ export interface LiveTelemetry {
   startedAt: number | null
   fps: number | null
   frameMs: number | null
+  hasIntervalTotal?: boolean
+}
+
+export interface VramObserved {
+  schema: number
+  gpu: string
+  driverVersion: string
+  console: string
+  resolution: string
+  dlssPreset: string
+  dlssInt8: string
+  streamBudget: number
+  cardBudget: number
+  keptMipsMb: number
+  upscaler: string
+  upscalerMode: string
+  scalingMode: string
+  rayReconstruction: string
+  frameGeneration: string
+  frameGenerator: string
+  textureDetail: string
+  frameWarp: string
+  neuralRendering: string
+  neuralRenderingScale: string
+  bvhQuality: string
+  vehicleMaxTextureQuality: string
+  proDetail: boolean
+  windows: number
+  peakUsedMb: number
+  medianUsedMb: number
+  medianBudgetMb: number
+  maxPressureLevel: number
+  overTargetSamples: number
+  totalSamples: number
 }
 
 export interface Bindings {

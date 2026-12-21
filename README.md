@@ -28,16 +28,16 @@
 
 ## Supported Hardware & Features
 
-| Component | Support in Hyperport v0.2.0 |
+| Component | Support in Hyperport v0.2.5 |
 | --- | --- |
-| **CPUs** | **Intel** & **AMD** x64 (`SSE4.2`, `AVX`, `AVX2`, `FMA`, `BMI1`, `BMI2`, Hybrid P/E, `insertq` thunks, parachute guards, `Mode::Low` D3D12 background scheduling) |
-| **GPUs** | **NVIDIA** (GTX & RTX 20–50), **AMD Radeon** (RDNA 1–4 + `LARP_JOIN_EDGES`), & **Intel Arc / Xe** (`mesh_rest` + `Ubfe`) |
-| **Graphics API & Memory** | **DirectX 12** + Agility SDK `1.620.2` + **Resizable BAR** + **8 GB+ VRAM Overhaul** (`LARP_COPY_SLAB_REUSE`, 32 MiB heaps, 0.5 s sparse unmap, wait-free BLAS compaction) |
-| **Upscalers & Neural Rendering** | **NVIDIA DLSS 310.9.16**, **DLSS 5 Neural Rendering** (RTX 20–50), **Ray Reconstruction**, **AMD FidelityFX 2.4.0**, **Intel XeSS 3.0.2**, & **Game Default (TAAU)** |
-| **Frame Generation & VRR** | **2×–6× FG / MFG** (`DLSS-G` / `FSR` / `XeSS-FG`), **NVIDIA Reflex 2.0 & Frame Warp**, **G-SYNC / FreeSync / Adaptive Sync (`vrr_mode`)**, & **60+ FPS pacing** |
-| **Storage & Audio** | **Windows 11 `IoRing`** & **Windows 10 `Overlapped`** DirectStorage with **persistent 8 GiB plain-ZLIB decode cache** + **64-bit XMA SIMD mixer** |
-| **Captures, FOV & Display** | **Fullscreen / Borderless / Windowed**, **First-Person FOV (`70°–120°`)**, **`VI-Ultrawide v0.1.11`**, **Swapped Mouse (`SM_SWAPBUTTON`)**, **`F9` Overlay (`75%–200%`)**, & **`F3` PNG** |
-| **Launcher & Server** | **Royal Green & Black Clay/Glassmorphism UI**, Auto-Admin elevation, Main Server telemetry/bug portal, **Clear Cache**, 12 languages, Mods manager & Auto-Updater |
+| **CPUs** | **Intel** & **AMD** x64 (`SSE4.2`, `AVX`, `AVX2`, `FMA`, `BMI1`, `BMI2`, Hybrid P/Ring-E topology scheduling, `insertq` thunks, parachute guards, `Mode::Low` D3D12 background scheduling) |
+| **GPUs** | **NVIDIA** (GTX & RTX 20–50), **AMD Radeon** (RDNA 1–4 + Navi 48 DCC & `LARP_JOIN_EDGES`), & **Intel Arc / Xe** (`mesh_rest` + `Ubfe`) |
+| **Graphics API & Memory** | **DirectX 12** + Agility SDK `1.620.2` + **Resizable BAR** + **8 GB+ VRAM Overhaul** (`LARP_COPY_SLAB_REUSE`, 32 MiB heaps, 0.5 s sparse unmap, wait-free BLAS compaction, live `vram-observed.json`) |
+| **Upscalers & Neural Rendering** | **NVIDIA DLSS 310.9.16**, **DLSS 5 Neural Rendering Ultra** (RTX 20–50), **Ray Reconstruction & RT Ultra**, **AMD FidelityFX 2.4.0**, **Intel XeSS 3.0.2**, & **30–60+ FPS Native TAAU** |
+| **Frame Generation & VRR** | **90–120+ FPS (`2×–6×` MFG)** (`DLSS-G` / `FSR` / `XeSS-FG`), **`PresentQueue` + Smooth Frame Pacing**, **NVIDIA Reflex 2.0 & Frame Warp**, **G-SYNC / FreeSync / Adaptive Sync (`vrr_mode`)**, & **`120 FPS` cap** |
+| **Storage & Audio** | **Windows 11 `IoRing`** & **Windows 10 `Overlapped`** DirectStorage with **GhostFilter + NVTEX1 bypass + AVX2 `fast_bcpack` + persistent 8 GiB plain-ZLIB cache** & **64-bit XMA SIMD mixer** |
+| **Captures, FOV & Display** | **Fullscreen / Borderless / Windowed**, **Auto + Ultrawide**, **First-Person FOV (`70°–120°`)**, **`VI-Ultrawide v0.1.11`**, **Swapped Mouse (`SM_SWAPBUTTON`)**, **`F9` Zetra Glass HUD (`75%–200%`)**, & **`F3` PNG** |
+| **Launcher & Server** | **New Emerald `H` Logo & Forest Green / Obsidian Clay/Glassmorphism UI**, `/DEPENDENTLOADFLAG:0x800` DLL hardening, Auto-Admin elevation, Main Server telemetry/bug portal, **Clear Cache**, 12 locales & Auto-Updater |
 
 ---
 
@@ -101,7 +101,7 @@ hyperport/
 
 ## Documentation
 
-- [Changelog & Release Archive](CHANGELOG.md) ([`v0.2.0` Notes](docs/releases/v0.2.0.md))
+- [Changelog & Release Archive](CHANGELOG.md) ([`v0.2.5` Notes](docs/releases/v0.2.5.md) · [`v0.2.0` Notes](docs/releases/v0.2.0.md))
 - [Architecture Overview](docs/ARCHITECTURE.md)
 - [Build & Test Report](docs/BUILD_AND_TEST.md)
 - [Read-Only Game Protection Policy](docs/READ_ONLY_GAME_PROTECTION.md)

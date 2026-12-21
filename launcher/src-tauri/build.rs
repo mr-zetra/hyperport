@@ -49,11 +49,22 @@ fn emit_shipped_shaders() {
     fs::write(out_dir.join("shipped_shaders.rs"), code).unwrap();
 }
 
+fn limit_imports_to_system32() {
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
+        && env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc")
+    {
+        // Keep proxy DLLs next to the launcher (winmm/dxgi/d3d12) out of its process;
+        // Hyperport.exe keeps normal mod search.
+        println!("cargo:rustc-link-arg-bin=HyperportLauncher=/DEPENDENTLOADFLAG:0x800");
+    }
+}
+
 fn main() {
     println!("cargo:rerun-if-changed=icons/icon.ico");
     println!("cargo:rerun-if-env-changed=HYPERPORT_BUILD_ID");
     println!("cargo:rerun-if-env-changed=VODKA_BUILD_ID");
     println!("cargo:rerun-if-env-changed=PROFILE");
+    limit_imports_to_system32();
     let id = env::var("HYPERPORT_BUILD_ID")
         .ok()
         .filter(|v| !v.is_empty())

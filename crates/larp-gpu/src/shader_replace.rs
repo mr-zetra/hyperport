@@ -354,45 +354,50 @@ fn face_rig_supported(amd: bool, wine: bool, wave: u32, null: u32, heap_view: u3
 }
 
 // #939 (ly05010419, LarpCity #5603): only bypass the Blackwell workaround
-// for the known structured -O3 build (DXC 1.8.2502.11, cs_6_6, -Qstrip_reflect).
-// load() validates the container and recalculates this digest. Older packs,
-// custom replacements and other compiler outputs keep the guarded path.
+// for the known structured -O3 build (DXC 1.8.2502.11, cs_6_6, -Qstrip_reflect,
+// updated for #3916 wide lighting tiles). load() validates the container and
+// recalculates this digest. Older packs, custom replacements and other compiler
+// outputs keep the guarded path.
 const STRUCTURED_SHADOW: [u8; 16] = [
-    0x6f, 0x9a, 0x75, 0x3c, 0xec, 0xde, 0x61, 0xf5, 0x34, 0x5f, 0x72, 0xcb, 0xf8, 0x99, 0xbc, 0x42,
-];
-const UPSTREAM_STRUCTURED_SHADOW: [u8; 16] = [
-    0xa3, 0x06, 0x7b, 0x6d, 0xf6, 0xbf, 0x9c, 0x26, 0xe4, 0x43, 0xd5, 0xc7, 0x3d, 0x64, 0x28, 0x07,
+    0xaf, 0xb9, 0xf2, 0x64, 0x64, 0xb9, 0x07, 0xde, 0x1f, 0x59, 0x15, 0x91, 0xde, 0xbd, 0xa6, 0x0b,
 ];
 
 fn structured_shadow(bytes: &[u8]) -> bool {
-    bytes.len() == 40_632
-        && (bytes[4..20] == STRUCTURED_SHADOW || bytes[4..20] == UPSTREAM_STRUCTURED_SHADOW)
+    bytes.len() == 40_636 && bytes[4..20] == STRUCTURED_SHADOW
 }
 
-/// Called with the selected DXGI adapter, before preparation or gameplay workers start.
-pub(crate) fn needs_shadow_od(vendor: u32, wine: bool, name: &str, umd: impl FnOnce() -> Option<u64>) -> bool {
-    if vendor != 0x10de || wine {
-        return false;
-    }
-    let name = name.to_ascii_uppercase();
-    let mut words = name.split_ascii_whitespace();
-    let blackwell = words.clone().any(|word| word == "BLACKWELL")
-        || (!words.clone().any(|word| matches!(word, "ADA" | "QUADRO"))
-            && words.any(|word| word == "RTX")
-            && words.next().is_some_and(|model| {
-                let digits = model.strip_suffix("TI").or_else(|| model.strip_suffix('D')).unwrap_or(model);
-                matches!(digits.as_bytes(), [b'5', b'0', b'1'..=b'9', b'0'..=b'9'])
-            }));
-    if !blackwell {
-        return false;
-    }
-    // DXGI 32.0.16.1692 corresponds to NVIDIA 616.92.
-    umd().is_some_and(|version| {
-        let build = ((version >> 16) & 0xffff) as u32;
-        let revision = (version & 0xffff) as u32;
-        revision < 10_000 && (61600..62100).contains(&((build % 10) * 10_000 + revision))
+// #4902: pre-v0.9.0 replacements share an 8-bit tile column with the old
+// translator. Refuse only known binaries, so custom wide-tile builds still
+// work.
+const LEGACY_TILE_DXIL: &[(usize, &str)] = &[
+    (300_020, "5fe06ae9c0a0377c5e9d692313bcf571d71ebe325af4b6150d550f23f230f17a"), // 1250dc0656b3c091
+    (40_456, "b25889e0dae4ea5b09da4c32b3a8eb015fda98d7c4005afdcf25750d08d9c86c"), // 17829ac71aab4e8d
+    (40_636, "03cea6971f8412b576b323b0c4b965f6e5ecf61cc73e3813fef27e65cd3347cb"), // 191ecaed66eea3b1
+    (289_836, "1c8aa6fe2cd28629dc37f747275d893654261acb493363c663e113e4abee5158"), // 221925bf9ed4e06e
+    (206_220, "0d4d4bde8430c2f8f64155a24fa78ed4834c77853af6610e9c63e4d4245cb4e5"), // 22f3f0f74693bff9
+    (200_448, "0ad8cf4981adeb2674a77f2f0956c93a53972cc02dec5276d2b7fda75f855528"), // 534b3645dd344ab2
+    (245_936, "90634740da783dd9c086d9894b7b5ed975f6578172e0dc5ee5c614bd60243a77"), // 693d1d787d4a22eb
+    (333_200, "e76243686274626c9c66bffeced1221ae5a1a80c4d8e3bbbb16120370f513144"), // 7ec122fc9eedf367
+    (219_156, "a41160ef01a098a5fdf4193136fae6da8cc9dbb6d5deb4193b6dd2ec2b52998b"), // 813783478ebb80e6
+    (30_476, "2d5934c1f54dc3d05342cbff557f9ec00a45808862f93ce0261cec921cd179fa"), // a1b20bc47e3c9597
+    (243_600, "0f3ee7c5a76226881e06a2c9b3eb5d86b2c3f08b6c66bade73cf3fa7c3ebf27a"), // a41f0b553a07e79d
+    (42_268, "b2324d3152a35aec70ce801bae34ffdb52feb93ebbac4b4113fe7d5946c22787"), // afeea48bbb9913ad
+    (12_556, "1aff90e87cb39848472d20bba7fd0a6dcb4b37c489a092626a3a2b4d4d9a614c"), // b8f3f7979d6bbc50
+    (31_552, "f9490cf2c43ba8e80336bd4de589f1d0d294c3cae8d115efe54c9b52817815b6"), // e8c962358d862e3f
+    (279_560, "d0b0f5d4e3003c24f989b831f47c7cf28bb7b8be35280ca871e4f6b3b1c343ab"), // fb515ca95d694c18
+    (327_640, "3ff0d9f8a2da491ad60b28ee50d1464c89e0e95e8d1817621178370996a4f918"), // ffd9788ba9fec033
+    (113_784, "c1c10edf3a19db0a4be9cf2f7dbe5873ebda73615196d6825b6da6119ecbef5d"), // nvidia-od/191ecaed66eea3b1
+    (12_584, "3a6e1934f002089ab1c246c7460138757cd4c3989649a34a595bba84046d8eed"),
+    (12_540, "2327e32c3b4c18f732164daf305e0bdccce16985ef313505f31c81bcde8b61b5"),
+];
+
+fn legacy_tile_dxil(bytes: &[u8]) -> bool {
+    LEGACY_TILE_DXIL.iter().any(|&(size, digest)| {
+        bytes.len() == size && blake3::hash(bytes).to_hex().as_str() == digest
     })
 }
+
+const SHADOW_OD_PATH: &str = "nvidia-od/191ecaed66eea3b1.compute.dxil";
 
 struct Replacements {
     files: HashMap<ReplacementKey, File>,
@@ -652,9 +657,13 @@ fn read(dir: &Path, bundled: bool) -> Result<Replacements, String> {
         paths.into_iter().partition(|p| p.extension().is_some_and(|e| e == "tuavs"));
     let (interfaces, paths): (Vec<PathBuf>, Vec<PathBuf>) =
         paths.into_iter().partition(|p| p.extension().is_some_and(|e| e == "interface"));
+    let mut legacy = Vec::new();
     for path in paths {
         match load_file(&path, bundled) {
             Ok((key, file)) => {
+                if key.1 == "compute" && legacy_tile_dxil(&file.bytes) {
+                    legacy.push(format!("{}.compute.dxil", key.0));
+                }
                 files.insert(key, file);
             }
             Err(why) => {
@@ -662,6 +671,21 @@ fn read(dir: &Path, bundled: bool) -> Result<Replacements, String> {
                 tracing::warn!(file = %path.display(), "shader replacement refused: {why}; the translation is used");
             }
         }
+    }
+    let od = dir.join(SHADOW_OD_PATH);
+    if od.metadata().is_ok_and(|meta| {
+        meta.is_file() && LEGACY_TILE_DXIL.iter().any(|&(size, _)| meta.len() == size as u64)
+    }) && std::fs::read(od).is_ok_and(|bytes| legacy_tile_dxil(&bytes)) {
+        legacy.push(SHADOW_OD_PATH.to_owned());
+    }
+    if !legacy.is_empty() {
+        return Err(format!(
+            "Incompatible lighting-tile shaders: pre-v0.9.0 shaders use an 8-bit tile layout. \
+             This v0.2.5+ Hyperport.exe uses a 9-bit wide-tile layout. Mixing them causes horizontal \
+             shadow striping and broken lighting. Restore Hyperport.exe and shader-replace/ together \
+             from the same complete Hyperport release. Folder {}. Affected files: {}",
+            dir.display(), legacy.join(", ")
+        ));
     }
     for path in declarations {
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
@@ -1180,7 +1204,11 @@ fn read_interface(path: &Path) -> Result<Interface, String> {
 /// refused.
 fn load(path: &Path) -> Result<(ReplacementKey, File), String> {
     // The guarded variant is loaded lazily after adapter selection.
-    load_file(path, path.parent().and_then(Path::parent).is_some_and(bundled_dir))
+    let (key, file) = load_file(path, path.parent().and_then(Path::parent).is_some_and(bundled_dir))?;
+    if legacy_tile_dxil(&file.bytes) {
+        return Err("incompatible pre-v0.9.0 lighting-tile shader".to_owned());
+    }
+    Ok((key, file))
 }
 
 fn load_file(path: &Path, bundled: bool) -> Result<(ReplacementKey, File), String> {
@@ -1732,7 +1760,7 @@ pub(crate) fn report() {
 
 #[cfg(test)]
 mod tests {
-    use super::{File, ReplacementHash, Replacements, SHADOW, key, needs_shadow_od, retired};
+    use super::{File, ReplacementHash, Replacements, SHADOW, key, retired};
     use std::sync::OnceLock;
 
     #[test]
@@ -1749,25 +1777,6 @@ mod tests {
             (true, true, 64, 999_999, 606_782),
         ] {
             assert!(!face_rig_supported(amd, wine, wave, null, heap_view));
-        }
-    }
-
-    #[test]
-    fn shadow_guard_requires_native_blackwell_and_an_affected_driver() {
-        let name = "NVIDIA GeForce RTX 5070 Ti";
-        let umd = |revision: u64| (32u64 << 48) | (16u64 << 16) | revision;
-        for (revision, expected) in [(1599, false), (1600, true), (1692, true), (2099, true), (2100, false)] {
-            assert_eq!(needs_shadow_od(0x10de, false, name, || Some(umd(revision))), expected);
-        }
-        assert!(!needs_shadow_od(0x10de, false, name, || None));
-        assert!(!needs_shadow_od(0x10de, false, name, || Some((15 << 16) | 9144)));
-        assert!(!needs_shadow_od(0x10de, true, name, || panic!("Wine")));
-        assert!(!needs_shadow_od(0x1002, false, name, || panic!("AMD")));
-        for other in ["RTX 4090", "Quadro RTX 5000", "RTX 5000 Ada Generation", "RTX 500", "RTX 50000"] {
-            assert!(!needs_shadow_od(0x10de, false, other, || panic!("{other}")));
-        }
-        for model in ["RTX 5060 Ti", "RTX 5070TI", "RTX 5090 Laptop GPU", "RTX PRO 6000 Blackwell"] {
-            assert!(needs_shadow_od(0x10de, false, model, || Some(umd(1692))));
         }
     }
 
@@ -1807,13 +1816,9 @@ mod tests {
     fn packaged_shadow_variant_for_blackwell_616_92() {
         let dir = packaged_dir();
         let replacements = super::read(&dir, true).expect("read packaged shader replacements");
-        let selected = |revision| {
-            let umd = (32u64 << 48) | (16u64 << 16) | revision;
-            needs_shadow_od(0x10de, false, "NVIDIA GeForce RTX 5060 Ti", || Some(umd))
-        };
         let name = "191ecaed66eea3b1.compute.dxil";
-        let guarded = replacements.active(SHADOW, selected(1692));
-        let normal = replacements.active(SHADOW, selected(2147)).expect("load standard shader");
+        let guarded = replacements.active(SHADOW, true);
+        let normal = replacements.active(SHADOW, false).expect("load standard shader");
         assert_eq!(normal.path, dir.join(name));
         // Pin both DXC 1.8.2502.11 release fixtures independently of the
         // selection logic. A stale allowlist must fail the structured case.
@@ -1821,7 +1826,7 @@ mod tests {
             40_632 => {
                 assert_eq!(normal.bytes[4..20], 0x6f9a753cecde61f5345f72cbf899bc42u128.to_be_bytes());
                 assert_eq!(guarded.expect("structured shader").path, normal.path);
-                assert_eq!(replacements.identity(selected(1692)), replacements.identity(selected(2147)));
+                assert_eq!(replacements.identity(true), replacements.identity(false));
                 assert!(replacements.shadow_od.get().is_none());
             }
             173_416 => {
@@ -1837,7 +1842,7 @@ mod tests {
                 } else {
                     assert!(guarded.is_none());
                 }
-                assert_ne!(replacements.identity(selected(1692)), replacements.identity(selected(2147)));
+                assert_ne!(replacements.identity(true), replacements.identity(false));
                 check_rejected_shadow_variants(&normal.bytes, name);
             }
             size => panic!("unexpected shadow fixture ({size} bytes), verify compiler version"),
@@ -1990,8 +1995,8 @@ mod tests {
         );
         let mut structured = folder(1, None);
         let base = structured.files.get_mut(&SHADOW).unwrap();
-        base.bytes.resize(40_632, 0);
-        base.bytes[4..20].copy_from_slice(&0xa3067b6df6bf9c26e443d5c73d642807u128.to_be_bytes());
+        base.bytes.resize(40_636, 0);
+        base.bytes[4..20].copy_from_slice(&super::STRUCTURED_SHADOW);
         assert!(std::ptr::eq(
             structured.active(SHADOW, true).unwrap(),
             structured.active(SHADOW, false).unwrap()

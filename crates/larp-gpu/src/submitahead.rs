@@ -47,7 +47,7 @@ use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::Instant;
 
 /// Maximum queued calls before the title thread waits for room (counted).
-const MOST_QUEUED: usize = 16;
+const MOST_QUEUED: usize = 64;
 
 /// Whether an opt-in switch value enables the feature (`1`, `on`, `true`).
 fn opted_value(v: &str) -> bool {
@@ -101,6 +101,11 @@ static DONE: AtomicU64 = AtomicU64::new(0);
 thread_local! {
     /// True on the `larp-submit-ahead` worker thread.
     static WORKER: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether the caller is running on the `larp-submit-ahead` worker thread.
+pub(crate) fn on_worker() -> bool {
+    WORKER.get()
 }
 
 fn lock() -> std::sync::MutexGuard<'static, Line> {
@@ -232,8 +237,6 @@ fn run(work: Work) {
 fn worker() {
     WORKER.set(true);
     crate::host::frame_thread();
-    crate::host::disable_thread_power_throttling();
-    let _mmcss = crate::host::boost_mmcss_games();
     // Match the title's submit thread priority so queued submissions are not delayed behind bulk workers.
     // SAFETY: GetCurrentThread returns a valid pseudo-handle for this thread.
     unsafe {

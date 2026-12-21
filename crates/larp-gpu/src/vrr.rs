@@ -200,12 +200,17 @@ fn query_hwnd_refresh_hz(hwnd_raw: usize) -> Option<u32> {
             DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW, GetMonitorInfoW,
             MONITOR_DEFAULTTONEAREST, MONITORINFOEXW, MonitorFromWindow,
         };
+        use windows::Win32::UI::WindowsAndMessaging::IsIconic;
         let hwnd = HWND(hwnd_raw as *mut c_void);
         if hwnd.0.is_null() {
             return None;
         }
         // SAFETY: `MONITORINFOEXW` zeroed with `cbSize` set; valid Win32 calls for `hwnd`.
         unsafe {
+            // Minimized / iconic windows can transiently report fallback display modes; preserve last known Hz.
+            if IsIconic(hwnd).as_bool() {
+                return None;
+            }
             let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
             if monitor.0.is_null() {
                 return None;
@@ -237,11 +242,11 @@ fn query_hwnd_refresh_hz(hwnd_raw: usize) -> Option<u32> {
 fn probe_vendor_vrr_once() {
     static PROBED: OnceLock<()> = OnceLock::new();
     PROBED.get_or_init(|| {
-        if larp_shader::emit::host_nvidia() {
+        if crate::vendor::nvidia() {
             let gsync = probe_nvidia_gsync_drs();
             DRIVER_GSYNC.store(if gsync { 2 } else { 1 }, Ordering::Relaxed);
             tracing::info!(gsync_drs_enabled = gsync, "vrr: probed NVIDIA G-SYNC DRS state");
-        } else if larp_shader::emit::host_is_amd() {
+        } else if crate::vendor::amd() {
             let fs = probe_amd_freesync_adl();
             DRIVER_FREESYNC.store(if fs { 2 } else { 1 }, Ordering::Relaxed);
             tracing::info!(freesync_adl_active = fs, "vrr: probed AMD FreeSync ADL state");
@@ -342,23 +347,23 @@ pub fn active_backend() -> Backend {
     }
     match m {
         Mode::Gsync => {
-            if larp_shader::emit::host_nvidia() && DRIVER_GSYNC.load(Ordering::Relaxed) != 1 {
+            if crate::vendor::nvidia() && DRIVER_GSYNC.load(Ordering::Relaxed) != 1 {
                 Backend::Gsync
             } else {
                 Backend::AdaptiveSync
             }
         }
         Mode::Freesync => {
-            if larp_shader::emit::host_is_amd() && DRIVER_FREESYNC.load(Ordering::Relaxed) != 1 {
+            if crate::vendor::amd() && DRIVER_FREESYNC.load(Ordering::Relaxed) != 1 {
                 Backend::FreeSync
             } else {
                 Backend::AdaptiveSync
             }
         }
         Mode::Auto => {
-            if larp_shader::emit::host_nvidia() && DRIVER_GSYNC.load(Ordering::Relaxed) != 1 {
+            if crate::vendor::nvidia() && DRIVER_GSYNC.load(Ordering::Relaxed) != 1 {
                 Backend::Gsync
-            } else if larp_shader::emit::host_is_amd() && DRIVER_FREESYNC.load(Ordering::Relaxed) != 1 {
+            } else if crate::vendor::amd() && DRIVER_FREESYNC.load(Ordering::Relaxed) != 1 {
                 Backend::FreeSync
             } else {
                 Backend::AdaptiveSync
@@ -369,6 +374,7 @@ pub fn active_backend() -> Backend {
 }
 
 /// Short value formatted for the F9 performance overlay (<= 18 chars so `"Sync"` fits 30 cols).
+#[allow(dead_code)]
 pub(crate) fn overlay_label() -> String {
     let backend = active_backend();
     let hz = monitor_hz();

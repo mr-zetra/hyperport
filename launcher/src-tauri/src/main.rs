@@ -4,6 +4,7 @@ mod bindings;
 mod budget;
 mod config;
 mod discord;
+mod dll_search;
 mod hardware;
 mod mods_repo;
 mod pcsetup;
@@ -380,6 +381,13 @@ async fn install_update(
 fn evaluate_budget(config: Config, values: Values) -> budget::ConfigFit {
     let hw = hardware::detect();
     budget::evaluate_config_fit(&hw, &config, &values)
+}
+
+#[tauri::command]
+fn load_vram_observed(data_dir: PathBuf) -> Option<settings::VramObserved> {
+    config::data_dir(&data_dir)
+        .ok()
+        .and_then(|dir| settings::load_vram_observed(&dir))
 }
 
 #[tauri::command]
@@ -1259,6 +1267,7 @@ fn clear_all_cache(state: State<'_, Launcher>, config: Config) -> Reply<String> 
         ] {
             let _ = fs::create_dir_all(cache_dir.join(sub));
         }
+        let _ = fs::write(cache_dir.join(".hyperport-cache-v1"), b"hyperport-cache-v1\n");
         Ok(format!(
             "Cleared {cleared} cache & pipeline item(s). Saves, bindings, mods, and GTA VI files remain untouched."
         ))
@@ -1373,6 +1382,8 @@ fn ensure_launcher_dirs(base: &Path) -> Result<()> {
 }
 
 fn main() {
+    #[cfg(windows)]
+    dll_search::restrict();
     std::hint::black_box(BUILD_ID);
     let result = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -1453,6 +1464,7 @@ fn main() {
             find_saves,
             import_saves,
             evaluate_budget,
+            load_vram_observed,
             server_overview,
             submit_bug_report,
         ])

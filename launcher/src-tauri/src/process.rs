@@ -496,9 +496,18 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
             }
         }
     }
-    if launch.resolution != DEFAULT {
+    let display = crate::hardware::primary_display();
+    let output_res = if launch.resolution != DEFAULT {
+        Some(launch.resolution.as_str())
+    } else if crate::hardware::ultrawide_display(launch.ultrawide, display).is_some() {
+        None
+    } else {
+        let size = crate::hardware::default_resolution(&launch.console, display);
+        (size != crate::hardware::default_resolution(&launch.console, None)).then_some(size)
+    };
+    if let Some(output_res) = output_res {
         let resolution = SETTINGS.iter().find(|def| def.key == "resolution").unwrap();
-        child.env(resolution.env.unwrap(), &launch.resolution);
+        child.env(resolution.env.unwrap(), output_res);
     }
     if launch.dlss_preset != DEFAULT {
         child.env("LARP_DLSS_PRESET", &launch.dlss_preset);
@@ -764,15 +773,18 @@ impl Runner {
         fs::create_dir_all(&logs)?;
         let current_log = logs.join("launcher.log");
         let prev_log = logs.join("launcher.prev.log");
-        if current_log.is_file() && fs::metadata(&current_log).is_ok_and(|m| m.len() > 0) {
+        const MAX_LAUNCHER_LOG_BYTES: u64 = 5 * 1024 * 1024;
+        if current_log.is_file()
+            && fs::metadata(&current_log).is_ok_and(|m| m.len() > MAX_LAUNCHER_LOG_BYTES)
+        {
             let _ = fs::remove_file(&prev_log);
             let _ = fs::rename(&current_log, &prev_log);
         }
-        let log = OpenOptions::new()
+        let mut log = OpenOptions::new()
             .create(true)
-            .write(true)
-            .truncate(true)
+            .append(true)
             .open(&current_log)?;
+        let _ = writeln!(log, "=== Hyperport {} session ({}) ===", env!("HYPERPORT_BUILD_ID"), kind.label());
         let mut output = Output {
             app,
             log,

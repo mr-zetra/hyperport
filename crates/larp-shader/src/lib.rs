@@ -82,9 +82,8 @@ pub fn sources() -> &'static [&'static str] {
         // A single-wave compute group with a divergent loop barrier can need
         // lane pairs even without an entry in the rules by hash.
         include_str!("emit/bitcode/pairs.rs"),
+        include_str!("emit/bitcode/tails.rs"),
         include_str!("emit/by_hash.rs"),
-        include_str!("emit/by_hash/local_wave_body.rs"),
-        include_str!("emit/by_hash/wide_tiles.rs"),
         include_str!("emit/container.rs"),
         include_str!("emit/counted.rs"),
         include_str!("emit/f16native.rs"),
@@ -92,6 +91,7 @@ pub fn sources() -> &'static [&'static str] {
         include_str!("emit/host.rs"),
         include_str!("emit/interphigh.rs"),
         include_str!("emit/intersect.rs"),
+        include_str!("emit/key.rs"),
         include_str!("emit/lower.rs"),
         include_str!("emit/made.rs"),
         include_str!("emit/meshcounts.rs"),
@@ -130,10 +130,11 @@ pub fn sources() -> &'static [&'static str] {
 /// `shader_cache` takes them from the settings and keys only the programs they change
 /// ([`emit::with_postfx_strips`]). Both caches include the effective
 /// [`emit::shader_opt`] mask directly, so `LARP_AMD_FAST_FP` changes their
-/// keys only through that mask.
+/// keys through the raw override as well as the effective mask.
 pub const SWITCHES: &[&str] = &[
     "LARP_ABI_WIDE_LOADS",
     "LARP_ADA_FEEDBACK",
+    "LARP_AMD_STRICT_FP",
     "LARP_BINDLESS_WIDE",
     "LARP_BOUNDED_ROOT_BYTES",
     "LARP_BUNDLE_TABLE_SRVS",
@@ -153,14 +154,17 @@ pub const SWITCHES: &[&str] = &[
     "LARP_INPUT_CASTS",
     "LARP_INTERP_HIGH_HALF",
     "LARP_JOINED_TABLES",
+    "LARP_JOIN_EDGES",
     "LARP_LIGHTING_GATES",
     "LARP_LOCAL_INPUTS",
     "LARP_LOCAL_LANE_READS",
+    "LARP_LOOP_EXIT",
     "LARP_LOOP_LIGHTING_GATES",
     "LARP_LOOP_REPORT",
     "LARP_LOOP_SHAPE",
     "LARP_LOOP_SHAPE_DEMOTE",
     "LARP_LOOP_SHAPE_OFF",
+    "LARP_LOOP_TAILS",
     "LARP_MATERIAL_READS",
     "LARP_MESH_EDGE_FLAGS",
     "LARP_MESH_EXACT",
@@ -172,6 +176,7 @@ pub const SWITCHES: &[&str] = &[
     "LARP_PINGPONG_EXCHANGE",
     "LARP_PIXEL_WAVE_SKIP",
     "LARP_PLAIN_INTS",
+    "LARP_PROMOTED_CBV_SHIFT",
     "LARP_PROMOTE_BINDINGS",
     "LARP_PROMOTE_CBVS",
     "LARP_PROMOTE_SAMPLERS",
@@ -186,10 +191,10 @@ pub const SWITCHES: &[&str] = &[
     "LARP_SHADOW_CS_RELIEF",
     "LARP_STAGE_WEIGHTS",
     "LARP_UNIFIED_ABI_PLANNER",
+    "LARP_UNIFORM_FIRST_LANE",
     "LARP_WAVE32_INTRINSICS",
     "LARP_WAVE_FAST_SKIP",
     "LARP_WAVE_UNIFORM_OPT",
-    "LARP_WIDE_TILES",
 ];
 
 /// Keep the paired-code allocator fallback and the three paired shadow routes

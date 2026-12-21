@@ -93,12 +93,7 @@ fn gpu_family() -> &'static str {
     let vendor = crate::host::host()
         .and_then(|h| h.adapter_vendor())
         .unwrap_or(0);
-    match vendor {
-        0x8086 => "intel",
-        0x10DE => "nvidia",
-        0x1002 => "amd",
-        _ => "other",
-    }
+    crate::vendor::family_label(vendor)
 }
 
 #[derive(Clone, Copy, Debug)]

@@ -12,23 +12,23 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AmdGen {
     /// RX 5000 (Navi 10, 12, 14).
-    Rdna1,
+    Gen5000,
     /// RX 6000 (Navi 21, 22, 23, 24).
-    Rdna2,
+    Gen6000,
     /// RX 7000 (Navi 31, 32, 33).
-    Rdna3,
+    Gen7000,
     /// RX 9000 (Navi 48, 44).
-    Rdna4,
+    Gen9000,
 }
 
 impl AmdGen {
     /// The name for the log.
     pub(crate) fn name(self) -> &'static str {
         match self {
-            AmdGen::Rdna1 => "RDNA 1 (RX 5000)",
-            AmdGen::Rdna2 => "RDNA 2 (RX 6000)",
-            AmdGen::Rdna3 => "RDNA 3 (RX 7000)",
-            AmdGen::Rdna4 => "RDNA 4 (RX 9000)",
+            AmdGen::Gen5000 => "RDNA 1 (RX 5000)",
+            AmdGen::Gen6000 => "RDNA 2 (RX 6000)",
+            AmdGen::Gen7000 => "RDNA 3 (RX 7000)",
+            AmdGen::Gen9000 => "RDNA 4 (RX 9000)",
         }
     }
 }
@@ -37,18 +37,18 @@ impl AmdGen {
 pub(crate) fn generation(device_id: u32) -> Option<AmdGen> {
     match device_id {
         // Navi 10 (0x731f: RX 5700 XT), Navi 14 (0x7340s: RX 5500), Navi 12 (0x7360).
-        0x7310..=0x737f => Some(AmdGen::Rdna1),
-        // Navi 33 mobile (0x73f0: RX 7600M XT) sits in 0x73a0..=0x73ff, so match it before Rdna2.
-        0x73f0 => Some(AmdGen::Rdna3),
+        0x7310..=0x737f => Some(AmdGen::Gen5000),
+        // Navi 33 mobile (0x73f0: RX 7600M XT) sits in 0x73a0..=0x73ff, so match it before Gen6000.
+        0x73f0 => Some(AmdGen::Gen7000),
         // Navi 21 (0x73bf: RX 6800, 6800 XT, 6900 XT; 0x73a5: RX 6950 XT), Navi 22 (0x73df:
         // RX 6700 XT, 6750 XT), Navi 23 (0x73ff, 0x73ef: RX 6600, 6600 XT, 6650 XT), Navi 24
         // (0x743f: RX 6400, 6500 XT).
-        0x73a0..=0x73ff | 0x7420..=0x743f => Some(AmdGen::Rdna2),
+        0x73a0..=0x73ff | 0x7420..=0x743f => Some(AmdGen::Gen6000),
         // Navi 31 (0x744c: RX 7900 XTX, XT, GRE), Navi 32 (0x747e: RX 7700 XT, 7800 XT),
         // Navi 33 (0x7480: RX 7600, 7600 XT).
-        0x7440..=0x749f => Some(AmdGen::Rdna3),
+        0x7440..=0x749f => Some(AmdGen::Gen7000),
         // Navi 48 (0x7550: RX 9070, 9070 XT), Navi 44 (0x7590: RX 9060 XT).
-        0x7500..=0x75ff => Some(AmdGen::Rdna4),
+        0x7500..=0x75ff => Some(AmdGen::Gen9000),
         _ => None,
     }
 }
@@ -58,9 +58,9 @@ pub(crate) fn generation(device_id: u32) -> Option<AmdGen> {
 #[allow(dead_code)]
 pub(crate) fn rdna2_workarounds(generation: Option<AmdGen>, byte_offset_views: bool) -> bool {
     match generation {
-        Some(AmdGen::Rdna2) => true,
-        Some(AmdGen::Rdna3 | AmdGen::Rdna4) => false,
-        Some(AmdGen::Rdna1) | None => !byte_offset_views,
+        Some(AmdGen::Gen6000) => true,
+        Some(AmdGen::Gen7000 | AmdGen::Gen9000) => false,
+        Some(AmdGen::Gen5000) | None => !byte_offset_views,
     }
 }
 
@@ -69,7 +69,7 @@ pub(crate) fn rdna2_workarounds(generation: Option<AmdGen>, byte_offset_views: b
 /// the 26.3.1 of #80 does not).
 #[allow(dead_code)]
 pub(crate) fn driver_too_old(generation: Option<AmdGen>, byte_offset_views: bool) -> bool {
-    matches!(generation, Some(AmdGen::Rdna3 | AmdGen::Rdna4)) && !byte_offset_views
+    matches!(generation, Some(AmdGen::Gen7000 | AmdGen::Gen9000)) && !byte_offset_views
 }
 
 /// The user-mode driver version `IDXGIAdapter::CheckInterfaceSupport` gives, as Windows writes
@@ -87,18 +87,18 @@ mod tests {
     #[test]
     fn generation_by_device_id() {
         // Cards of the reports.
-        assert_eq!(generation(0x7550), Some(AmdGen::Rdna4)); // RX 9070 XT (#80: PCI 1002:7550)
-        assert_eq!(generation(0x7590), Some(AmdGen::Rdna4)); // RX 9060 XT
-        assert_eq!(generation(0x744c), Some(AmdGen::Rdna3)); // RX 7900 XTX
-        assert_eq!(generation(0x747e), Some(AmdGen::Rdna3)); // RX 7800 XT
-        assert_eq!(generation(0x7480), Some(AmdGen::Rdna3)); // RX 7600
-        assert_eq!(generation(0x73bf), Some(AmdGen::Rdna2)); // RX 6800 XT, 6900 XT
-        assert_eq!(generation(0x73a5), Some(AmdGen::Rdna2)); // RX 6950 XT
-        assert_eq!(generation(0x73df), Some(AmdGen::Rdna2)); // RX 6700 XT, 6750 XT
-        assert_eq!(generation(0x73ff), Some(AmdGen::Rdna2)); // RX 6600 XT
-        assert_eq!(generation(0x73ef), Some(AmdGen::Rdna2)); // RX 6650 XT
-        assert_eq!(generation(0x743f), Some(AmdGen::Rdna2)); // RX 6500 XT
-        assert_eq!(generation(0x731f), Some(AmdGen::Rdna1)); // RX 5700 XT
+        assert_eq!(generation(0x7550), Some(AmdGen::Gen9000)); // RX 9070 XT (#80: PCI 1002:7550)
+        assert_eq!(generation(0x7590), Some(AmdGen::Gen9000)); // RX 9060 XT
+        assert_eq!(generation(0x744c), Some(AmdGen::Gen7000)); // RX 7900 XTX
+        assert_eq!(generation(0x747e), Some(AmdGen::Gen7000)); // RX 7800 XT
+        assert_eq!(generation(0x7480), Some(AmdGen::Gen7000)); // RX 7600
+        assert_eq!(generation(0x73bf), Some(AmdGen::Gen6000)); // RX 6800 XT, 6900 XT
+        assert_eq!(generation(0x73a5), Some(AmdGen::Gen6000)); // RX 6950 XT
+        assert_eq!(generation(0x73df), Some(AmdGen::Gen6000)); // RX 6700 XT, 6750 XT
+        assert_eq!(generation(0x73ff), Some(AmdGen::Gen6000)); // RX 6600 XT
+        assert_eq!(generation(0x73ef), Some(AmdGen::Gen6000)); // RX 6650 XT
+        assert_eq!(generation(0x743f), Some(AmdGen::Gen6000)); // RX 6500 XT
+        assert_eq!(generation(0x731f), Some(AmdGen::Gen5000)); // RX 5700 XT
         // Integrated GPUs and ids the table does not know keep the driver rule.
         assert_eq!(generation(0x15bf), None); // Radeon 780M
         assert_eq!(generation(0x164e), None); // Ryzen 7000 desktop graphics
@@ -109,24 +109,24 @@ mod tests {
     #[test]
     fn rdna2_workarounds_by_card_then_driver() {
         // #80: an RX 9070 XT whose old driver offers no byte offset views keeps them off.
-        assert!(!rdna2_workarounds(Some(AmdGen::Rdna4), false));
-        assert!(!rdna2_workarounds(Some(AmdGen::Rdna4), true));
-        assert!(!rdna2_workarounds(Some(AmdGen::Rdna3), false));
+        assert!(!rdna2_workarounds(Some(AmdGen::Gen9000), false));
+        assert!(!rdna2_workarounds(Some(AmdGen::Gen9000), true));
+        assert!(!rdna2_workarounds(Some(AmdGen::Gen7000), false));
         // An RX 6000 card has them on, whatever its driver offers.
-        assert!(rdna2_workarounds(Some(AmdGen::Rdna2), false));
-        assert!(rdna2_workarounds(Some(AmdGen::Rdna2), true));
+        assert!(rdna2_workarounds(Some(AmdGen::Gen6000), false));
+        assert!(rdna2_workarounds(Some(AmdGen::Gen6000), true));
         // Unknown ids and RDNA 1: the driver rule, as before.
         assert!(rdna2_workarounds(None, false));
         assert!(!rdna2_workarounds(None, true));
-        assert!(rdna2_workarounds(Some(AmdGen::Rdna1), false));
+        assert!(rdna2_workarounds(Some(AmdGen::Gen5000), false));
     }
 
     #[test]
     fn old_driver_warned_on_rx7000_and_rx9000_only() {
-        assert!(driver_too_old(Some(AmdGen::Rdna4), false));
-        assert!(driver_too_old(Some(AmdGen::Rdna3), false));
-        assert!(!driver_too_old(Some(AmdGen::Rdna4), true));
-        assert!(!driver_too_old(Some(AmdGen::Rdna2), false));
+        assert!(driver_too_old(Some(AmdGen::Gen9000), false));
+        assert!(driver_too_old(Some(AmdGen::Gen7000), false));
+        assert!(!driver_too_old(Some(AmdGen::Gen9000), true));
+        assert!(!driver_too_old(Some(AmdGen::Gen6000), false));
         assert!(!driver_too_old(None, false));
     }
 

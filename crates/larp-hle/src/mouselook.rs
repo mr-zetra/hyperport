@@ -142,6 +142,7 @@ impl LookMotion {
 }
 
 static BASE: AtomicUsize = AtomicUsize::new(0);
+static SCREENS: AtomicUsize = AtomicUsize::new(0);
 static AFTER: AtomicUsize = AtomicUsize::new(0);
 static SENS_BITS: AtomicU32 = AtomicU32::new(0);
 static INVERT_Y: AtomicBool = AtomicBool::new(false);
@@ -193,13 +194,16 @@ pub fn installed() -> bool {
 /// `NativeAim` not off and the image (`blake3_hex`) is [`BUILD`]. Call
 /// before the title runs.
 pub fn install_for(blake3_hex: &str, base: usize) {
+    if blake3_hex == BUILD {
+        SCREENS.store(base, Ordering::Release);
+    } else {
+        SCREENS.store(0, Ordering::Release);
+        tracing::info!("mouse aiming: through the right stick (no look hook for this build)");
+        return;
+    }
     let Some(aim) = crate::modules::gameinput::aim_settings() else { return };
     if !aim.native {
         tracing::info!("mouse aiming: through the right stick (NativeAim = 0)");
-        return;
-    }
-    if blake3_hex != BUILD {
-        tracing::info!("mouse aiming: through the right stick (no look hook for this build)");
         return;
     }
     // SAFETY: the image of [`BUILD`] at `base`, before the title runs.
@@ -1062,7 +1066,19 @@ pub fn radial_wheel_active() -> bool {
 /// pause, no player yet, the pause or shop menu, a modal; `None` in the
 /// world (the weapon wheel included).
 pub fn menu_or_paused() -> Option<&'static str> {
-    let base = BASE.load(Ordering::Acquire);
+    menu_or_paused_at(BASE.load(Ordering::Acquire))
+}
+
+pub(crate) fn pad_screens_supported() -> bool {
+    SCREENS.load(Ordering::Acquire) != 0
+}
+
+pub(crate) fn pad_gameplay() -> bool {
+    let base = SCREENS.load(Ordering::Acquire);
+    base != 0 && menu_or_paused_at(base).is_none()
+}
+
+fn menu_or_paused_at(base: usize) -> Option<&'static str> {
     if base == 0 {
         return None;
     }

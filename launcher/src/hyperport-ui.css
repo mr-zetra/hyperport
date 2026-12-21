@@ -49,10 +49,11 @@
   height: 32px;
   object-fit: contain;
   flex: none;
-  border-radius: 7px;
-  border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--border));
-  background: color-mix(in srgb, var(--accent) 8%, var(--bg));
-  padding: 2px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--bg) 65%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--border));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 3px 10px rgba(0, 0, 0, 0.28);
+  padding: 4px;
 }
 
 .hp-brand-text {
@@ -482,6 +483,11 @@
 .credits-hero-logo {
   width: 46px;
   height: 46px;
+  padding: 6px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--border));
+  background: color-mix(in srgb, var(--bg) 72%, var(--surface));
+  box-shadow: var(--clay-inset);
   object-fit: contain;
   flex: none;
 }
@@ -698,13 +704,18 @@
   width: 40px;
   height: 40px;
   object-fit: contain;
-  border-radius: 6px;
+  border-radius: 8px;
   flex: none;
 }
 
 .hp-gta6-logo.sm {
-  width: 30px;
-  height: 30px;
+  width: 34px;
+  height: 34px;
+  padding: 4px;
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--border));
+  background: color-mix(in srgb, var(--bg) 72%, var(--surface));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
 }
 
 .hp-play-banner-copy {

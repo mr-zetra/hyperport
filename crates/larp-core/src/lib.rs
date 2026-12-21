@@ -6,10 +6,13 @@
 //! * [`logging`]: one tracing setup for all binaries.
 
 pub mod config;
+pub mod flight;
 pub mod logging;
 pub mod pad;
+pub mod phase;
 pub mod policy;
 pub mod switch;
+pub mod thread_policy;
 
 pub use config::{Config, default_launcher_root};
 pub use policy::{PolicyError, ensure_outside_game_dir, ensure_outside_repo};

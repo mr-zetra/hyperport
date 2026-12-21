@@ -128,10 +128,12 @@ pub const PROGRAMS: &[Program] = &[
 /// Hash of the title's built-in `CS_SkipComposite` stand-in, which binds a
 /// strict subset of `CS_Composite` (`8bdf68156179f2a0`) and copies unblurred
 /// scene color to `u7`.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const SKIP_COMPOSITE_HASH: &str = "0e0a8a266fe79a4a";
 
 /// Runtime action taken for a pipeline when Depth of Field is disabled.
 /// Purely runtime — never alters shader cache keys, PSO blob keys, or `LARP_SKIP_PIPELINES`.
+#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Action {
     /// Run normally even when DoF is disabled (non-DoF, `Role::AwareResolve`,
@@ -189,6 +191,7 @@ pub fn program(hash: &str) -> Option<&'static Program> {
 }
 
 /// Classifies the runtime DoF-off action for a pipeline's shader hashes.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn action_for_hashes<'a>(hashes: impl IntoIterator<Item = &'a str>, rt0_blend: bool) -> Action {
     let mut action = Action::Keep;
     for hash in hashes {

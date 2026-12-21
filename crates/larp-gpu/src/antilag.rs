@@ -116,7 +116,7 @@ pub fn status() -> String {
     if wanted == 0 {
         return String::new();
     }
-    if !larp_shader::emit::host_is_amd() {
+    if !crate::vendor::amd() {
         return "AMD Radeon cards only.".to_owned();
     }
     if crate::xefg::presents() {
@@ -230,7 +230,7 @@ fn give(wanted: u8) {
         return;
     }
     // Never looked for on another vendor's card, nor while it stays off.
-    let api = if on && larp_shader::emit::host_is_amd() { Some(API.get_or_init(load)) } else { API.get() };
+    let api = if on && crate::vendor::amd() { Some(API.get_or_init(load)) } else { API.get() };
     let active = match api {
         None => false,
         Some(Err(why)) => {

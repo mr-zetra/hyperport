@@ -89,21 +89,11 @@
 //   hit kind and barycentrics [I: the hit's alpha material for the cell].
 // - Site 2: whether a triangle was committed and its t; no structure memory is read.
 
-#include "ray_safe.hlsli"
-
 static uint _400;
 
-#include "ray_safe.hlsli"
-
 ByteAddressBuffer table_lists : register(t252, space1);
-#include "ray_safe.hlsli"
-
 ByteAddressBuffer view_shifts : register(t253, space1);
-#include "ray_safe.hlsli"
-
 ByteAddressBuffer view_strides : register(t255, space1);
-#include "ray_safe.hlsli"
-
 cbuffer _56_58 : register(b0, space0)
 {
     float4 _58_m0[4] : packoffset(c0);
@@ -111,14 +101,10 @@ cbuffer _56_58 : register(b0, space0)
 
 // The host top level of structure view 0 (table at root parameter 1, dword 24; sites 1, 2).
 uniform RaytracingAccelerationStructure _48 : register(t248, space1);
-#include "ray_safe.hlsli"
-
 SamplerState _61 : register(s0, space0);
 
 // The views the code takes from the view heap by index, typed as the translation's handles.
 Buffer<float4> heap_Buffer_float4(uint i) { Buffer<float4> r = ResourceDescriptorHeap[i]; return r; }
-#include "ray_safe.hlsli"
-
 ByteAddressBuffer heap_ByteAddressBuffer(uint i) { ByteAddressBuffer r = ResourceDescriptorHeap[i]; return r; }
 RWBuffer<float4> heap_RWBuffer_float4(uint i) { RWBuffer<float4> r = ResourceDescriptorHeap[i]; return r; }
 RWByteAddressBuffer heap_RWByteAddressBuffer(uint i) { RWByteAddressBuffer r = ResourceDescriptorHeap[i]; return r; }
@@ -126,14 +112,8 @@ RWTexture3D<float4> heap_RWTexture3D_float4(uint i) { RWTexture3D<float4> r = Re
 Texture1D<float4> heap_Texture1D_float4(uint i) { Texture1D<float4> r = ResourceDescriptorHeap[i]; return r; }
 Texture2D<float4> heap_Texture2D_float4(uint i) { Texture2D<float4> r = ResourceDescriptorHeap[i]; return r; }
 
-#include "ray_safe.hlsli"
-
 static uint3 gl_WorkGroupID;
-#include "ray_safe.hlsli"
-
 static uint gl_LocalInvocationIndex;
-#include "ray_safe.hlsli"
-
 struct SPIRV_Cross_Input
 {
     uint3 gl_WorkGroupID : SV_GroupID;
@@ -141,11 +121,7 @@ struct SPIRV_Cross_Input
 };
 
 groupshared uint _65[512];
-#include "ray_safe.hlsli"
-
 static RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> _736;
-#include "ray_safe.hlsli"
-
 static RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> _2265;
 
 uint spvTextureSize(Texture1D<float4> Tex, uint Level, out uint Param)
@@ -478,7 +454,7 @@ void comp_main()
                             {
                                 RayDesc _4ident = {float3(_438, _433, _444), 0.0f, float3(_662, _657, _601), _733};
                                 // Site 1 (console entry 0x520): structure view 0, flags RAY_FLAG_FORCE_NON_OPAQUE, mask 0x48; its candidate body runs in the Proceed() loop.
-                                _736.TraceRayInline(_48, 2u, 72u, ray_safe(_4ident));
+                                _736.TraceRayInline(_48, 2u, 72u, _4ident);
                             }
                             uint _773;
                             uint _775;
@@ -762,47 +738,31 @@ void comp_main()
                             uint _2735;
                             bool _2770;
                             {
-                                bool _810;
-                                float _811;
-                                bool _812;
-                                float _813;
-                                float _814;
-                                uint _815;
-                                uint _816;
-                                uint _817;
-                                uint _818;
+                                bool _810 = false;
+                                float _811 = 0.0f;
+                                bool _812 = false;
+                                float _813 = 0.0f;
+                                float _814 = 0.0f;
+                                uint _815 = 0u;
+                                uint _816 = 0u;
+                                uint _817 = 0u;
+                                uint _818 = 0u;
                                 if (_767)
                                 {
-                                    uint _796 = _736.CommittedStatus();
-                                    float _798 = _736.CommittedRayT();
-                                    bool _799 = _736.CommittedTriangleFrontFace();
-                                    float2 _801 = _736.CommittedTriangleBarycentrics();
-                                    float2 _803 = _736.CommittedTriangleBarycentrics();
-                                    uint _805 = _736.CommittedInstanceContributionToHitGroupIndex();
-                                    uint _806 = _736.CommittedInstanceIndex();
-                                    uint _807 = _736.CommittedGeometryIndex();
-                                    uint _809 = _736.CommittedPrimitiveIndex();
-                                    _810 = _796 == 1u;
-                                    _811 = _798;
-                                    _812 = _799;
-                                    _813 = _801.x;
-                                    _814 = _803.y;
-                                    _815 = _805;
-                                    _816 = _806;
-                                    _817 = _807 << 8u;
-                                    _818 = _809;
+                                    _810 = _736.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+                                    _811 = _736.CommittedRayT();
                                 }
-                                else
+                                [branch]
+                                if (_810)
                                 {
-                                    _810 = false;
-                                    _811 = 0.0f;
-                                    _812 = false;
-                                    _813 = 0.0f;
-                                    _814 = 0.0f;
-                                    _815 = 0u;
-                                    _816 = 0u;
-                                    _817 = 0u;
-                                    _818 = 0u;
+                                    float2 _801 = _736.CommittedTriangleBarycentrics();
+                                    _812 = _736.CommittedTriangleFrontFace();
+                                    _813 = _801.x;
+                                    _814 = _801.y;
+                                    _815 = _736.CommittedInstanceContributionToHitGroupIndex();
+                                    _816 = _736.CommittedInstanceIndex();
+                                    _817 = _736.CommittedGeometryIndex() << 8u;
+                                    _818 = _736.CommittedPrimitiveIndex();
                                 }
                                 uint _824 = _810 ? _817 : 0u;
                                 uint _828 = uint(_810);
@@ -1448,7 +1408,7 @@ void comp_main()
                         {
                             RayDesc _5ident = {float3(_438, _433, _444), 0.0f, float3(0.0f, 0.0f, 1.0f), _2264};
                             // Site 2 (console entry 0x2058): structure view 0, flags RAY_FLAG_CULL_BACK_FACING_TRIANGLES, mask 0x58; its candidate body runs in the Proceed() loop.
-                            _2265.TraceRayInline(_48, 16u, 88u, ray_safe(_5ident));
+                            _2265.TraceRayInline(_48, 16u, 88u, _5ident);
                         }
                         uint _2287;
                         uint _2289;

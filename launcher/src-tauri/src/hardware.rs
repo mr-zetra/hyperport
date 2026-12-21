@@ -7,9 +7,98 @@ pub struct Hardware {
     pub arch: String,
     pub vendor_id: Option<u32>,
     pub vram_bytes: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_height: Option<u32>,
     pub logical_cores: usize,
     pub os: String,
     pub driver: Option<String>,
+}
+
+pub(crate) fn ultrawide_display(ultrawide: bool, display: Option<(u32, u32)>) -> Option<(u32, u32)> {
+    display.filter(|(width, height)| {
+        ultrawide && (640..=7680).contains(width) && (360..=4320).contains(height)
+    })
+}
+
+pub(crate) fn auto_output(console: &str, ultrawide: bool, display: Option<(u32, u32)>) -> String {
+    match ultrawide_display(ultrawide, display) {
+        Some((width, height)) => format!("{width}x{height}"),
+        None => default_resolution(console, display).into(),
+    }
+}
+
+pub(crate) fn default_resolution(console: &str, display: Option<(u32, u32)>) -> &'static str {
+    let x = console == "series-x";
+    let Some((width, height)) = display else {
+        return if x { "3840x2160" } else { "1920x1080" };
+    };
+    let cap = if x { 3840 * 2400 } else { 2560 * 1440 };
+    crate::settings::SETTINGS
+        .iter()
+        .find(|def| def.key == "resolution")
+        .unwrap()
+        .choices
+        .iter()
+        .filter_map(|choice| {
+            let (w, h) = choice.text.split_once('x')?;
+            let (w, h) = (w.parse::<u32>().ok()?, h.parse::<u32>().ok()?);
+            let same_aspect = u64::from(w) * u64::from(height) == u64::from(h) * u64::from(width);
+            (w <= width && h <= height && w * h <= cap).then_some(((same_aspect, w * h), choice.text))
+        })
+        .max_by_key(|&(rank, _)| rank)
+        .map_or("1280x720", |(_, size)| size)
+}
+
+#[cfg(windows)]
+pub(crate) fn primary_display() -> Option<(u32, u32)> {
+    #[repr(C)]
+    struct DevModeW {
+        dm_device_name: [u16; 32],
+        dm_spec_version: u16,
+        dm_driver_version: u16,
+        dm_size: u16,
+        dm_driver_extra: u16,
+        dm_fields: u32,
+        _union: [u8; 16],
+        dm_color: i16,
+        dm_duplex: i16,
+        dm_y_resolution: i16,
+        dm_tt_option: i16,
+        dm_collate: i16,
+        dm_form_name: [u16; 32],
+        dm_log_pixels: u16,
+        dm_bits_per_pel: u32,
+        dm_pels_width: u32,
+        dm_pels_height: u32,
+        dm_display_flags: u32,
+        dm_display_frequency: u32,
+        dm_icm_method: u32,
+        dm_icm_intent: u32,
+        dm_media_type: u32,
+        dm_dither_type: u32,
+        dm_reserved1: u32,
+        dm_reserved2: u32,
+        dm_panning_width: u32,
+        dm_panning_height: u32,
+    }
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn EnumDisplaySettingsW(device_name: *const u16, mode_num: u32, dev_mode: *mut DevModeW) -> i32;
+    }
+    const ENUM_CURRENT_SETTINGS: u32 = u32::MAX;
+    let mut mode: DevModeW = unsafe { std::mem::zeroed() };
+    mode.dm_size = std::mem::size_of::<DevModeW>() as u16;
+    // SAFETY: EnumDisplaySettingsW writes current primary display dimensions into the sized struct.
+    let ok = unsafe { EnumDisplaySettingsW(std::ptr::null(), ENUM_CURRENT_SETTINGS, &mut mode) };
+    (ok != 0 && mode.dm_pels_width > 0 && mode.dm_pels_height > 0)
+        .then_some((mode.dm_pels_width, mode.dm_pels_height))
+}
+
+#[cfg(not(windows))]
+pub(crate) fn primary_display() -> Option<(u32, u32)> {
+    None
 }
 
 pub(crate) fn architecture(name: Option<&str>) -> String {
@@ -167,11 +256,14 @@ pub fn detect() -> Hardware {
         "Windows".into()
     };
     let arch = architecture(gpu.as_deref());
+    let display = primary_display();
     Hardware {
         gpu,
         arch,
         vendor_id,
         vram_bytes,
+        display_width: display.map(|(w, _)| w),
+        display_height: display.map(|(_, h)| h),
         logical_cores: std::thread::available_parallelism().map_or(1, usize::from),
         os,
         driver,
@@ -185,6 +277,8 @@ pub fn detect() -> Hardware {
         arch: "unknown".into(),
         vendor_id: None,
         vram_bytes: None,
+        display_width: None,
+        display_height: None,
         logical_cores: std::thread::available_parallelism().map_or(1, usize::from),
         os: std::env::consts::OS.to_owned(),
         driver: None,
@@ -213,5 +307,35 @@ mod tests {
             assert_eq!(architecture(Some(name)), arch, "{name}");
         }
         assert_eq!(architecture(None), "unknown");
+    }
+
+    #[test]
+    fn auto_resolution_respects_display_aspect_and_console_budget() {
+        for (display, s, x) in [
+            (None, "1920x1080", "3840x2160"),
+            (Some((3840, 2400)), "1920x1200", "3840x2400"),
+            (Some((3840, 2160)), "2560x1440", "3840x2160"),
+            (Some((3440, 1440)), "2560x1440", "3440x1440"),
+            (Some((2880, 1800)), "1920x1200", "2560x1600"),
+            (Some((1366, 768)), "1280x720", "1280x720"),
+            (Some((1024, 600)), "1280x720", "1280x720"),
+        ] {
+            assert_eq!(default_resolution("series-s", display), s);
+            assert_eq!(default_resolution("series-x", display), x);
+            assert_eq!(auto_output("series-s", false, display), s);
+            assert_eq!(auto_output("series-x", false, display), x);
+        }
+    }
+
+    #[test]
+    fn auto_ultrawide_output_is_the_display_size() {
+        for console in ["series-s", "series-x"] {
+            for (w, h) in [(3840, 1600), (5120, 2160), (5120, 1440), (3440, 1440), (2560, 1080), (1920, 1080)] {
+                assert_eq!(auto_output(console, true, Some((w, h))), format!("{w}x{h}"));
+            }
+            for display in [None, Some((7681, 2160)), Some((5120, 4321)), Some((639, 360)), Some((640, 359))] {
+                assert_eq!(auto_output(console, true, display), default_resolution(console, display));
+            }
+        }
     }
 }

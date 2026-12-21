@@ -46,24 +46,12 @@
 // Not established: how often the console's cap of 0xfffe node tests is reached for this pass's rays (it would
 // show as rays counted there and not here).
 
-#include "ray_safe.hlsli"
-
 static bool _3734;
-#include "ray_safe.hlsli"
-
 static uint _3772;
-#include "ray_safe.hlsli"
-
 static int _3866;
 
-#include "ray_safe.hlsli"
-
 ByteAddressBuffer table_lists : register(t252, space1);
-#include "ray_safe.hlsli"
-
 ByteAddressBuffer view_shifts : register(t253, space1);
-#include "ray_safe.hlsli"
-
 cbuffer _40_42 : register(b0, space0)
 {
     float4 _42_m0[3] : packoffset(c0);
@@ -71,25 +59,15 @@ cbuffer _40_42 : register(b0, space0)
 
 
 // The host top level of structure view 0 (the table at root parameter 1, dword 0; site 1).
-#include "ray_safe.hlsli"
-
 RaytracingAccelerationStructure scene0 : register(t248, space1);
 
 
 Buffer<float4> heap_Buffer_float4(uint i) { Buffer<float4> r = ResourceDescriptorHeap[i]; return r; }
-#include "ray_safe.hlsli"
-
 ByteAddressBuffer heap_ByteAddressBuffer(uint i) { ByteAddressBuffer r = ResourceDescriptorHeap[i]; return r; }
 RWByteAddressBuffer heap_RWByteAddressBuffer(uint i) { RWByteAddressBuffer r = ResourceDescriptorHeap[i]; return r; }
 
-#include "ray_safe.hlsli"
-
 static uint3 gl_WorkGroupID;
-#include "ray_safe.hlsli"
-
 static uint gl_LocalInvocationIndex;
-#include "ray_safe.hlsli"
-
 struct SPIRV_Cross_Input
 {
     uint3 gl_WorkGroupID : SV_GroupID;
@@ -370,13 +348,17 @@ void comp_main()
             {
                 RayDesc site1_ray = {site1_origin, site1_tmin, site1_direction, site1_tmax};
                 RayQuery<RAY_FLAG_CULL_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> site1_q;
-                site1_q.TraceRayInline(scene0, 128u, 213u, ray_safe(site1_ray));
+                site1_q.TraceRayInline(scene0, 128u, 213u, site1_ray);
                 while (site1_q.Proceed())
                 {
                 }
                 site1_hit = site1_q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
                 site1_t = site1_q.CommittedRayT();
-                site1_front = site1_q.CommittedTriangleFrontFace();
+                [branch]
+                if (site1_hit)
+                {
+                    site1_front = site1_q.CommittedTriangleFrontFace();
+                }
             }
             // v28 (committed triangle), v25 (t), v18 (hit kind, its value at E on a miss), v33 (count: 0).
             _288 = _287;

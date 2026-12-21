@@ -128,18 +128,10 @@
 // - Then (0x2ad4-0x2ae8) v17 = -1.0 where the index is 0x3ff or v21 == -1, else v20; a hit with v17 > 0 is projected
 //   to the screen and an image read there (0x2af8 onward) [I: screen-space colour of the reflected point].
 
-#include "ray_safe.hlsli"
-
 static uint _158;
 
-#include "ray_safe.hlsli"
-
 ByteAddressBuffer table_lists : register(t252, space1);
-#include "ray_safe.hlsli"
-
 ByteAddressBuffer view_shifts : register(t253, space1);
-#include "ray_safe.hlsli"
-
 cbuffer _40_42 : register(b0, space0)
 {
     float4 _42_m0[4] : packoffset(c0);
@@ -149,29 +141,17 @@ cbuffer _40_42 : register(b0, space0)
 uniform RaytracingAccelerationStructure _35 : register(t248, space1);
 // The host top level of structure view 1 (table at root parameter 1, dword 8; site 2).
 uniform RaytracingAccelerationStructure _36 : register(t249, space1);
-#include "ray_safe.hlsli"
-
 SamplerState _45 : register(s0, space0);
-#include "ray_safe.hlsli"
-
 SamplerState _46 : register(s1, space0);
 
 // The views the code takes from the view heap by index, typed as the translation's handles.
 Buffer<float4> heap_Buffer_float4(uint i) { Buffer<float4> r = ResourceDescriptorHeap[i]; return r; }
-#include "ray_safe.hlsli"
-
 ByteAddressBuffer heap_ByteAddressBuffer(uint i) { ByteAddressBuffer r = ResourceDescriptorHeap[i]; return r; }
 RWTexture2D<float4> heap_RWTexture2D_float4(uint i) { RWTexture2D<float4> r = ResourceDescriptorHeap[i]; return r; }
 Texture2D<float4> heap_Texture2D_float4(uint i) { Texture2D<float4> r = ResourceDescriptorHeap[i]; return r; }
 
-#include "ray_safe.hlsli"
-
 static uint3 gl_WorkGroupID;
-#include "ray_safe.hlsli"
-
 static uint gl_LocalInvocationIndex;
-#include "ray_safe.hlsli"
-
 struct SPIRV_Cross_Input
 {
     uint3 gl_WorkGroupID : SV_GroupID;
@@ -179,14 +159,8 @@ struct SPIRV_Cross_Input
 };
 
 groupshared uint _50[512];
-#include "ray_safe.hlsli"
-
 static RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> _1538;
-#include "ray_safe.hlsli"
-
 static RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> _1868;
-#include "ray_safe.hlsli"
-
 static RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> _1956;
 
 void comp_main()
@@ -862,7 +836,7 @@ void comp_main()
                                         {
                                             RayDesc _6ident = {float3(_1521, _1519, _1517), 0.0f, float3(_757, _767, _773), _1535};
                                             // Site 1 (console entry 0xb98): structure view 0, flags RAY_FLAG_CULL_BACK_FACING_TRIANGLES, mask 0xd8; its candidate body runs in the Proceed() loop; told by the diagnostics build's counters.
-                                            _1538.TraceRayInline(_35, 16u, 216u, ray_safe(_6ident));
+                                            _1538.TraceRayInline(_35, 16u, 216u, _6ident);
                                         }
                                         uint site1_count = 0u;
                                         uint site1_cap = 0u;
@@ -944,23 +918,18 @@ void comp_main()
                                         uint _2858;
                                         bool _2884;
                                         {
-                                            bool _1585;
-                                            float _1586;
-                                            uint _1587;
+                                            bool _1585 = false;
+                                            float _1586 = 0.0f;
+                                            uint _1587 = 0u;
                                             if (_1569)
                                             {
-                                                uint _1580 = _1538.CommittedStatus();
-                                                float _1582 = _1538.CommittedRayT();
-                                                uint _1583 = _1538.CommittedGeometryIndex();
-                                                _1585 = _1580 == 1u;
-                                                _1586 = _1582;
-                                                _1587 = _1583 << 8u;
+                                                _1585 = _1538.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+                                                _1586 = _1538.CommittedRayT();
                                             }
-                                            else
+                                            [branch]
+                                            if (_1585)
                                             {
-                                                _1585 = false;
-                                                _1586 = 0.0f;
-                                                _1587 = 0u;
+                                                _1587 = _1538.CommittedGeometryIndex() << 8u;
                                             }
                                             uint _1590 = uint(_1585);
                                             uint _1591 = _1585 ? asuint(_1586) : _1316;
@@ -1207,7 +1176,7 @@ void comp_main()
                                             {
                                                 RayDesc _7ident = {float3(_1845, _1844, _1843), 0.0f, float3(_757, _767, _773), _1867};
                                                 // Site 2 (console entry 0x1728): structure view 1, flags RAY_FLAG_CULL_BACK_FACING_TRIANGLES, mask 0xd8; its candidate body runs in the Proceed() loop.
-                                                _1868.TraceRayInline(_36, 16u, 216u, ray_safe(_7ident));
+                                                _1868.TraceRayInline(_36, 16u, 216u, _7ident);
                                             }
                                             uint site23_count = 0u;
                                             for (;;)
@@ -1285,23 +1254,18 @@ void comp_main()
                                             bool _2877;
                                             bool _2891;
                                             {
-                                                bool _1913;
-                                                float _1914;
-                                                uint _1915;
+                                                bool _1913 = false;
+                                                float _1914 = 0.0f;
+                                                uint _1915 = 0u;
                                                 if (_1899)
                                                 {
-                                                    uint _1908 = _1868.CommittedStatus();
-                                                    float _1910 = _1868.CommittedRayT();
-                                                    uint _1911 = _1868.CommittedGeometryIndex();
-                                                    _1913 = _1908 == 1u;
-                                                    _1914 = _1910;
-                                                    _1915 = _1911 << 8u;
+                                                    _1913 = _1868.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+                                                    _1914 = _1868.CommittedRayT();
                                                 }
-                                                else
+                                                [branch]
+                                                if (_1913)
                                                 {
-                                                    _1913 = false;
-                                                    _1914 = 0.0f;
-                                                    _1915 = 0u;
+                                                    _1915 = _1868.CommittedGeometryIndex() << 8u;
                                                 }
                                                 uint _1917 = _1913 ? _1915 : 0u;
                                                 uint _1918 = uint(_1913);
@@ -1353,7 +1317,7 @@ void comp_main()
                                                         {
                                                             RayDesc _8ident = {float3(_1944, _1945, _1946), 0.0f, float3(_757, _767, _773), _1941};
                                                             // Site 3 (console entry 0x2108): structure view 0, flags RAY_FLAG_CULL_BACK_FACING_TRIANGLES, mask 0xd8; its candidate body runs in the Proceed() loop; told by the diagnostics build's counters.
-                                                            _1956.TraceRayInline(_35, 16u, 216u, ray_safe(_8ident));
+                                                            _1956.TraceRayInline(_35, 16u, 216u, _8ident);
                                                         }
                                                         site23_count = 0u;
                                                         for (;;)
@@ -1432,23 +1396,18 @@ void comp_main()
                                                         uint _2819;
                                                         bool _2896;
                                                         {
-                                                            bool _1989;
-                                                            float _1990;
-                                                            uint _1991;
+                                                            bool _1989 = false;
+                                                            float _1990 = 0.0f;
+                                                            uint _1991 = 0u;
                                                             if (_1975)
                                                             {
-                                                                uint _1984 = _1956.CommittedStatus();
-                                                                float _1986 = _1956.CommittedRayT();
-                                                                uint _1987 = _1956.CommittedGeometryIndex();
-                                                                _1989 = _1984 == 1u;
-                                                                _1990 = _1986;
-                                                                _1991 = _1987 << 8u;
+                                                                _1989 = _1956.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+                                                                _1990 = _1956.CommittedRayT();
                                                             }
-                                                            else
+                                                            [branch]
+                                                            if (_1989)
                                                             {
-                                                                _1989 = false;
-                                                                _1990 = 0.0f;
-                                                                _1991 = 0u;
+                                                                _1991 = _1956.CommittedGeometryIndex() << 8u;
                                                             }
                                                             _2809 = uint(_1989);
                                                             _2811 = _1939;

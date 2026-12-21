@@ -231,6 +231,7 @@ fn replacements() {
     newest_include(&shaders, &mut include);
     let mut jobs = Vec::new();
     let mut failed: Vec<String> = Vec::new();
+    let mut expected_outputs = std::collections::BTreeSet::<String>::new();
     for path in &files {
         let (Some(name), Some(kind)) =
             (path.file_stem().and_then(|s| s.to_str()), path.extension().and_then(|e| e.to_str()))
@@ -246,7 +247,9 @@ fn replacements() {
         };
         let from = modified(path);
         if kind != "hlsl" {
-            let to = out.join(format!("{name}.{kind}"));
+            let file_name = format!("{name}.{kind}");
+            expected_outputs.insert(file_name.clone());
+            let to = out.join(&file_name);
             if modified(&to) < from
                 && let Err(e) = std::fs::copy(path, &to)
             {
@@ -255,7 +258,9 @@ fn replacements() {
             continue;
         }
         let fresh = |to: &Path| modified(to).is_some_and(|made| Some(made) >= from && Some(made) >= include);
-        let to = out.join(format!("{name}.dxil"));
+        let dxil_name = format!("{name}.dxil");
+        expected_outputs.insert(dxil_name.clone());
+        let to = out.join(&dxil_name);
         if !fresh(&to) {
             jobs.push((path.as_path(), to, profile, "-O3"));
         }
@@ -266,6 +271,18 @@ fn replacements() {
             let od = dir.join(format!("{name}.dxil"));
             if !fresh(&od) {
                 jobs.push((path.as_path(), od, profile, "-Od"));
+            }
+        }
+    }
+    // Prune stale outputs from removed sources so foreign .dxil warnings cannot trigger.
+    if let Ok(existing) = std::fs::read_dir(&out) {
+        for entry in existing.flatten() {
+            let path = entry.path();
+            if path.is_file()
+                && let Some(file_name) = path.file_name().and_then(|n| n.to_str())
+                && !expected_outputs.contains(file_name)
+            {
+                let _ = std::fs::remove_file(&path);
             }
         }
     }

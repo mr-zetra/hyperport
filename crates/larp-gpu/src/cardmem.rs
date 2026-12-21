@@ -43,12 +43,16 @@
 //! line ([`line`]).
 
 use std::sync::{Mutex, OnceLock};
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
 use crate::hostmem::Pool;
 
 pub(crate) mod placeline;
+mod observed;
+pub use observed::observe_settings;
+#[allow(unused_imports)]
+pub(crate) use observed::{observe_adapter, observed_vendor, vram_settings};
 
 /// What may be done with a pool's memory when the use nears the target
 /// (module comment), in the order it is done.
@@ -118,45 +122,32 @@ pub(crate) struct Figures {
     pub(crate) used: u64,
 }
 
-impl Figures {
-    /// What the layer aims to stay under: the budget less a thirty-second
-    /// of it, at least [`MARGIN_LEAST`].
-    /// (LarpCity PR #5691.)
-    pub(crate) fn target(&self) -> u64 {
-        self.budget.saturating_sub((self.budget / 32).max(MARGIN_LEAST))
+// Leave room for a map load and the first generated frames on resume.
+// The copy admission reserve separately accounts for resident SDK resources.
+fn fg_headroom(generated: u32) -> u64 {
+    match generated {
+        0 => 0,
+        n => (384 + 64 * u64::from(n - 1)) << 20,
     }
+}
 
-    /// Residency threshold used for proactive pressure, heap growth, and
-    /// spare-heap reclamation on tight-budget (`< 10 GiB`) cards so WDDM does
-    /// not spill `1+ GB` into shared system RAM before adaptive thinning engages.
-    pub(crate) fn residency_target(&self, upscaler: bool) -> u64 {
-        if self.budget >= SHARE_UNDER {
-            return self.target();
-        }
-        let margin = if upscaler {
-            (self.budget / 14).clamp(448 << 20, 640 << 20)
-        } else {
-            (self.budget / 20).clamp(320 << 20, 512 << 20)
-        };
-        self.budget.saturating_sub(margin).min(self.target())
+/// Keep the larger of a thirty-second of the budget and [`MARGIN_LEAST`]
+/// (LarpCity PR #5691), plus any frame generation headroom.
+fn target_for(budget: u64, headroom: u64) -> u64 {
+    budget.saturating_sub((budget / 32).max(MARGIN_LEAST)).saturating_sub(headroom)
+}
+
+impl Figures {
+    /// The usual margin plus burst room at the configured rate, even when
+    /// a menu temporarily stops generation. XeSS reports its SDK-clamped count.
+    pub(crate) fn target(&self) -> u64 {
+        let generated = crate::dlssfg::generated_each().max(crate::xefg::reserved_generated_each());
+        target_for(self.budget, fg_headroom(generated))
     }
 
     /// Respect a lower launch budget. A zero DXGI budget gives no usable limit.
     pub(crate) fn over_budget(&self) -> bool {
         self.budget != 0 && self.used > self.budget
-    }
-
-    /// Adapted from Testgithub-cpu's VODKA #1377. Keep the nearest band
-    /// whole within the margin. Past the budget, allow both near-band
-    /// drops as in VGLALALA's vodka-rdna 9cd83d07, even without refusals.
-    fn pressure_floor(&self) -> u32 {
-        if self.over_budget() {
-            MOST_PRESSURE
-        } else if self.budget != 0 && self.used > self.target() {
-            CARD_OVER_MOST
-        } else {
-            0
-        }
     }
 
     /// The free space the streamed textures' heaps are held at while the
@@ -183,7 +174,7 @@ const HELD: Duration = Duration::from_millis(50);
 
 /// The last look at the system: the frame and the time of it, what it
 /// gave, and the published texture and copy heap bytes then.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct Look {
     frame: u64,
     at: Option<Instant>,
@@ -192,51 +183,39 @@ struct Look {
     slabs: u64,
     placed: u64,
     over_since: Option<u64>,
-    governor: DynamicGovernor,
 }
 
-impl Default for Look {
-    fn default() -> Self {
-        Self {
-            frame: 0,
-            at: None,
-            figures: None,
-            heaps: 0,
-            slabs: 0,
-            placed: 0,
-            over_since: None,
-            governor: DynamicGovernor::new(),
-        }
-    }
+/// Looks taken since the start. Separate from [`LOOKS`], which the log line
+/// resets.
+static SAMPLE: AtomicU64 = AtomicU64::new(0);
+
+/// The id of the last shared look: tells a new one apart without taking
+/// [`LOOK`] on every texture release.
+pub(crate) fn sample_id() -> u64 {
+    SAMPLE.load(Relaxed)
 }
 
 static LOOK: Mutex<Look> = Mutex::new(Look {
-    frame: 0,
-    at: None,
-    figures: None,
-    heaps: 0,
-    slabs: 0,
-    placed: 0,
-    over_since: None,
-    governor: DynamicGovernor::new(),
+    frame: 0, at: None, figures: None, heaps: 0, slabs: 0, placed: 0, over_since: None,
 });
 
-/// The figures of this frame and the published texture/copy heap bytes at the
-/// look that gave them; the system is asked at the first call of a frame
-/// (and after [`HELD`] where none begins). `None`: the system reports none.
+/// The figures of this frame and the streamed textures' heaps' bytes at the
+/// look that gave them, plus copies admitted since. Ask the system on the
+/// first call of a frame and after [`HELD`] where none begins.
 fn look() -> Look {
-    let mut l = LOOK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let gov_change = refresh_look(&mut l);
-    let res = *l;
-    drop(l);
-    apply_governor_change(gov_change, res.figures);
-    res
+    *locked_look()
 }
 
-fn refresh_look(l: &mut Look) -> Option<(u32, u32, &'static str)> {
+fn locked_look() -> std::sync::MutexGuard<'static, Look> {
+    let mut l = LOOK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    refresh_look(&mut l);
+    l
+}
+
+fn refresh_look(l: &mut Look) {
     let frame = crate::frame::current();
     if l.at.is_some_and(|at| l.frame == frame && at.elapsed() < HELD) {
-        return None;
+        return;
     }
     // Only published slabs may be absorbed by this sample. Reservations
     // still in CreateHeap remain charged across a frame boundary.
@@ -244,51 +223,42 @@ fn refresh_look(l: &mut Look) -> Option<(u32, u32, &'static str)> {
     l.record(frame, fresh_figures());
     l.heaps = crate::texheap::bytes().map_or(0, |[heaps, _]| heaps);
     l.placed = 0;
-    let now = Instant::now();
-    l.at = Some(now);
+    l.at = Some(Instant::now());
+    SAMPLE.fetch_add(1, Relaxed);
     add(LOOKS, 1);
     if pressure_figures(l.figures).is_some_and(|f| f.used > f.target()) {
         add(LOOKS_OVER, 1);
     }
-    if dynamic_vram_enabled() {
-        l.governor.step(pressure_figures(l.figures), now)
-    } else {
-        None
-    }
 }
 
 /// A zero budget gives no pressure signal. Keep the raw sample for accounting.
-fn pressure_figures(card: Option<Figures>) -> Option<Figures> {
+pub(crate) fn pressure_figures(card: Option<Figures>) -> Option<Figures> {
     card.filter(|f| f.budget != 0)
 }
 
-fn apply_governor_change(gov_change: Option<(u32, u32, &'static str)>, figures: Option<Figures>) {
-    if let Some((old_stage, new_stage, reason)) = gov_change {
-        let (max_dim, tex_drop) = stage_policy(new_stage);
-        DYNAMIC_STAGE.store(new_stage, Relaxed);
-        AUTO_MAX_TEX_DIM.store(max_dim, Relaxed);
-        AUTO_TEXTURE_DROP.store(u64::from(tex_drop), Relaxed);
-        tracing::info!(
-            old_stage,
-            new_stage,
-            max_tex_dim = max_dim,
-            auto_texture_drop = tex_drop,
-            used_mb = figures.map_or(0, |f| f.used >> 20),
-            target_mb = figures.map_or(0, |f| f.target() >> 20),
-            budget_mb = figures.map_or(0, |f| f.budget >> 20),
-            "card memory: dynamic VRAM stage {old_stage} -> {new_stage} (max_tex_dim={max_dim}, drop=-{tex_drop}; {reason})"
-        );
-    }
+/// The system's local-memory budget as limited by the launch setting.
+pub(crate) fn effective_budget(system: u64) -> u64 {
+    capped_budget(system, ASKED.load(Relaxed))
+}
+
+fn capped_budget(system: u64, asked: u64) -> u64 {
+    if asked == 0 { system } else { system.min(asked) }
 }
 
 /// Sample after a large allocation without resetting this frame's placement accounting.
 pub(crate) fn fresh_figures() -> Option<Figures> {
-    let asked = ASKED.load(Relaxed);
     crate::host::host().and_then(|h| h.video_memory()).map(|[system, used, ..]| Figures {
-        budget: if asked == 0 { system } else { system.min(asked) },
+        budget: effective_budget(system),
         system,
         used,
     })
+}
+
+/// The figures with the id of the look that gave them, paired under
+/// [`LOOK`]. Includes a look taken by this call.
+pub(crate) fn sampled_figures() -> (u64, Option<Figures>) {
+    let l = locked_look();
+    (sample_id(), l.figures)
 }
 
 /// The card's memory as the layer goes by it this frame; `None`: the
@@ -304,145 +274,7 @@ pub(crate) fn figures() -> Option<Figures> {
 /// (`apps/larp` `hooks.rs` `stream_band`); the title then drops the
 /// levels through its own jobs and sets its own views. Textures loaded
 /// whole with their resource have no bands and keep every level.
-static USER_TEXTURE_DROP: AtomicU64 = AtomicU64::new(0);
-static AUTO_TEXTURE_DROP: AtomicU64 = AtomicU64::new(0);
-static AUTO_MAX_TEX_DIM: AtomicU32 = AtomicU32::new(0);
-static DYNAMIC_STAGE: AtomicU32 = AtomicU32::new(0);
-static DYNAMIC_VRAM_ON: OnceLock<bool> = OnceLock::new();
-
-const MAX_DYNAMIC_STAGE: u32 = 4;
-const SOFT_MAX_DYNAMIC_STAGE: u32 = 1;
-const HARD_OVER_BUDGET_HOLD: Duration = Duration::from_secs(2);
-const HARD_OVER_BUDGET_COOLDOWN: Duration = Duration::from_secs(4);
-const SOFT_OVER_TARGET_HOLD: Duration = Duration::from_secs(5);
-const SOFT_OVER_TARGET_COOLDOWN: Duration = Duration::from_secs(6);
-const RECOVERY_HOLD: Duration = Duration::from_secs(15);
-const RECOVERY_COOLDOWN: Duration = Duration::from_secs(10);
-const RECOVERY_MARGIN_MIN: u64 = 512 << 20;
-const RECOVERY_MARGIN_MAX: u64 = 1024 << 20;
-
-pub(crate) const fn stage_policy(stage: u32) -> (u32, u32) {
-    match stage {
-        0 => (0, 0),
-        1 => (2048, 0),
-        2 => (1024, 0),
-        3 => (1024, 1),
-        _ => (512, 2),
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
-struct DynamicGovernor {
-    stage: u32,
-    over_budget_since: Option<Instant>,
-    over_target_since: Option<Instant>,
-    under_recovery_since: Option<Instant>,
-    last_change: Option<Instant>,
-}
-
-impl DynamicGovernor {
-    const fn new() -> Self {
-        Self {
-            stage: 0,
-            over_budget_since: None,
-            over_target_since: None,
-            under_recovery_since: None,
-            last_change: None,
-        }
-    }
-
-    fn reset_sustained(&mut self) {
-        self.over_budget_since = None;
-        self.over_target_since = None;
-        self.under_recovery_since = None;
-    }
-
-    fn cooldown_elapsed(&self, now: Instant, cooldown: Duration) -> bool {
-        self.last_change
-            .is_none_or(|last| now.saturating_duration_since(last) >= cooldown)
-    }
-
-    fn step(&mut self, figures: Option<Figures>, now: Instant) -> Option<(u32, u32, &'static str)> {
-        let Some(f) = figures.filter(|f| f.budget > 0) else {
-            self.reset_sustained();
-            return None;
-        };
-
-        let target = f.target();
-        if f.used > f.budget {
-            self.under_recovery_since = None;
-            self.over_target_since.get_or_insert(now);
-            let since = *self.over_budget_since.get_or_insert(now);
-            if self.stage < MAX_DYNAMIC_STAGE
-                && now.saturating_duration_since(since) >= HARD_OVER_BUDGET_HOLD
-                && self.cooldown_elapsed(now, HARD_OVER_BUDGET_COOLDOWN)
-            {
-                let old = self.stage;
-                self.stage += 1;
-                self.reset_sustained();
-                self.last_change = Some(now);
-                return Some((old, self.stage, "over DXGI budget"));
-            }
-            return None;
-        }
-
-        if f.used > target {
-            self.over_budget_since = None;
-            self.under_recovery_since = None;
-            if self.stage >= SOFT_MAX_DYNAMIC_STAGE {
-                self.over_target_since = None;
-                return None;
-            }
-            let since = *self.over_target_since.get_or_insert(now);
-            if now.saturating_duration_since(since) >= SOFT_OVER_TARGET_HOLD
-                && self.cooldown_elapsed(now, SOFT_OVER_TARGET_COOLDOWN)
-            {
-                let old = self.stage;
-                self.stage += 1;
-                self.reset_sustained();
-                self.last_change = Some(now);
-                return Some((old, self.stage, "sustained over VRAM target"));
-            }
-            return None;
-        }
-
-        self.over_budget_since = None;
-        self.over_target_since = None;
-        let recovery_margin = (f.budget / 6).clamp(RECOVERY_MARGIN_MIN, RECOVERY_MARGIN_MAX);
-        if f.used.saturating_add(recovery_margin) <= f.budget {
-            if self.stage > 0 {
-                let since = *self.under_recovery_since.get_or_insert(now);
-                if now.saturating_duration_since(since) >= RECOVERY_HOLD
-                    && self.cooldown_elapsed(now, RECOVERY_COOLDOWN)
-                {
-                    let old = self.stage;
-                    self.stage -= 1;
-                    self.under_recovery_since = None;
-                    self.last_change = Some(now);
-                    return Some((old, self.stage, "VRAM headroom recovered"));
-                }
-            } else {
-                self.under_recovery_since = None;
-            }
-        } else {
-            self.under_recovery_since = None;
-        }
-        None
-    }
-}
-
-pub fn dynamic_vram_enabled() -> bool {
-    *DYNAMIC_VRAM_ON.get_or_init(|| crate::switch_on("LARP_DYNAMIC_VRAM"))
-}
-
-pub(crate) fn auto_max_tex_dim() -> u32 {
-    AUTO_MAX_TEX_DIM.load(Relaxed)
-}
-
-#[cfg(test)]
-pub(crate) fn auto_texture_drop() -> u32 {
-    AUTO_TEXTURE_DROP.load(Relaxed) as u32
-}
+static TEXTURE_DROP: AtomicU64 = AtomicU64::new(0);
 
 /// Whether the title's band choice is the layer's (`stream_band` placed).
 static TEXTURE_DROP_PLACED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -450,7 +282,7 @@ static TEXTURE_DROP_PLACED: std::sync::atomic::AtomicBool = std::sync::atomic::A
 /// The player's texture detail: `levels` below the title's choice.
 pub fn ask_texture_drop(levels: u32) {
     let levels = levels.min(MOST_TEXTURE_DROP);
-    if USER_TEXTURE_DROP.swap(u64::from(levels), Relaxed) != u64::from(levels) {
+    if TEXTURE_DROP.swap(u64::from(levels), Relaxed) != u64::from(levels) {
         tracing::info!("card memory: streamed textures {levels} levels below the title's choice");
     }
 }
@@ -459,17 +291,10 @@ pub fn ask_texture_drop(levels: u32) {
 /// coarsest stays.
 const MOST_TEXTURE_DROP: u32 = 2;
 
-fn combine_texture_drop(user: u64, auto: u64) -> u32 {
-    user.max(auto).min(u64::from(MOST_TEXTURE_DROP)) as u32
-}
-
 /// The levels below the title's choice; read at every band the title
-/// chooses (`max(user, auto)` clamped to `0..=2`).
+/// chooses.
 pub fn texture_drop() -> u32 {
-    combine_texture_drop(
-        USER_TEXTURE_DROP.load(Relaxed),
-        AUTO_TEXTURE_DROP.load(Relaxed),
-    )
+    TEXTURE_DROP.load(Relaxed) as u32
 }
 
 /// The levels below the title's choice for a texture the title put in
@@ -491,23 +316,18 @@ static BAND_CALLS: AtomicU64 = AtomicU64::new(0);
 /// the farthest bands first, the nearest last, so what is in front of the
 /// camera keeps its detail longest.
 ///
-/// | level | bands 0-1 (far) | band 2 | band 3 (near) |
-/// |-------|-----------------|--------|---------------|
-/// | 0     | 0               | 0      | 0             |
-/// | 1     | 1               | 0      | 0             |
-/// | 2     | 1               | 1      | 0             |
-/// | 3     | 2               | 1      | 1             |
-/// | 4     | 2               | 2      | 2             |
-/// (LarpCity PR #5691.)
+/// Each step changes the request by at most one mip per band. The
+/// stream_band hook saturates at band 0. Only emergency pressure takes
+/// two mips off band 3 (#1905).
 pub(crate) fn adaptive_drop(level: u32, band: u32) -> u32 {
-    let far = band <= 1;
-    match level {
-        0 => 0,
-        1 => u32::from(far),
-        2 => u32::from(band <= 2),
-        3 => 1 + u32::from(far),
-        _ => MOST_TEXTURE_DROP,
-    }
+    const DROPS: [[u32; 4]; MOST_PRESSURE as usize + 1] = [
+        [0, 0, 0, 0],
+        [1, 1, 0, 0],
+        [2, 1, 1, 0],
+        [3, 2, 1, 1],
+        [3, 2, 2, 2],
+    ];
+    DROPS[level.min(MOST_PRESSURE) as usize][band.min(3) as usize]
 }
 
 /// The streaming pressure: how far the streamed textures are thinned below
@@ -524,11 +344,13 @@ pub(crate) fn adaptive_drop(level: u32, band: u32) -> u32 {
 ///
 /// Stepped once a frame: up one level after [`RAISE_FRAMES`] frames in a row
 /// with refusals the elastic budget cannot absorb or below the card's
-/// [pressure floor](Figures::pressure_floor). Down one after a calm of
-/// [`LOWER_FRAMES`] frames (no refusals, the pool under nine tenths of its
-/// budget, pressure above the card's floor), the calm
-/// asked for doubling each time a lowering is undone soon after
-/// ([`BOUNCE_FRAMES`]), up to [`MOST_BOUNCES`] doublings. A card with room
+/// [pressure floor](Look::pressure_floor). Down one after a calm of
+/// [`LOWER_FRAMES`] frames without uncovered refusals above the card's
+/// floor. Emergency levels and pools at least 90% full need a valid
+/// card sample at or below target to recover. The calm doubles when a
+/// lowering is undone within its bounce window, up to [`MOST_BOUNCES`]
+/// doublings, and halves for each full window a lowering holds. Emergency
+/// levels use a longer window to cover sustained pressure. A card with room
 /// stays at level 0: nothing changes there.
 /// (LarpCity PR #5691.)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -539,8 +361,11 @@ pub(crate) struct Pressure {
     calm: u32,
     /// Lowerings undone soon after, which lengthen the calm asked for.
     bounces: u32,
-    /// Frames since the last lowering (saturating).
+    /// Frames since the last lowering (saturating); `u32::MAX` once it was
+    /// undone, or before the first.
     since_lower: u32,
+    /// Whether the last lowering stepped down from an emergency level.
+    lowered_emergency: bool,
 }
 
 /// One frame's figures for [`Pressure::step`].
@@ -551,17 +376,21 @@ pub(crate) struct Sample {
     pub(crate) refused: u64,
     /// The pool's use in thousandths of its budget.
     pub(crate) pool_milli: u64,
-    /// The level the card alone asks for, or zero without a usable budget.
-    pub(crate) card_floor: u32,
+    /// None without a usable budget. Only Some(0) confirms room to recover.
+    pub(crate) card_floor: Option<u32>,
 }
 
 pub(crate) const MOST_PRESSURE: u32 = 4;
-/// The most the card past its target but within budget asks for (far and middle
-/// bands thinned, the nearest whole).
-const CARD_OVER_MOST: u32 = 2;
+/// Keep the nearest band whole for short excursions into the margin.
+const CARD_OVER: u32 = 2;
+const EMERGENCY: u32 = 3;
+const SUSTAINED_FRAMES: u64 = 300;
 const RAISE_FRAMES: u32 = 8;
-const LOWER_FRAMES: u32 = 450;
+const LOWER_FRAMES: u32 = 150;
 const BOUNCE_FRAMES: u32 = 300;
+// Leaving level 3 resets the over-target streak. Returning on sustained
+// pressure takes SUSTAINED_FRAMES + RAISE_FRAMES - 1 frames (307).
+const EMERGENCY_BOUNCE_FRAMES: u32 = 600;
 const MOST_BOUNCES: u32 = 3;
 
 impl Default for Pressure {
@@ -572,21 +401,31 @@ impl Default for Pressure {
 
 impl Pressure {
     /// At level 0, with no lowering behind it.
-    const NEW: Pressure = Pressure { level: 0, hot: 0, calm: 0, bounces: 0, since_lower: u32::MAX };
+    const NEW: Pressure = Pressure {
+        level: 0, hot: 0, calm: 0, bounces: 0, since_lower: u32::MAX, lowered_emergency: false,
+    };
 
     /// Steps by one frame's figures; the new level if it changed.
     pub(crate) fn step(&mut self, s: Sample) -> Option<u32> {
         self.since_lower = self.since_lower.saturating_add(1);
-        // Use the same floor for raising and recovery. A return to the
-        // margin allows levels 4 and 3 to unwind while still holding 2.
-        let floor = if s.refused > 0 { MOST_PRESSURE } else { s.card_floor };
+        // The first raise undoes the last lowering. Use the same window for
+        // both decisions so an expired lowering cannot count on a later raise.
+        let bounce_frames = if self.lowered_emergency { EMERGENCY_BOUNCE_FRAMES } else { BOUNCE_FRAMES };
+        // The lowering held: ask for less calm again, at any level. A small
+        // card rarely reaches level 0.
+        if self.since_lower != u32::MAX && self.since_lower.is_multiple_of(bounce_frames) {
+            self.bounces = self.bounces.saturating_sub(1);
+        }
+        let floor = if s.refused > 0 { MOST_PRESSURE } else { s.card_floor.unwrap_or(0) };
         if self.level < floor {
             self.calm = 0;
             self.hot += 1;
             if self.hot >= RAISE_FRAMES {
                 self.hot = 0;
-                if self.since_lower <= BOUNCE_FRAMES {
+                if self.since_lower < bounce_frames {
                     self.bounces = (self.bounces + 1).min(MOST_BOUNCES);
+                    // One lowering is undone once, and earns no decay.
+                    self.since_lower = u32::MAX;
                 }
                 self.level += 1;
                 return Some(self.level);
@@ -594,18 +433,18 @@ impl Pressure {
             return None;
         }
         self.hot = 0;
-        if s.pool_milli >= 900 || self.level == floor {
+        // Avoid repeatedly restoring near mips while still inside the margin.
+        let needs_room = self.level >= EMERGENCY || s.pool_milli >= 900;
+        if self.level == floor || (needs_room && s.card_floor != Some(0)) {
             self.calm = 0;
             return None;
         }
         self.calm += 1;
         if self.level > 0 && self.calm >= LOWER_FRAMES << self.bounces {
             self.calm = 0;
+            self.lowered_emergency = self.level >= EMERGENCY;
             self.level -= 1;
             self.since_lower = 0;
-            if self.level == 0 {
-                self.bounces = self.bounces.saturating_sub(1);
-            }
             return Some(self.level);
         }
         None
@@ -624,6 +463,7 @@ static PRESSURE: Mutex<(Pressure, Refusals, BudgetWindow)> =
 /// Adapted from hodenbaer's VODKA #1201 (1d8e69f1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct BudgetWindow {
+    world: observed::Window,
     samples: u64,
     over_target: u64,
     at_budget: u64,
@@ -632,7 +472,7 @@ struct BudgetWindow {
 }
 
 impl BudgetWindow {
-    const EMPTY: Self = Self { samples: 0, over_target: 0, at_budget: 0, min_headroom_mb: None, refused: 0 };
+    const EMPTY: Self = Self { world: observed::Window::EMPTY, samples: 0, over_target: 0, at_budget: 0, min_headroom_mb: None, refused: 0 };
 
     fn observe(&mut self, frame: u64, card: Option<Figures>, refused: u64) -> Option<(Figures, Self)> {
         // Count all pool refusals, including ones the elastic budget can absorb.
@@ -682,7 +522,8 @@ pub(crate) fn pressure_tick(frame: u64) {
     if last == frame || PRESSURE_FRAME.compare_exchange(last, frame, Relaxed, Relaxed).is_err() {
         return;
     }
-    let card = figures();
+    let sample = look();
+    let card = sample.figures;
     // Only this function accesses PRESSURE, always by try_lock. Serialize
     // the sample and elastic step so two ticks cannot consume the same event.
     let Ok(mut g) = PRESSURE.try_lock() else { return };
@@ -691,9 +532,10 @@ pub(crate) fn pressure_tick(frame: u64) {
     let delta = seen.sample(budget_total, space_total);
     let refused = delta.budget.saturating_add(delta.space);
     // Without a usable budget, keep the pool size and count real refusals.
-    let next_budget = pressure_figures(card)
-        .and_then(|f| crate::pager::elastic_tick(f.used, texture_heap_room(), f.residency_target(upscaler_on()), delta.budget));
-    let card_floor = card.as_ref().map_or(0, Figures::pressure_floor);
+    let valid_card = pressure_figures(card);
+    let next_budget = valid_card
+        .and_then(|f| crate::pager::elastic_tick(f.used, texture_heap_room(), f.target(), delta.budget));
+    let card_floor = sample.pressure_floor();
     let pool_milli = if budget == 0 { 0 } else { (u128::from(used) * 1000 / u128::from(budget)) as u64 };
     let shortage = shortage(refused, delta.space, budget, next_budget);
     if let Some(level) = p.step(Sample { refused: shortage, pool_milli, card_floor }) {
@@ -704,15 +546,19 @@ pub(crate) fn pressure_tick(frame: u64) {
             budget_mb = budget >> 20,
             refused,
             shortage,
-            card_over = card_floor != 0,
-            card_over_budget = card_floor == MOST_PRESSURE,
+            card_over = card_floor.is_some_and(|floor| floor != 0),
+            card_over_budget = card_floor == Some(MOST_PRESSURE),
             "streaming pressure: far streamed textures thinned to level {level} of {MOST_PRESSURE} (0: as the title \
              chooses); the nearest keep their detail longest"
         );
     }
+    if let Some(f) = card {
+        window.world.sample(f, p.level);
+    }
     if let Some((f, interval)) = window.observe(frame, card, refused) {
         let level = p.level;
         drop(g);
+        interval.world.publish();
         summary(level, used, budget, refused, f, interval);
     }
 }
@@ -756,6 +602,12 @@ fn host_memory_mb() -> [Option<u64>; 4] {
     ]
 }
 
+// Includes holes and retained capacity. This is neither a placement limit
+// nor a pressure input. Keep this out of refresh_look and the LOOK lock.
+fn pool_free_mb(pools: crate::texheap::PoolBytes) -> [u64; 5] {
+    pools.map(|[heap, taken]| heap.saturating_sub(taken) >> 20)
+}
+
 /// The card's memory in one line, in every build: the use against the
 /// budget and target, the streamed textures' heaps and what they hold, the
 /// compaction (`crate::mips` `compact`), the pool and the pressure. The
@@ -763,9 +615,10 @@ fn host_memory_mb() -> [Option<u64>; 4] {
 /// (LarpCity PR #5691.)
 fn summary(level: u32, pool: u64, pool_budget: u64, refused: u64, f: Figures, interval: BudgetWindow) {
     let mb = |b: u64| b >> 20;
-    let (heaps, taken) = crate::texheap::blocks()
-        .zip(crate::texheap::bytes())
-        .map_or((0, 0), |([_, pooled, all], [_, taken])| (pooled, taken.saturating_sub(all.saturating_sub(pooled))));
+    let (heaps, taken, pool_free_mb) = crate::texheap::block_usage()
+        .map_or((0, 0, None), |([_, pooled, all, taken], pools)| {
+            (pooled, taken.saturating_sub(all.saturating_sub(pooled)), Some(pool_free_mb(pools)))
+        });
     let [moved, moved_bytes, dropped, no_room] = crate::mips::compacted();
     let a = crate::hostmem::now();
     let pools = a
@@ -775,17 +628,36 @@ fn summary(level: u32, pool: u64, pool_budget: u64, refused: u64, f: Figures, in
         .collect::<Vec<_>>()
         .join(", ");
     let free = mb(a.free[crate::hostmem::Place::Card as usize]);
+    let [placed_card_free_mb, placed_fixed_tiles_free_mb, placed_geometry_tiles_free_mb] =
+        crate::heaps::card_free_mb();
+    let (slab_live, slab_kept) = crate::ownedslab::stats();
+    let rt = crate::rt::memory();
     #[cfg(windows)]
     let [ram_mb, committed_mb, pc_ram_free_mb, pc_commit_free_mb] = host_memory_mb();
     #[cfg(not(windows))]
     let [ram_mb, committed_mb, pc_ram_free_mb, pc_commit_free_mb] = [None::<u64>; 4];
+    let [live, placed_count, placed, held_count, held] = crate::resource::texture_memory_summary();
+    let [idle_lowered, idle_raised, idle_max_us] = crate::resource::priority_counts();
     tracing::info!(
         pools = %pools,
+        idle_lowered,
+        idle_raised,
+        idle_max_us,
+        host_textures_mb = mb(live),
+        placed_textures = placed_count,
+        placed_textures_mb = mb(placed),
+        evicted_held = held_count,
+        evicted_held_mb = mb(held),
         ram_mb,
         committed_mb,
         pc_ram_free_mb,
         pc_commit_free_mb,
         free_in_layer_heaps_mb = free,
+        placed_card_free_mb,
+        placed_fixed_tiles_free_mb,
+        placed_geometry_tiles_free_mb,
+        pool_free_mb = ?pool_free_mb,
+        pool_order = "medium,targets,4KiB,large,huge",
         card_mb = mb(f.used),
         budget_mb = mb(f.budget),
         target_mb = mb(f.target()),
@@ -808,8 +680,31 @@ fn summary(level: u32, pool: u64, pool_budget: u64, refused: u64, f: Figures, in
         // (Each host pipeline's code lies in the card's memory in no pool:
         // what the driver holds grows with them.)
         pipelines = { let [made, loaded, ..] = crate::pipeline::host_counts(); made + loaded },
+        // Logical copies overlap their physical heaps. Never add these gauges.
+        copies_owned_mb = mb(crate::shadow::owned_copies()[1] + crate::shadow::uploaded_copies()[1]),
+        copies_mapped_win_mb = mb(crate::shadow::MAPPED[0].load(Relaxed)),
+        copies_slab_live_mb = mb(slab_live),
+        copies_slab_kept_mb = mb(slab_kept),
+        rt_slabs = mb(rt.slabs),
+        rt_leased = mb(rt.leased),
+        rt_slab_count = rt.slab_count,
+        rt_own_slabs = rt.own_slabs,
+        rt_title_in_slabs = mb(rt.title_in_slabs),
+        rt_positions_held = mb(rt.positions_held),
+        rt_positions_used = mb(rt.positions_used),
+        rt_blocks_held = mb(rt.blocks_held),
+        rt_transient = mb(rt.transient),
+        rt_live_tables = mb(rt.live_tables),
+        compact_unread = rt.compact_unread,
+        title_compacted = rt.title_compacted,
+        prebuilt_compacted = rt.prebuilt_compacted,
+        compacted_from_mb = mb(rt.compacted_from),
+        compacted_to_mb = mb(rt.compacted_to),
+        compactions_abandoned = rt.compactions_abandoned,
         "card memory summary"
     );
+    // LARP_LOG_STREAM_PRESSURE=1 adds placement counters to the regular
+    // pressure diagnostics without changing the pressure policy.
     #[cfg(feature = "diagnostics")]
     placeline::pressure_log::summary();
 }
@@ -837,26 +732,13 @@ pub fn texture_drop_status() -> String {
 /// Price both texture and DEFAULT copy heap growth since the DXGI sample.
 /// Published and in-flight slab capacity are counted once in reserved().
 pub(crate) fn may_grow(bytes: u64) -> bool {
-    may_grow_after(
-        look(),
-        crate::texheap::bytes().map(|[heaps, _]| heaps),
-        crate::ownedslab::reserved(),
-        bytes,
-        upscaler_on(),
-    )
+    may_grow_after(look(), crate::texheap::bytes().map(|[heaps, _]| heaps), crate::ownedslab::reserved(), bytes)
 }
 
-/// [`may_grow`] given the look, the texture heaps' bytes now, and published + in-flight slab bytes.
-fn may_grow_after(
-    l: Look,
-    heaps: Option<u64>,
-    slabs: u64,
-    bytes: u64,
-    upscaler: bool,
-) -> bool {
+fn may_grow_after(l: Look, heaps: Option<u64>, slabs: u64, bytes: u64) -> bool {
     let Some(f) = l.figures else { return true };
     let grown = heaps.map_or(0, |heaps| heaps.saturating_sub(l.heaps));
-    fits_growth(f.residency_target(upscaler), f.used, l.placed, grown, slabs.saturating_sub(l.slabs), bytes)
+    fits_growth(f.target(), f.used, l.placed, grown, slabs.saturating_sub(l.slabs), bytes)
 }
 
 fn fits_growth(target: u64, used: u64, placed: u64, grown: u64, slabs: u64, bytes: u64) -> bool {
@@ -873,19 +755,13 @@ fn fits_growth(target: u64, used: u64, placed: u64, grown: u64, slabs: u64, byte
 /// counted with the use: a load makes many copies between two looks.
 pub(crate) fn may_place(bytes: u64) -> bool {
     let mut look = LOOK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let gov_change = refresh_look(&mut look);
-    let figures = look.figures;
-    let allowed = match figures {
-        Some(f) if bytes > look.room(f) => false,
-        Some(_) => {
-            look.placed += bytes;
-            true
-        }
-        None => true,
-    };
-    drop(look);
-    apply_governor_change(gov_change, figures);
-    allowed
+    refresh_look(&mut look);
+    let Some(f) = look.figures else { return true };
+    if bytes > look.room(f) {
+        return false;
+    }
+    look.placed += bytes;
+    true
 }
 
 impl Look {
@@ -902,6 +778,20 @@ impl Look {
         self.figures = figures;
     }
 
+    /// Adapted from Testgithub-cpu's VODKA #1377 and VGLALALA's vodka-rdna
+    /// 9cd83d07. Only a real budget overrun asks for level 4 without refusals.
+    fn pressure_floor(&self) -> Option<u32> {
+        let f = pressure_figures(self.figures)?;
+        if f.over_budget() {
+            return Some(MOST_PRESSURE);
+        }
+        Some(match self.over_since {
+            Some(first) if self.frame.saturating_sub(first) >= SUSTAINED_FRAMES - 1 => EMERGENCY,
+            Some(_) => CARD_OVER,
+            None => 0,
+        })
+    }
+
     fn demote_due(&self, pending: u64, force: bool) -> bool {
         let Some(f) = pressure_figures(self.figures) else { return false };
         let sustained = self.over_since.is_some_and(|first| self.frame.saturating_sub(first) >= 2);
@@ -912,36 +802,62 @@ impl Look {
 
     fn room(&self, f: Figures) -> u64 {
         static RESERVE: std::sync::LazyLock<Option<u64>> = std::sync::LazyLock::new(|| {
-            std::env::var("LARP_COPY_ADMIT_RESERVE_MB")
-                .ok()?
-                .trim()
-                .parse::<u64>()
-                .ok()
+            std::env::var("LARP_COPY_ADMIT_RESERVE_MB").ok()?.trim().parse::<u64>().ok()
                 .map(|mib| mib.saturating_mul(1 << 20))
         });
-        let upscaler = upscaler_on();
-        let cap = copy_placement_cap(f.budget, upscaler, *RESERVE);
+        // Keep the configured floor through loading and pauses. Only stack
+        // reserves for live features, reading published state under LOOK.
+        let cap = if RESERVE.is_some() {
+            copy_placement_cap(f.budget, upscaler_on(), 0, *RESERVE)
+        } else {
+            let rr = crate::dlss::rr_resident();
+            let fg = crate::dlssfg::reserved_generated_each().max(crate::xefg::reserved_generated_each());
+            let features = feature_reserve_bytes(rr, crate::dlss::nr::reserve_active(), fg, crate::framewarp::reserve_active());
+            copy_placement_cap(f.budget, upscaler_on() || crate::xefg::presents(), features, None)
+        };
         let slabs = crate::ownedslab::reserved().saturating_sub(self.slabs);
         cap.saturating_sub(f.used).saturating_sub(self.placed).saturating_sub(slabs)
     }
 }
 
+const NR_ROOM: u64 = 768 << 20;
+const FG_BASE_ROOM: u64 = 512 << 20;
+const FG_EXTRA_FRAME_ROOM: u64 = 128 << 20;
+const FRAME_WARP_ROOM: u64 = 256 << 20;
+
+/// Combined VRAM reserve for initialized NGX/Streamline/XeFG/Frame Warp
+/// features whose internal runtime allocations are outside `hostmem` pools.
+/// Stacked features add up (e.g. RR + NR + 4x MFG + Frame Warp = 2,304 MiB)
+/// while idle/off runs reserve 0 bytes.
+fn feature_reserve_bytes(rr: bool, nr: bool, fg_generated_each: u32, frame_warp: bool) -> u64 {
+    let mut reserve = 0u64;
+    if rr {
+        reserve += UPSCALER_ROOM;
+    }
+    if nr {
+        reserve += NR_ROOM;
+    }
+    if fg_generated_each > 0 {
+        let extra = u64::from(fg_generated_each.saturating_sub(1).min(2));
+        reserve += FG_BASE_ROOM + extra * FG_EXTRA_FRAME_ROOM;
+    }
+    if frame_warp {
+        reserve += FRAME_WARP_ROOM;
+    }
+    reserve
+}
+
 /// Keep the placement reserve separate from texture pressure and compaction.
 /// An explicit zero restores the original cap, including its RR/FG allowance.
-fn copy_placement_cap(budget: u64, upscaler: bool, reserve: Option<u64>) -> u64 {
+fn copy_placement_cap(budget: u64, upscaler: bool, features: u64, reserve: Option<u64>) -> u64 {
     let room = match reserve {
         Some(0) => return placement_cap(budget, upscaler),
         Some(bytes) => bytes,
-        None if budget >= SHARE_UNDER => 0,
-        None if upscaler => 768 << 20,
-        None => 512 << 20,
+        None if budget >= SHARE_UNDER => features,
+        None if upscaler => features.max(768 << 20),
+        None => features.max(512 << 20),
     };
     (budget / 10 * 8).saturating_sub(room).max(budget / 2)
-}
-
-#[allow(dead_code)]
-fn placement_room_since(f: Figures, placed: u64, upscaler: bool) -> u64 {
-    placement_cap(f.budget, upscaler).saturating_sub(f.used.saturating_add(placed))
 }
 
 /// Nonblocking recheck for the shadow owner. The caller owns the mode
@@ -967,7 +883,7 @@ pub(crate) fn note_demotion(frame: u64) {
 /// a frame held, and the runtimes' own share is not reported.
 const UPSCALER_ROOM: u64 = 512 << 20;
 
-/// The use the copies placed on the card may bring the card's to: four
+/// The legacy placement limit, still used for texture compaction: four
 /// fifths of the budget, less [`UPSCALER_ROOM`] on a card under
 /// [`SHARE_UNDER`] with Ray Reconstruction or frame generation on. A copy
 /// past it is placed in the PC's memory, which costs reads over the bus;
@@ -979,12 +895,12 @@ fn placement_cap(budget: u64, upscaler: bool) -> u64 {
 
 /// Whether Ray Reconstruction or frame generation is on, so takes card
 /// memory of its own ([`placement_cap`]).
-pub(crate) fn upscaler_on() -> bool {
-    crate::rr::ready() || crate::dlssfg::generated_each() > 0 || crate::xefg::presents()
+fn upscaler_on() -> bool {
+    crate::rr::ready() || crate::dlssfg::generated_each() > 0
 }
 
 /// Start checking for stranded texture memory once sampled use passes the
-/// copy placement cap, or sooner if the card is within 256 MiB of its target.
+/// legacy placement cap, or sooner if the card is within 256 MiB of its target.
 /// A copy can still spill earlier because [`may_place`] also counts the
 /// request and placements since the sample. Adapted from Arkenoz's VODKA #1008.
 pub(crate) fn compaction_threshold(f: Figures) -> u64 {
@@ -997,12 +913,8 @@ pub(crate) fn compaction_threshold_for(f: Figures, upscaler: bool) -> u64 {
 
 fn placement_room() -> u64 {
     let mut look = LOOK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let gov_change = refresh_look(&mut look);
-    let figures = look.figures;
-    let room = figures.map_or(0, |f| look.room(f));
-    drop(look);
-    apply_governor_change(gov_change, figures);
-    room
+    refresh_look(&mut look);
+    look.figures.map_or(0, |f| look.room(f))
 }
 
 /// Whether the host copies of the title's alias pool share memory as the
@@ -1017,23 +929,24 @@ pub(crate) fn share_pool() -> bool {
             Ok("0") => Some(false),
             _ => None,
         });
-    // By the first figures there are, and then for the run: the budget
+    // By the first usable figures, and then for the run: the budget
     // moves while the title runs, and a pool laid out is not taken apart.
-    static BY_BUDGET: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    ASKED.unwrap_or_else(|| match BY_BUDGET.get() {
-        Some(&share) => share,
-        None => figures().is_some_and(|f| *BY_BUDGET.get_or_init(|| f.budget < SHARE_UNDER)),
-    })
+    static BY_BUDGET: OnceLock<bool> = OnceLock::new();
+    ASKED.unwrap_or_else(|| cached_tight_budget(&BY_BUDGET, figures))
 }
 
 /// Whether the card's budget is under [`SHARE_UNDER`] (e.g. 8 GB GPUs),
 /// independent of `LARP_ALIAS_SHARE`: used to pick smaller streamed-texture
 /// pool blocks to curb heap slack and WDDM paging near the VRAM budget.
 pub(crate) fn tight_budget() -> bool {
-    static TIGHT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    match TIGHT.get() {
+    static TIGHT: OnceLock<bool> = OnceLock::new();
+    cached_tight_budget(&TIGHT, figures)
+}
+
+fn cached_tight_budget(cache: &OnceLock<bool>, sample: impl FnOnce() -> Option<Figures>) -> bool {
+    match cache.get() {
         Some(&tight) => tight,
-        None => figures().is_some_and(|f| *TIGHT.get_or_init(|| f.budget < SHARE_UNDER)),
+        None => pressure_figures(sample()).is_some_and(|f| *cache.get_or_init(|| f.budget < SHARE_UNDER)),
     }
 }
 
@@ -1128,6 +1041,14 @@ pub(crate) fn line(a: &crate::hostmem::Account, kept: u64) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn pool_free_space_preserves_all_five_indices_and_saturates() {
+        let mib = 1 << 20;
+        let pools = [[2 * mib, 1], [4 * mib, 2 * mib], [3 * mib, 0], [mib, mib + 1], [7 * mib, 2 * mib]];
+        assert_eq!(pool_free_mb(pools), [1, 2, 3, 0, 5]);
+        assert_eq!(pool_free_mb([[0, 0]; 5]), [0; 5]);
+    }
+
     const GIB: u64 = 1 << 30;
     /// A Series S-like budget: what the system gives an 8 GB card.
     const EIGHT_GB_BUDGET: u64 = 71 * GIB / 10;
@@ -1143,6 +1064,29 @@ mod tests {
     }
 
     #[test]
+    fn launch_cap_can_only_lower_a_known_budget() {
+        assert_eq!(capped_budget(0, 7 * GIB), 0);
+        assert_eq!(capped_budget(14 * GIB, 0), 14 * GIB);
+        assert_eq!(capped_budget(14 * GIB, 7 * GIB), 7 * GIB);
+        assert_eq!(capped_budget(7 * GIB, 14 * GIB), 7 * GIB);
+    }
+
+    #[test]
+    fn caches_only_the_first_usable_budget() {
+        let roomy = Figures { budget: 14 * GIB, system: 14 * GIB, used: 4 * GIB };
+        let unknown = Figures { budget: 0, system: 0, ..roomy };
+        let tight = Figures { budget: 7 * GIB, system: 7 * GIB, ..roomy };
+        for (initial, expected) in [(roomy, false), (tight, true)] {
+            let cache = OnceLock::new();
+            assert!(!cached_tight_budget(&cache, || None));
+            assert!(!cached_tight_budget(&cache, || Some(unknown)));
+            assert_eq!(cache.get(), None);
+            assert_eq!(cached_tight_budget(&cache, || Some(initial)), expected);
+            assert_eq!(cached_tight_budget(&cache, || panic!("valid budget already latched")), expected);
+        }
+    }
+
+    #[test]
     fn growth_counts_copies_since_sample() {
         assert!(fits_growth(100, 70, 10, 15, 0, 5));
         assert!(!fits_growth(100, 70, 10, 15, 0, 6));
@@ -1153,31 +1097,30 @@ mod tests {
     #[test]
     fn heap_growth_check_counts_copies_admitted_since_the_look() {
         let f = Figures { budget: 8 * GIB, system: 8 * GIB, used: 6 * GIB };
-        let room = f.residency_target(false) - f.used;
+        let room = f.target() - f.used;
         // 64 MiB of heap growth since the look, and copies admitted since.
         let grown = 64 << 20;
         let at_look = GIB;
         let heaps = Some(at_look + grown);
         let mut l = Look { figures: Some(f), heaps: at_look, ..Look::default() };
-        assert!(may_grow_after(l, heaps, 0, room - grown, false));
+        assert!(may_grow_after(l, heaps, 0, room - grown));
         l.placed = 1;
-        assert!(!may_grow_after(l, heaps, 0, room - grown, false));
-        assert!(may_grow_after(l, heaps, 0, room - grown - 1, false));
-        // No figures: the system reports none, so growth is allowed.
-        assert!(may_grow_after(Look::default(), heaps, u64::MAX, u64::MAX, false));
+        assert!(!may_grow_after(l, heaps, 0, room - grown));
+        assert!(may_grow_after(l, heaps, 0, room - grown - 1));
+        assert!(may_grow_after(Look::default(), heaps, u64::MAX, u64::MAX));
     }
 
     #[test]
     fn slab_growth_and_in_flight_capacity_are_priced_once() {
         let slab = 16 << 20;
         let mut f = Figures { budget: 8 * GIB, system: 8 * GIB, used: 0 };
-        f.used = f.residency_target(false) - slab - 3;
+        f.used = f.target() - slab - 3;
         let l = Look { figures: Some(f), slabs: GIB, heaps: GIB, placed: 1, ..Look::default() };
-        assert!(may_grow_after(l, Some(GIB + 2), GIB, slab, false));
-        assert!(!may_grow_after(l, Some(GIB + 2), GIB + slab, slab, false));
-        assert!(may_grow_after(l, Some(GIB + 2), GIB + slab, 0, false));
-        assert!(!may_grow_after(l, Some(GIB + 2), GIB + slab, 1, false));
-        assert!(may_grow_after(l, Some(GIB + 2), 0, slab, false));
+        assert!(may_grow_after(l, Some(GIB + 2), GIB, slab));
+        assert!(!may_grow_after(l, Some(GIB + 2), GIB + slab, slab));
+        assert!(may_grow_after(l, Some(GIB + 2), GIB + slab, 0));
+        assert!(!may_grow_after(l, Some(GIB + 2), GIB + slab, 1));
+        assert!(may_grow_after(l, Some(GIB + 2), 0, slab));
     }
 
     #[cfg(windows)]
@@ -1228,21 +1171,8 @@ mod tests {
         let upscaled = placement_cap(EIGHT_GB_BUDGET, true);
         assert_eq!(plain, EIGHT_GB_BUDGET / 10 * 8, "with neither on, as before");
         assert_eq!(plain - upscaled, UPSCALER_ROOM);
-        let f = Figures { budget: EIGHT_GB_BUDGET, system: EIGHT_GB_BUDGET, used: 4 * GIB };
-        assert_eq!(placement_room_since(f, 0, true), upscaled - 4 * GIB);
-        assert_eq!(placement_room_since(f, 0, false), plain - 4 * GIB);
-        // A placement that fits under four fifths but eats the upscaler's room is refused.
-        let f = Figures { used: upscaled, ..f };
-        assert_eq!(placement_room_since(f, 0, true), 0);
-        assert!(placement_room_since(f, 0, false) >= UPSCALER_ROOM);
-    }
-
-    #[test]
-    fn cards_with_room_place_as_before_with_the_upscaler_on() {
-        for budget in [SHARE_UNDER, 15 * GIB, 16 * GIB, 22 * GIB, 24 * GIB] {
-            assert_eq!(placement_cap(budget, true), budget / 10 * 8, "budget {} MB", budget >> 20);
-            assert_eq!(placement_cap(budget, false), budget / 10 * 8);
-        }
+        assert_eq!(copy_placement_cap(EIGHT_GB_BUDGET, true, 0, Some(0)), upscaled);
+        assert_eq!(copy_placement_cap(EIGHT_GB_BUDGET, false, 0, Some(0)), plain);
     }
 
     #[test]
@@ -1277,15 +1207,64 @@ mod tests {
                 let tight = budget < SHARE_UNDER;
                 let reserve = if !tight { 0 } else if upscaler { 768 << 20 } else { 512 << 20 };
                 let legacy = base - if tight && upscaler { UPSCALER_ROOM } else { 0 };
-                assert_eq!(copy_placement_cap(budget, upscaler, None), base - reserve);
-                assert_eq!(copy_placement_cap(budget, upscaler, Some(0)), legacy);
-                assert_eq!(copy_placement_cap(budget, upscaler, Some(u64::MAX)), budget / 2);
-                assert_eq!(copy_placement_cap(budget, upscaler, Some(1 << 20)), base - (1 << 20));
+                assert_eq!(copy_placement_cap(budget, upscaler, 0, None), base - reserve);
+                assert_eq!(copy_placement_cap(budget, upscaler, 0, Some(0)), legacy);
+                assert_eq!(copy_placement_cap(budget, upscaler, 0, Some(u64::MAX)), budget / 2);
+                assert_eq!(copy_placement_cap(budget, upscaler, 0, Some(1 << 20)), base - (1 << 20));
                 assert_eq!(compaction_threshold_for(f, upscaler), legacy);
                 assert_eq!(f.target(), budget - budget / 32);
             }
         }
-        assert_eq!(copy_placement_cap(GIB, true, None), GIB / 2);
+        assert_eq!(copy_placement_cap(GIB, true, 0, None), GIB / 2);
+    }
+
+    #[test]
+    fn eight_gb_copy_floor_survives_loading_before_rr_or_fg_initializes() {
+        let base = EIGHT_GB_BUDGET / 10 * 8;
+        let idle = feature_reserve_bytes(false, false, 0, false);
+        assert_eq!(copy_placement_cap(EIGHT_GB_BUDGET, true, idle, None), base - (768 << 20));
+        assert_eq!(copy_placement_cap(EIGHT_GB_BUDGET, false, idle, None), base - (512 << 20));
+    }
+
+    #[test]
+    fn feature_reserve_scales_across_stacked_ngx_and_fg_features() {
+        assert_eq!(feature_reserve_bytes(false, false, 0, false), 0);
+        assert_eq!(feature_reserve_bytes(true, false, 0, false), 512 << 20);
+        assert_eq!(feature_reserve_bytes(false, true, 0, false), 768 << 20);
+        assert_eq!(feature_reserve_bytes(false, false, 1, false), 512 << 20);
+        assert_eq!(feature_reserve_bytes(false, false, 2, false), 640 << 20);
+        assert_eq!(feature_reserve_bytes(false, false, 3, false), 768 << 20);
+        assert_eq!(feature_reserve_bytes(false, false, 0, true), 256 << 20);
+        // Stacked RR + NR + 4x MFG + Frame Warp reserves 2,304 MiB.
+        assert_eq!(feature_reserve_bytes(true, true, 3, true), 2304 << 20);
+    }
+
+    #[test]
+    fn feature_reserve_applies_to_12gb_and_16gb_cards_and_respects_floor_and_env() {
+        let stacked = feature_reserve_bytes(true, true, 3, true);
+        for budget in [11 * GIB, 15 * GIB, 16 * GIB, 24 * GIB] {
+            let base = budget / 10 * 8;
+            assert_eq!(copy_placement_cap(budget, false, 0, None), base);
+            assert_eq!(copy_placement_cap(budget, true, stacked, None), base - stacked);
+            // Explicit LARP_COPY_ADMIT_RESERVE_MB=0 restores stock placement_cap.
+            assert_eq!(copy_placement_cap(budget, true, stacked, Some(0)), base);
+            assert_eq!(
+                copy_placement_cap(budget, true, stacked, Some(1024 << 20)),
+                base - (1024 << 20)
+            );
+        }
+        // Tight cards keep at least the 512 / 768 MiB floor and clamp at budget / 2.
+        let small = 6 * GIB;
+        assert_eq!(copy_placement_cap(small, false, 256 << 20, None), small / 10 * 8 - (512 << 20));
+        assert_eq!(copy_placement_cap(small, true, stacked, None), small / 2);
+    }
+
+    #[test]
+    fn cards_with_room_place_as_before_with_the_upscaler_on() {
+        for budget in [SHARE_UNDER, 15 * GIB, 16 * GIB, 22 * GIB, 24 * GIB] {
+            assert_eq!(placement_cap(budget, true), budget / 10 * 8, "budget {} MB", budget >> 20);
+            assert_eq!(placement_cap(budget, false), budget / 10 * 8);
+        }
     }
 
     #[test]
@@ -1313,9 +1292,15 @@ mod tests {
     }
 
     // LarpCity PR #5691: the streaming pressure.
-    const PRESSED: Sample = Sample { refused: 1000, pool_milli: 1000, card_floor: 0 };
-    const CALM: Sample = Sample { refused: 0, pool_milli: 700, card_floor: 0 };
-    const OVER_TARGET: Sample = Sample { card_floor: CARD_OVER_MOST, ..CALM };
+    const PRESSED: Sample = Sample { refused: 1000, pool_milli: 1000, card_floor: Some(0) };
+    const CALM: Sample = Sample { refused: 0, pool_milli: 700, card_floor: Some(0) };
+    const OVER_TARGET: Sample = Sample { card_floor: Some(CARD_OVER), ..CALM };
+
+    fn first_floor(f: Figures) -> Option<u32> {
+        let mut look = Look::default();
+        look.record(1, Some(f));
+        look.pressure_floor()
+    }
 
     fn run(p: &mut Pressure, s: Sample, frames: u32) -> Vec<u32> {
         (0..frames).filter_map(|_| p.step(s)).collect()
@@ -1323,21 +1308,26 @@ mod tests {
 
     #[test]
     fn far_bands_are_thinned_first_and_the_nearest_last() {
-        for level in 0..=MOST_PRESSURE {
-            for band in 0..3 {
-                assert!(adaptive_drop(level, band) >= adaptive_drop(level, band + 1), "level {level} band {band}");
-            }
-            if level < MOST_PRESSURE {
-                for band in 0..=3 {
-                    assert!(adaptive_drop(level, band) <= adaptive_drop(level + 1, band));
+        let bands = [0_u32, 1, 2, 3];
+        for (level, expected, effective) in [
+            (0, [0, 0, 0, 0], [0, 1, 2, 3]),
+            (1, [1, 1, 0, 0], [0, 0, 2, 3]),
+            (2, [2, 1, 1, 0], [0, 0, 1, 3]),
+            (3, [3, 2, 1, 1], [0, 0, 1, 2]),
+            (4, [3, 2, 2, 2], [0, 0, 0, 1]),
+        ] {
+            let drops = bands.map(|band| adaptive_drop(level, band));
+            assert_eq!(drops, expected, "level {level}");
+            assert!(drops.windows(2).all(|pair| pair[0].abs_diff(pair[1]) <= 1));
+            if level > 0 {
+                for band in bands {
+                    let previous = adaptive_drop(level - 1, band);
+                    assert!((previous..=previous + 1).contains(&drops[band as usize]));
                 }
             }
+            // Mirror stream_band's saturating subtraction at the call site.
+            assert_eq!(bands.map(|band| band.saturating_sub(drops[band as usize])), effective);
         }
-        assert_eq!((0..=3).map(|b| adaptive_drop(0, b)).collect::<Vec<_>>(), [0, 0, 0, 0]);
-        assert_eq!((0..=3).map(|b| adaptive_drop(1, b)).collect::<Vec<_>>(), [1, 1, 0, 0]);
-        assert_eq!((0..=3).map(|b| adaptive_drop(2, b)).collect::<Vec<_>>(), [1, 1, 1, 0]);
-        assert_eq!((0..=3).map(|b| adaptive_drop(3, b)).collect::<Vec<_>>(), [2, 2, 1, 1]);
-        assert_eq!((0..=3).map(|b| adaptive_drop(MOST_PRESSURE, b)).collect::<Vec<_>>(), [2, 2, 2, 2]);
     }
 
     #[test]
@@ -1391,8 +1381,8 @@ mod tests {
         assert_eq!(mixed, 2);
         assert_eq!(run(&mut p, Sample { refused: mixed, ..PRESSED }, RAISE_FRAMES), [1]);
         let covered = shortage(102, 0, 4 * GIB, Some(4 * GIB + (32 << 20)));
-        let over = Sample { refused: covered, card_floor: CARD_OVER_MOST, ..PRESSED };
-        assert_eq!(run(&mut p, over, RAISE_FRAMES * MOST_PRESSURE), [CARD_OVER_MOST]);
+        let over = Sample { refused: covered, card_floor: Some(CARD_OVER), ..PRESSED };
+        assert_eq!(run(&mut p, over, RAISE_FRAMES * MOST_PRESSURE), [CARD_OVER]);
     }
 
     #[test]
@@ -1401,13 +1391,61 @@ mod tests {
         assert_eq!(run(&mut p, PRESSED, RAISE_FRAMES * MOST_PRESSURE), [1, 2, 3, 4]);
         // Held at the most.
         assert!(run(&mut p, PRESSED, 1000).is_empty());
-        // A full pool that takes what it asks for holds the level.
-        assert!(run(&mut p, Sample { pool_milli: 990, ..CALM }, 10_000).is_empty());
+        // Without a usable card budget a full pool still holds the level.
+        assert!(run(&mut p, Sample { pool_milli: 990, card_floor: None, ..CALM }, 10_000).is_empty());
         assert_eq!(run(&mut p, CALM, LOWER_FRAMES - 1), Vec::<u32>::new());
         assert_eq!(run(&mut p, CALM, 1), [3]);
         // The card past its target presses as refusals do.
         let mut q = Pressure::default();
         assert_eq!(run(&mut q, OVER_TARGET, RAISE_FRAMES), [1]);
+    }
+
+    #[test]
+    fn a_busy_pool_recovers_every_150_calm_frames_at_or_below_target() {
+        let card = Figures { budget: EIGHT_GB_BUDGET, system: EIGHT_GB_BUDGET, used: 0 };
+        let sample = |used| Sample {
+            pool_milli: 920,
+            card_floor: first_floor(Figures { used, ..card }),
+            ..CALM
+        };
+        for used in [card.target(), card.target() - 1] {
+            let mut p = Pressure::default();
+            assert_eq!(run(&mut p, sample(card.budget + 1), RAISE_FRAMES * MOST_PRESSURE), [1, 2, 3, 4]);
+            assert_eq!(adaptive_drop(p.level, 3), 2);
+            assert!(run(&mut p, sample(card.target() + 1), 600).is_empty());
+            for (level, near_drop) in [(3, 1), (2, 0), (1, 0), (0, 0)] {
+                assert!(run(&mut p, sample(used), 149).is_empty());
+                assert_eq!(p.step(sample(used)), Some(level));
+                assert_eq!(adaptive_drop(p.level, 3), near_drop);
+            }
+        }
+    }
+
+    #[test]
+    fn fg_headroom_lowers_the_target_only() {
+        let budget = 10_837 << 20;
+        let plain = target_for(budget, fg_headroom(0));
+        assert_eq!(plain, budget - budget / 32);
+        assert_eq!(plain >> 20, 10_498);
+        for (generated, mib) in [(1, 384), (2, 448), (3, 512)] {
+            let headroom = fg_headroom(generated);
+            assert_eq!(headroom, mib << 20);
+            assert_eq!(target_for(budget, headroom), plain - headroom);
+            assert_eq!(target_for(256 << 20, headroom), 0);
+        }
+        assert_eq!(target_for(budget, fg_headroom(1)) >> 20, 10_114);
+        let f = Figures { budget, system: budget, used: budget };
+        assert!(!f.over_budget());
+        assert!(Figures { used: budget + 1, ..f }.over_budget());
+    }
+
+    #[test]
+    fn map_step_fits_with_fg() {
+        let budget = 10_837 << 20;
+        // Level-2 hover, opening the map, then resuming generation.
+        let burst = (290 + 176 + 104) << 20;
+        assert!(target_for(budget, 0) + burst > budget);
+        assert!(target_for(budget, fg_headroom(1)) + burst <= budget);
     }
 
     #[test]
@@ -1422,21 +1460,99 @@ mod tests {
     }
 
     #[test]
-    fn the_card_past_its_target_thins_far_bands_only_and_holds() {
+    fn sustained_over_target_reaches_level_3_without_crossing_budget() {
+        let mut look = Look::default();
         let mut p = Pressure::default();
-        // Raised to the card's most and held there, however long.
-        assert_eq!(run(&mut p, OVER_TARGET, 100_000), (1..=CARD_OVER_MOST).collect::<Vec<_>>());
-        // Refusals raise past it; the card past its target alone then
-        // lowers back to its most, not below.
-        let hot = Sample { refused: 5, pool_milli: 1000, ..OVER_TARGET };
-        assert_eq!(run(&mut p, hot, RAISE_FRAMES * 2), [3, 4]);
-        let levels = run(&mut p, OVER_TARGET, 1_000_000);
-        assert_eq!(levels.last(), Some(&CARD_OVER_MOST));
-        assert!(levels.iter().all(|&l| l >= CARD_OVER_MOST));
+        let budget = 10_837 << 20;
+        let mut f = Figures { budget, system: budget, used: 0 };
+        f.used = f.target() + 1;
+        assert!(!f.over_budget());
+        // A skipped frame breaks the streak. Repeated samples do not advance it.
+        look.record(1, Some(f));
+        for elapsed in 0..(SUSTAINED_FRAMES + 100) {
+            let frame = 3 + elapsed;
+            look.record(frame, Some(f));
+            look.record(frame, Some(f));
+            let floor = look.pressure_floor();
+            assert_eq!(floor, Some(if elapsed < 299 { 2 } else { 3 }));
+            p.step(Sample { card_floor: floor, ..CALM });
+            if elapsed == 298 {
+                assert_eq!(p.level, 2);
+            }
+        }
+        assert_eq!(p.level, 3);
+        look.record(look.frame + 1, Some(Figures { used: f.target(), ..f }));
+        assert_eq!(look.pressure_floor(), Some(0));
+        look.record(look.frame + 1, Some(f));
+        assert_eq!(look.pressure_floor(), Some(2));
     }
 
     #[test]
-    fn only_usage_past_a_valid_budget_can_thin_near_bands_without_refusals() {
+    fn sustained_level_3_reraise_damps_instead_of_cycling() {
+        // The first emergency sample also counts as the first hot frame.
+        let reraise = SUSTAINED_FRAMES as u32 - 1 + RAISE_FRAMES;
+        assert_eq!(reraise, 307);
+        let mut p = Pressure { level: 3, ..Pressure::default() };
+        let mut look = Look::default();
+        let mut f = Figures { budget: 8 * GIB, system: 8 * GIB, used: 0 };
+        f.used = f.target() + 1;
+        assert_eq!(run(&mut p, CALM, LOWER_FRAMES), [2]);
+        for bounce in 1..=2 {
+            look.record(look.frame + 1, Some(Figures { used: f.target(), ..f }));
+            assert_eq!(look.pressure_floor(), Some(0));
+            for frame in 1..=reraise {
+                look.record(look.frame + 1, Some(f));
+                let sample = Sample { card_floor: look.pressure_floor(), ..CALM };
+                assert_eq!(p.step(sample), (frame == reraise).then_some(3));
+            }
+            assert_eq!(p.bounces, bounce);
+            assert!(run(&mut p, CALM, (LOWER_FRAMES << bounce) - 1).is_empty());
+            assert_eq!(p.step(CALM), Some(2));
+        }
+
+        // #3040: a 2 -> 1 lowering held this long loses its previous bounce.
+        let mut p = Pressure { level: 2, bounces: 1, ..Pressure::default() };
+        assert_eq!(run(&mut p, CALM, LOWER_FRAMES * 2), [1]);
+        let hold = Sample { card_floor: None, ..FULL };
+        assert!(run(&mut p, hold, reraise - RAISE_FRAMES).is_empty());
+        assert_eq!(p.bounces, 1);
+        assert_eq!(run(&mut p, OVER_TARGET, RAISE_FRAMES), [2]);
+        assert_eq!(p.bounces, 0);
+        assert_eq!(run(&mut p, CALM, LOWER_FRAMES), [1]);
+    }
+
+    #[test]
+    fn emergency_levels_hold_inside_the_margin() {
+        for level in [3, 4] {
+            let mut p = Pressure::default();
+            run(&mut p, PRESSED, RAISE_FRAMES * level);
+            assert_eq!(p.level, level);
+            for card_floor in [Some(2), Some(3), None] {
+                assert!(run(&mut p, Sample { card_floor, ..CALM }, LOWER_FRAMES * 2).is_empty());
+            }
+            assert!(run(&mut p, CALM, LOWER_FRAMES - 1).is_empty());
+            assert_eq!(p.step(CALM), Some(level - 1));
+        }
+    }
+
+    #[test]
+    fn levels_up_to_2_still_decay_as_3040() {
+        for level in [1, 2] {
+            for (pool_milli, card_floor, recovers) in [
+                (899, None, true),
+                (900, None, false),
+                (950, Some(0), true),
+            ] {
+                let mut p = Pressure { level, ..Pressure::default() };
+                let sample = Sample { pool_milli, card_floor, ..CALM };
+                assert!(run(&mut p, sample, LOWER_FRAMES - 1).is_empty());
+                assert_eq!(p.step(sample), recovers.then_some(level - 1));
+            }
+        }
+    }
+
+    #[test]
+    fn only_usage_past_a_valid_budget_immediately_requests_emergency_pressure() {
         for budget in [EIGHT_GB_BUDGET, 16 * GIB] {
             let f = Figures { budget, system: budget, used: 0 };
             for (used, floor) in [
@@ -1446,27 +1562,27 @@ mod tests {
                 (budget, 2),
                 (budget + 1, 4),
             ] {
-                assert_eq!(Figures { used, ..f }.pressure_floor(), floor);
+                assert_eq!(first_floor(Figures { used, ..f }), Some(floor));
             }
         }
-        assert_eq!(Figures { budget: 0, system: 0, used: GIB }.pressure_floor(), 0);
+        assert_eq!(first_floor(Figures { budget: 0, system: 0, used: GIB }), None);
     }
 
     #[test]
-    fn sustained_card_overruns_raise_to_four_then_recover_through_the_margin() {
+    fn sustained_card_overruns_raise_to_four_then_recover_at_target() {
         // #1905: both the moving DXGI budget and a lower launch cap.
         for (budget, used) in [(6629_u64, 6813_u64), (5800, 6377)] {
             let f = Figures { budget: budget << 20, system: 6629 << 20, used: used << 20 };
-            let over = Sample { card_floor: f.pressure_floor(), ..CALM };
+            let over = Sample { card_floor: first_floor(f), ..CALM };
             let mut p = Pressure::default();
             for level in 1..=4 {
                 assert!(run(&mut p, over, RAISE_FRAMES - 1).is_empty());
                 assert_eq!(p.step(over), Some(level));
             }
             assert!(run(&mut p, over, 10_000).is_empty());
-            let margin = Sample { card_floor: Figures { used: f.budget, ..f }.pressure_floor(), ..CALM };
-            assert_eq!(run(&mut p, margin, LOWER_FRAMES * 3), [3, 2]);
-            assert_eq!(run(&mut p, CALM, LOWER_FRAMES * 2), [1, 0]);
+            let margin = Sample { card_floor: first_floor(Figures { used: f.budget, ..f }), ..CALM };
+            assert!(run(&mut p, margin, LOWER_FRAMES * 3).is_empty());
+            assert_eq!(run(&mut p, CALM, LOWER_FRAMES * 4), [3, 2, 1, 0]);
         }
     }
 
@@ -1474,19 +1590,19 @@ mod tests {
     fn brief_budget_crossings_reset_the_raise_and_recovery_timers() {
         let mut p = Pressure::default();
         assert_eq!(run(&mut p, OVER_TARGET, RAISE_FRAMES * 2), [1, 2]);
-        let over = Sample { card_floor: MOST_PRESSURE, ..CALM };
+        let over = Sample { card_floor: Some(MOST_PRESSURE), ..CALM };
         for _ in 0..10 {
             assert!(run(&mut p, over, RAISE_FRAMES - 1).is_empty());
             assert_eq!(p.step(OVER_TARGET), None);
         }
         assert_eq!(run(&mut p, over, RAISE_FRAMES * 2), [3, 4]);
-        assert!(run(&mut p, OVER_TARGET, LOWER_FRAMES - 1).is_empty());
-        assert_eq!(p.step(over), None);
-        assert!(run(&mut p, OVER_TARGET, LOWER_FRAMES - 1).is_empty());
-        assert_eq!(p.step(OVER_TARGET), Some(3));
+        assert!(run(&mut p, CALM, LOWER_FRAMES - 1).is_empty());
+        assert_eq!(p.step(OVER_TARGET), None);
+        assert!(run(&mut p, CALM, LOWER_FRAMES - 1).is_empty());
+        assert_eq!(p.step(CALM), Some(3));
         assert_eq!(run(&mut p, over, RAISE_FRAMES), [4]);
-        assert!(run(&mut p, OVER_TARGET, LOWER_FRAMES * 2 - 1).is_empty());
-        assert_eq!(p.step(OVER_TARGET), Some(3));
+        assert!(run(&mut p, CALM, LOWER_FRAMES * 2 - 1).is_empty());
+        assert_eq!(p.step(CALM), Some(3));
     }
 
     #[test]
@@ -1508,58 +1624,75 @@ mod tests {
         assert!(p.bounces <= MOST_BOUNCES);
     }
 
-    #[test]
-    fn stage_policy_and_texture_drop_combining() {
-        assert_eq!(stage_policy(0), (0, 0));
-        assert_eq!(stage_policy(1), (2048, 0));
-        assert_eq!(stage_policy(2), (1024, 0));
-        assert_eq!(stage_policy(3), (1024, 1));
-        assert_eq!(stage_policy(4), (512, 2));
+    /// At the most pressure with the longest calm asked for: every lowering
+    /// so far was undone at once.
+    fn bounced() -> Pressure {
+        let mut p = Pressure::default();
+        run(&mut p, PRESSED, RAISE_FRAMES * MOST_PRESSURE);
+        for _ in 0..MOST_BOUNCES {
+            while p.step(CALM).is_none() {}
+            run(&mut p, PRESSED, RAISE_FRAMES);
+        }
+        assert_eq!((p.level, p.bounces), (MOST_PRESSURE, MOST_BOUNCES));
+        p
+    }
 
-        assert_eq!(combine_texture_drop(1, 2), 2);
-        assert_eq!(combine_texture_drop(99, 0), MOST_TEXTURE_DROP);
-        ask_texture_drop(1);
-        AUTO_TEXTURE_DROP.store(2, Relaxed);
-        assert_eq!(auto_texture_drop(), 2);
-        assert_eq!(texture_drop(), 2);
-        USER_TEXTURE_DROP.store(0, Relaxed);
-        AUTO_TEXTURE_DROP.store(0, Relaxed);
+    /// A full pool with nothing refused; `card_floor` says what the card reports.
+    const FULL: Sample = Sample { refused: 0, pool_milli: 950, card_floor: Some(0) };
+
+    #[test]
+    fn a_full_pool_with_confirmed_room_recovers_faster_as_lowerings_hold() {
+        let mut p = bounced();
+        // Both emergency lowerings need 600 frames to lose a bounce.
+        // After leaving level 2 the ordinary 300-frame window applies again.
+        for (level, calm) in [(3, 1200), (2, 600), (1, 600), (0, 300)] {
+            assert!(run(&mut p, FULL, calm - 1).is_empty());
+            assert_eq!(p.step(FULL), Some(level));
+        }
+        assert_eq!(p.bounces, 0);
     }
 
     #[test]
-    fn dynamic_governor_hysteresis_caps_soft_pressure_and_recovers() {
-        let mut gov = DynamicGovernor::new();
-        let t0 = Instant::now();
-        let budget = 8 * GIB;
-        let fig = |used| Some(Figures { budget, system: budget, used });
-        let target = Figures { budget, system: budget, used: 0 }.target();
-        let over_target = fig(target + (64 << 20));
-        let over_budget = fig(budget + (64 << 20));
-        let neutral = fig(target - (128 << 20));
-        let recovered = fig(budget - (1100 << 20));
+    fn a_full_pool_without_telemetry_holds_the_level() {
+        let unknown = Sample { card_floor: None, ..FULL };
+        let mut p = bounced();
+        assert!(run(&mut p, unknown, 10_000).is_empty());
+        // No lowering has held, so nothing decays either.
+        assert_eq!((p.level, p.bounces), (MOST_PRESSURE, MOST_BOUNCES));
+        // Part of the way down, losing the telemetry holds it there.
+        assert_eq!(run(&mut p, FULL, LOWER_FRAMES << MOST_BOUNCES), [3]);
+        assert!(run(&mut p, unknown, 10_000).is_empty());
+        assert_eq!(p.level, 3);
+        // Calm counts from when room is confirmed again.
+        assert!(run(&mut p, FULL, LOWER_FRAMES - 1).is_empty());
+        assert_eq!(p.step(FULL), Some(2));
+    }
 
-        assert_eq!(gov.step(over_target, t0), None);
-        assert_eq!(gov.step(over_target, t0 + Duration::from_secs(5)), Some((0, 1, "sustained over VRAM target")));
-        assert_eq!(gov.step(over_target, t0 + Duration::from_secs(35)), None);
-        assert_eq!(gov.stage, SOFT_MAX_DYNAMIC_STAGE);
+    #[test]
+    fn fresh_refusals_stop_a_full_pools_recovery() {
+        let refusing = Sample { refused: 1, ..FULL };
+        // Soon after a lowering they undo it: back up, the longest calm again.
+        let mut p = bounced();
+        assert_eq!(run(&mut p, FULL, LOWER_FRAMES << MOST_BOUNCES), [3]);
+        assert_eq!(run(&mut p, refusing, RAISE_FRAMES), [4]);
+        assert_eq!(p.bounces, MOST_BOUNCES);
+        assert!(run(&mut p, FULL, (LOWER_FRAMES << MOST_BOUNCES) - 1).is_empty());
+        assert_eq!(p.step(FULL), Some(3));
+        // A raise exactly at the end of the emergency window is no bounce.
+        assert!(run(&mut p, FULL, EMERGENCY_BOUNCE_FRAMES - RAISE_FRAMES).is_empty());
+        assert_eq!(p.bounces, MOST_BOUNCES);
+        assert_eq!(run(&mut p, refusing, RAISE_FRAMES), [4]);
+        assert_eq!(p.bounces, MOST_BOUNCES - 1);
+    }
 
-        let mut cur = t0 + Duration::from_secs(40);
-        for expected in [(1, 2), (2, 3), (3, 4)] {
-            assert_eq!(gov.step(over_budget, cur), None);
-            cur += Duration::from_secs(4);
-            assert_eq!(gov.step(over_budget, cur), Some((expected.0, expected.1, "over DXGI budget")));
-            cur += Duration::from_secs(1);
-        }
-        assert_eq!(gov.stage, MAX_DYNAMIC_STAGE);
-        assert_eq!(gov.step(neutral, cur + Duration::from_secs(60)), None);
-        assert_eq!(gov.stage, MAX_DYNAMIC_STAGE);
-
-        let mut rec = cur + Duration::from_secs(61);
-        for expected in [(4, 3), (3, 2), (2, 1), (1, 0)] {
-            assert_eq!(gov.step(recovered, rec), None);
-            assert_eq!(gov.step(recovered, rec + Duration::from_secs(15)), Some((expected.0, expected.1, "VRAM headroom recovered")));
-            rec += Duration::from_secs(15);
-        }
-        assert_eq!(gov.stage, 0);
+    #[test]
+    fn one_undone_lowering_is_one_bounce_however_far_it_is_raised() {
+        let mut p = Pressure::default();
+        run(&mut p, PRESSED, RAISE_FRAMES);
+        assert_eq!(run(&mut p, CALM, LOWER_FRAMES), [0]);
+        assert_eq!(run(&mut p, PRESSED, RAISE_FRAMES * MOST_PRESSURE), [1, 2, 3, 4]);
+        assert_eq!(p.bounces, 1);
+        assert!(run(&mut p, PRESSED, 10_000).is_empty());
+        assert_eq!(p.bounces, 1);
     }
 }

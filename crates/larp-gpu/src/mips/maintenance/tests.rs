@@ -33,7 +33,6 @@ fn fixture(aliases: usize, loaded: bool) -> (Mips, Arc<Hosted>, Vec<u64>) {
             shown_whole: true,
             shown_hashes: None,
             target: 0,
-            requested_target: 0,
             changes: VecDeque::new(),
             next_change: 0,
             cpu_slices: BTreeMap::new(),

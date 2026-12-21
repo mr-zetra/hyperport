@@ -1,28 +1,9 @@
-.fit-badge {
-  padding: 3px 9px;
-  border-radius: 999px;
-  font-size: 11px;
-  line-height: 1.35;
-  font-weight: 700;
-  color: var(--fg-muted);
-  background: color-mix(in srgb, var(--surface) 78%, transparent);
-  border: 1px solid color-mix(in srgb, var(--border) 75%, rgba(255, 255, 255, 0.08));
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 3px 8px rgba(0, 0, 0, 0.25);
-  transition: color 160ms, background-color 160ms, border-color 160ms;
-}
-
-.fit-badge.flagged {
-  color: var(--warn);
-  border-color: color-mix(in srgb, var(--warn) 42%, var(--border));
-  background: color-mix(in srgb, var(--warn) 12%, var(--surface));
-}
-
 .fit-meter {
   --fit: var(--ok);
   display: grid;
   gap: 8px;
   padding: 12px 14px;
-  margin: 8px 0 12px;
+  margin: 4px 0 12px;
   border-radius: var(--r-in);
   border: 1px solid var(--border);
   background: color-mix(in srgb, var(--bg) 56%, transparent);
@@ -40,23 +21,50 @@
   --fit: var(--danger);
 }
 
-.fit-summary,
-.fit-legend,
-.fit-hint {
+.fit-meter #vram-toggle {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 6px 12px;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  text-align: start;
 }
 
-.fit-summary {
-  justify-content: space-between;
-}
-
-.fit-summary strong {
+.fit-meter #vram-toggle strong {
   color: var(--fg);
   font-size: 13px;
   font-weight: 750;
+}
+
+.fit-range {
+  margin-inline-start: auto;
+  color: var(--fg-muted);
+  white-space: nowrap;
+}
+
+.fit-range b {
+  color: var(--fit);
+  font-weight: 750;
+}
+
+#vram-toggle svg {
+  width: 14px;
+  height: 14px;
+  margin-inline-start: 7px;
+  color: var(--fg-muted);
+  transition: transform 0.18s ease;
+}
+
+#vram-toggle:hover svg {
+  color: var(--fg);
+}
+
+.fit-meter.open #vram-toggle svg {
+  transform: rotate(180deg);
 }
 
 .fit-track {
@@ -91,55 +99,90 @@
   border-inline-end: 1px solid var(--bg);
 }
 
+.fit-track i.fit-spread {
+  opacity: 0.35;
+}
+
 .fit-track i:last-child {
   border-inline-end: 0;
 }
 
-.fit-legend span::before {
-  content: "";
-  display: inline-block;
-  width: 8px;
-  height: 8px;
-  margin-inline-end: 5px;
-  border-radius: 3px;
+.fit-uses {
+  display: grid;
+  gap: 5px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
 }
 
-.fit-legend bdi {
+.fit-uses[hidden] {
+  display: none;
+}
+
+.fit-uses button[data-use] {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--fg-muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.fit-uses button[data-use]:hover {
+  background: color-mix(in srgb, var(--surface-hover) 72%, transparent);
   color: var(--fg);
-  font-weight: 700;
+}
+
+.fit-uses button[data-use] bdi {
+  color: var(--fg);
+  font-weight: 650;
+}
+
+.fit-history {
+  margin: 2px 0 0;
+  color: var(--fg-muted);
+  font-size: 11.5px;
 }
 
 .fit-reason {
-  color: var(--fit);
+  color: var(--fg);
   font-weight: 600;
+  margin: 0;
+}
+
+.fit-meter.over .fit-reason {
+  color: var(--danger);
 }
 
 .fit-hint {
-  padding: 8px 12px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
   margin-top: 10px;
+  padding: 9px 12px;
   border-radius: var(--r-in);
-  border: 1px solid var(--border);
-  background: color-mix(in srgb, var(--surface) 76%, transparent);
+  border: 1px solid color-mix(in srgb, var(--warn) 38%, var(--border));
+  background: color-mix(in srgb, var(--bg-elevated) 74%, transparent);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04), 0 6px 14px rgba(0, 0, 0, 0.24);
-  color: var(--fg-muted);
-  font-size: 12.5px;
+  font-size: 12px;
 }
 
 .fit-hint.over {
-  border-color: color-mix(in srgb, var(--warn) 45%, var(--border));
-  background: color-mix(in srgb, var(--warn) 10%, var(--bg-elevated));
+  border-color: color-mix(in srgb, var(--danger) 48%, var(--border));
 }
 
 .fit-hint > span {
-  flex: 1 1 200px;
-  overflow-wrap: anywhere;
+  flex: 1;
+  min-width: 180px;
 }
 
 .fit-hint .link-btn {
   font-weight: 700;
-}
-
-.fit-hint .icon-only svg {
-  width: 14px;
-  height: 14px;
 }

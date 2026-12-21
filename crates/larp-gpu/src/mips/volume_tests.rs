@@ -31,7 +31,6 @@ fn volume() -> Record {
         shown_whole: false,
         shown_hashes: None,
         target: BASE.first,
-        requested_target: BASE.first,
         changes: VecDeque::new(),
         next_change: 0,
         cpu_slices: BTreeMap::new(),
@@ -64,8 +63,7 @@ fn enqueue(r: &mut Record, new: (u32, u32)) -> &mut Change {
         hosted: Some(Hosted::for_compaction_test(0)),
         open: 0,
         issued: true,
-        capped: false,
-        done: BTreeSet::new(),
+        done: PieceMasks::new(),
         name: Some(Name { first, ..BASE }),
         found: false,
         found_hashes: None,
@@ -96,14 +94,13 @@ fn refuse_partial(c: &mut Change) {
         4096,
         &[0; 4096],
         false,
-        false,
         None,
         DETILED_BYTES,
         false,
         false,
     );
     assert!(d.misplaced && d.done.is_empty() && d.upload.is_none() && d.gpu.is_empty());
-    c.done.extend(d.done);
+    mark_pieces(&mut c.done, d.done);
 }
 
 #[test]
@@ -138,7 +135,7 @@ fn refused_growth_cannot_supply_a_retained_level_to_the_next_growth() {
         let zero = request(&mut r, 0);
         assert_eq!(zero.new, (0, 7));
         refuse_partial(zero);
-        zero.done.insert((0, 0));
+        mark_pieces(&mut zero.done, [(0, 0)]);
         if queued {
             advance(&mut store, HANDLE, &mut r);
             assert_eq!(r.changes.len(), 2);
@@ -160,7 +157,7 @@ fn refused_growth_cannot_supply_a_retained_level_to_the_next_growth() {
         // The store can still answer a drop back to the complete texture.
         let drop = level_delta(&r, 2);
         assert_eq!(drop, (2, 2));
-        open_change(&mut store, &mut r, 2, drop, false);
+        open_change(&mut store, &mut r, 2, drop);
         assert!(r.changes[0].found);
         assert_eq!(store.by_name[&BASE].users, 2);
         r.changes[0].issued = true;
@@ -187,7 +184,7 @@ fn supply_volume(c: &mut Change) {
             .detile(&bytes, level, 0, &mut linear, row, plane)
             .unwrap();
         assert_eq!(linear[linear.len() - plane], mark);
-        c.done.insert((level, 0));
+        mark_pieces(&mut c.done, [(level, 0)]);
     }
 }
 
