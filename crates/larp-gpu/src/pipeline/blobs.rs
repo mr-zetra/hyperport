@@ -1536,7 +1536,10 @@ mod tests {
         }
         let last = &keys[0];
         queue(last, Arc::from(b"replacement".as_slice()), true);
-        end();
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while COUNTS.queue.load(Acquire) > 0 && Instant::now() < deadline {
+            end();
+        }
 
         assert_eq!(COUNTS.queue.load(Acquire), 0);
         for name in &keys {

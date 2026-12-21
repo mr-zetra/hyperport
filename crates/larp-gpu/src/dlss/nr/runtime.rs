@@ -8,7 +8,7 @@ use crate::dlss::{CreateFeature, DestroyParams, EvaluateFeature, Ngx, ReleaseFea
 use crate::vendor::Vendor;
 use std::ffi::c_void;
 use std::fs::{File, OpenOptions};
-use std::os::windows::ffi::OsStringExt;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::{AsRawHandle, RawHandle};
 use std::path::{Component, Path, PathBuf, Prefix};
@@ -276,6 +276,21 @@ fn file_id(file: &File) -> Result<[u64; 3], &'static str> {
     (ok != 0).then_some(id).ok_or(UNVERIFIED)
 }
 
+fn long_path(path: &Path) -> Option<PathBuf> {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetLongPathNameW(short: *const u16, long: *mut u16, len: u32) -> u32;
+    }
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    let mut out = vec![0u16; 32768];
+    // SAFETY: NUL-terminated UTF-16 input and writable UTF-16 buffer.
+    let n = unsafe { GetLongPathNameW(wide.as_ptr(), out.as_mut_ptr(), out.len() as u32) } as usize;
+    if n == 0 || n >= out.len() {
+        return None;
+    }
+    Some(std::ffi::OsString::from_wide(&out[..n]).into())
+}
+
 fn same_location(path: &Path, resolved: &Path) -> bool {
     // The handle uses a verbatim drive prefix even for an ordinary DOS
     // path. Compare the drive and each component, preserving non-UTF8 names.
@@ -306,7 +321,10 @@ fn local_copy(dir: &Path) -> Result<Option<LocalCopy>, &'static str> {
     let Some(model) = open_pinned_model(&path, &parents)? else {
         return Ok(None);
     };
-    if !same_location(&path, &resolved_path(&model)?) {
+    let resolved = resolved_path(&model)?;
+    if !same_location(&path, &resolved)
+        && !long_path(&path).is_some_and(|long| same_location(&long, &resolved))
+    {
         return Err(NOT_LOCAL);
     }
     Ok(Some(LocalCopy {
