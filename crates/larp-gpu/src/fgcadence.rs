@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 //! The title's present cadence as frame generation paces to it: a step of
 //! more than 250 ms (a stall, a load) starts it again, and a hitch (a step
 //! over twice the last and 40 ms more) is not generated to.

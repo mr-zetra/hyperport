@@ -353,6 +353,7 @@ pub fn versions(create_desc_type: u64) -> Vec<(u64, String)> {
 /// (`None`: the runtime's own pick), then the runtime's pick, then each 3.x
 /// it offers (FSR 3.1 runs on every card: where a newer one is listed and
 /// then refused, the effect still comes up).
+#[allow(dead_code)]
 pub(crate) fn attempts(offered: &[(u64, String)], asked: Option<u64>) -> Vec<Option<u64>> {
     let mut order = vec![asked];
     if asked.is_some() {

@@ -122,7 +122,7 @@ fn make() -> Option<ID3D12Heap> {
             d.SetResidencyPriority(
                 1,
                 &Some(p),
-                &windows::Win32::Graphics::Direct3D12::D3D12_RESIDENCY_PRIORITY_HIGH,
+                &windows::Win32::Graphics::Direct3D12::D3D12_RESIDENCY_PRIORITY_NORMAL,
             )
         };
     }

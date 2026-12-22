@@ -258,6 +258,7 @@ fn enabled_by_default(name: &str) -> bool {
     })
 }
 
+#[allow(dead_code)]
 pub(crate) fn switch_on(name: &str) -> bool {
     !std::env::var(name).ok().is_some_and(|v| {
         matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no")

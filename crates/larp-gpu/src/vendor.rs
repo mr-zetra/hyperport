@@ -537,6 +537,7 @@ pub(crate) fn dynamic_graphics_user_rows() -> bool {
 
 /// For wording only: the host device is on an RTX 50 GPU, which has every
 /// DLSS frame generation rate natively.
+#[allow(dead_code)]
 pub(crate) fn blackwell_gpu() -> bool {
     policy().family == GpuFamily::NvidiaBlackwell
 }

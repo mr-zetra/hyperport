@@ -392,6 +392,7 @@ fn on_compute_queue() -> bool {
     !std::env::var("LARP_XEFG_QUEUE").is_ok_and(|v| v.trim().eq_ignore_ascii_case("graphics"))
 }
 
+#[allow(dead_code)]
 fn wait_for_fence(fence: &ID3D12Fence, value: u64, deadline: Instant) -> bool {
     loop {
         // SAFETY: live completion fence on the host device.
@@ -404,6 +405,7 @@ fn wait_for_fence(fence: &ID3D12Fence, value: u64, deadline: Instant) -> bool {
     }
 }
 
+#[allow(dead_code)]
 fn signal_and_wait(queue: &ID3D12CommandQueue, fence: &ID3D12Fence, value: &mut u64, timeout: Duration) -> bool {
     *value = value.saturating_add(1);
     // SAFETY: owned queue and completion fence on the same host D3D12 device.
@@ -415,9 +417,12 @@ struct Running {
     fg: Handle,
     xell: Handle,
     queue: ID3D12CommandQueue,
+    #[allow(dead_code)]
     fence: ID3D12Fence,
+    #[allow(dead_code)]
     fence_value: u64,
     after_graphics: Option<(ID3D12CommandQueue, ID3D12Fence, u64)>,
+    #[allow(dead_code)]
     compute_retyped: bool,
     id: u32,
     flags: u32,
@@ -513,6 +518,7 @@ fn held() -> std::sync::MutexGuard<'static, Option<Running>> {
 /// enabled XeSS Frame Generation for the first time in this session.
 /// Toggling XeSS FG OFF keeps the Intel proxy swapchain alive in bypass mode
 /// (`set_enabled(false)`) to avoid `libxell.dll` teardown crashes.
+#[allow(dead_code)]
 fn should_rebuild(
     streamline_active: bool,
     rebuild_flag: bool,
@@ -531,6 +537,7 @@ fn should_rebuild(
     (!active && want && !create_failed && has_api) || (active && wants_fsr_handoff)
 }
 
+#[allow(dead_code)]
 pub(crate) fn needs_swapchain_rebuild() -> bool {
     let streamline_active = crate::streamline::active();
     let rebuild_flag = REBUILD_SWAPCHAIN.swap(false, Acquire);
@@ -553,6 +560,7 @@ pub(crate) fn needs_swapchain_rebuild() -> bool {
 /// Intel requires the swap chain reference count to reach zero *before*
 /// `xefgSwapChainDestroy`; calling destroy earlier trips a critical integration
 /// error and dereferences freed state inside `libxell.dll`.
+#[allow(dead_code)]
 pub(crate) struct PendingShutdown(Option<Running>);
 
 impl Drop for PendingShutdown {
@@ -584,6 +592,7 @@ impl Drop for PendingShutdown {
 /// the old swap chain; dropping the returned guard waits for the queue fence,
 /// destroys `fg` and `xell`, and stops compute-list retyping once refs are zero.
 #[must_use]
+#[allow(dead_code)]
 pub(crate) fn begin_rebuild() -> PendingShutdown {
     PRESENTS.store(false, Release);
     SHOWN_EACH.store(0, Relaxed);

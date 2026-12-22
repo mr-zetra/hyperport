@@ -16963,6 +16963,14 @@ impl Host {
                 tracing::debug!(slots, "alias pool: cleared stale object views after a frame reset");
             }
         }
+        let now_pools = now_ms();
+        if let Some(heaps) = crate::poolheap::replaced_due(now_pools) {
+            self.settle(&mut submitted, WHY_SYNC);
+            let cleared = crate::descriptor::unmake_placed_in(&heaps);
+            let purged = crate::descriptor::stage::purge_placed_in(&heaps);
+            bury(finished());
+            crate::poolheap::replaced_looked(now_pools, &heaps, cleared + purged);
+        }
         let behind = late && flying();
         // Before this submission counts as started: what the sweep lets go
         // of is named by no list, and nothing runs now (behind flights the

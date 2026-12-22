@@ -92,7 +92,8 @@ fn jitter_required(external: bool, allow_off: Option<&str>) -> bool {
     external && !allow_off.is_some_and(|v| v.trim() == "1")
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
+// The upscaler itself bypasses the title's settings manager. Re-submit
+// an explicit Off when switching either way, respecting pending edits.
 fn queue_taa_for_switch(opts: &mut [Opt]) -> bool {
     if let Some(o) = opts.iter_mut().find(|o| o.def.key == "taa")
         && o.queued.is_none() && o.written() == Some(0.0)
@@ -638,6 +639,7 @@ fn sync_from_disk_locked(s: &mut State) -> bool {
         }
     }
     let mut changed = false;
+    let mut upscaler_switched = false;
     for (o, pick) in s.opts.iter_mut().zip(disk_picks) {
         if o.def.at_launch() || o.wanted == pick {
             continue;
@@ -651,6 +653,9 @@ fn sync_from_disk_locked(s: &mut State) -> bool {
             When::Now | When::Reset if !o.def.target.in_block() => {
                 o.running = pick;
                 ours(o.def, pick.map(|i| o.def.choices[i].value));
+                if o.def.target == Target::Upscaler && s.live {
+                    upscaler_switched = true;
+                }
             }
             When::Now | When::Reset => {
                 o.queued = Some(pick);
@@ -658,6 +663,9 @@ fn sync_from_disk_locked(s: &mut State) -> bool {
             }
             When::Start(_) => {}
         }
+    }
+    if upscaler_switched && queue_taa_for_switch(&mut s.opts) {
+        QUEUED.store(true, Ordering::Release);
     }
     changed
 }

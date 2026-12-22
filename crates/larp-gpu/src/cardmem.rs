@@ -51,7 +51,7 @@ use crate::hostmem::Pool;
 pub(crate) mod placeline;
 mod observed;
 pub use observed::observe_settings;
-pub(crate) use observed::observe_adapter;
+pub(crate) use observed::{observe_adapter, observed_vendor, vram_settings};
 
 /// What may be done with a pool's memory when the use nears the target
 /// (module comment), in the order it is done.

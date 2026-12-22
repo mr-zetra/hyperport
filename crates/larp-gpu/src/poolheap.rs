@@ -145,11 +145,31 @@ struct Layout {
     released: HashSet<u64>,
 }
 
+struct Replaced {
+    placement: u64,
+    heaps: Vec<ID3D12Heap>,
+    slots: usize,
+    looks: u64,
+    due: u64,
+    heap_bytes: u64,
+}
+
+const LOOK_DELAYS_MS: &[u64] = &[50, 100, 150, 250, 500, 1_000, 2_000, 3_000, 5_000, 8_000];
+const LOOKS: u64 = LOOK_DELAYS_MS.len() as u64 + 1;
+
+fn look_delay_ms(looks: u64) -> u64 {
+    LOOK_DELAYS_MS.get(looks.saturating_sub(1) as usize).copied().unwrap_or(8_000)
+}
+
 #[derive(Default)]
 struct State {
     /// By address.
     members: BTreeMap<usize, Member>,
     layouts: Vec<Layout>,
+    /// Layouts whose heaps still had live holders when retired; actively
+    /// rescanned (`replaced_due` / `replaced_looked`) so boot or old upscaler
+    /// pools release promptly instead of pinning hundreds of MiB in VRAM.
+    replaced: Vec<Replaced>,
     /// Displaced objects still awaiting Drop. No heap, view or resource holds.
     late: HashMap<(usize, usize), u64>,
     /// Reservations (with their placement) no heap could be made for: not
@@ -161,6 +181,7 @@ struct State {
 unsafe impl Send for State {}
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
+static REPLACED_DUE: AtomicU64 = AtomicU64::new(u64::MAX);
 
 fn state() -> std::sync::MutexGuard<'static, Option<State>> {
     STATE.lock().unwrap_or_else(|e| e.into_inner())
@@ -208,10 +229,16 @@ impl State {
         }
     }
 
+    fn publish_replaced_due(&self) {
+        let due = self.replaced.iter().map(|r| r.due).min().unwrap_or(u64::MAX);
+        REPLACED_DUE.store(due, Relaxed);
+    }
+
     fn prune(
         &mut self, placement: u64, ranges: &[(usize, usize)], frame: u64, track: bool, retired: &mut Vec<Layout>,
     ) {
         self.refused.retain(|r| r.2 == placement && ranges.contains(&(r.0, r.1)));
+        let now = if track { crate::host::now_ms() } else { 0 };
         for i in (0..self.layouts.len()).rev() {
             let layout = &self.layouts[i];
             if layout.placement == placement && ranges.contains(&layout.range) {
@@ -227,6 +254,20 @@ impl State {
                 }
             }
             self.reset.enqueue(layout.released.drain(), frame);
+            if track && !layout.heaps.is_empty() && replaced_left(&layout.heaps) > 0 {
+                // SAFETY: plain GetDesc query on live ID3D12Heap handles.
+                let heap_bytes = layout.heaps.iter().map(|h| unsafe { h.GetDesc() }.SizeInBytes).sum();
+                let heaps = std::mem::take(&mut layout.heaps);
+                self.replaced.push(Replaced {
+                    placement: layout.placement,
+                    heaps,
+                    slots: 0,
+                    looks: 0,
+                    due: now + look_delay_ms(1),
+                    heap_bytes,
+                });
+                self.publish_replaced_due();
+            }
             retired.push(layout);
         }
     }
@@ -378,12 +419,12 @@ pub(crate) fn refused() {
     COUNT[REFUSED].fetch_add(1, Relaxed);
 }
 
+const KEY: windows::core::GUID = windows::core::GUID::from_u128(0x8e0b2f64_6c1d_4e57_9a33_51d0c7a4e2b9);
+
 /// `resource`, placed in `heap`, holds it until the host destroys it.
 /// `false` where it cannot be made to (said once): the caller lets the
 /// resource go and makes the copy on its own.
 pub(crate) fn hold(resource: &ID3D12Resource, heap: &ID3D12Heap) -> bool {
-    // {8E0B2F64-6C1D-4E57-9A33-51D0C7A4E2B9}
-    const KEY: windows::core::GUID = windows::core::GUID::from_u128(0x8e0b2f64_6c1d_4e57_9a33_51d0c7a4e2b9);
     // SAFETY: a plain call on a live object; the host takes a reference of
     // its own to the heap and releases it when it destroys the resource.
     match unsafe { resource.SetPrivateDataInterface(&KEY, heap) } {
@@ -394,6 +435,92 @@ pub(crate) fn hold(resource: &ID3D12Resource, heap: &ID3D12Heap) -> bool {
             false
         }
     }
+}
+
+/// The address of the heap `resource` was made to hold ([`hold`]), if any:
+/// to compare with heaps of replaced alias-pool layouts ([`replaced_due`]).
+pub(crate) fn heap_of(resource: &ID3D12Resource) -> Option<usize> {
+    let mut raw: *mut std::ffi::c_void = std::ptr::null_mut();
+    let mut size = size_of_val(&raw) as u32;
+    // SAFETY: a plain query on a live object into a buffer sized for one COM pointer.
+    unsafe { resource.GetPrivateData(&KEY, &mut size, Some((&raw mut raw).cast())) }.ok()?;
+    if raw.is_null() {
+        return None;
+    }
+    // SAFETY: `GetPrivateData` for `SetPrivateDataInterface` adds a reference; drop it here.
+    drop(unsafe { <ID3D12Heap as Interface>::from_raw(raw) });
+    Some(raw as usize)
+}
+
+fn heap_raw(heap: &ID3D12Heap) -> usize {
+    heap.as_raw() as usize
+}
+
+fn replaced_left(heaps: &[ID3D12Heap]) -> usize {
+    heaps.iter().map(|heap| crate::host::references(heap).saturating_sub(1) as usize).sum()
+}
+
+pub(crate) fn replaced_due(now: u64) -> Option<Vec<usize>> {
+    if REPLACED_DUE.load(Relaxed) > now {
+        return None;
+    }
+    let mut ended = Vec::new();
+    let heaps = {
+        let mut g = state();
+        let s = g.as_mut()?;
+        for i in (0..s.replaced.len()).rev() {
+            if replaced_left(&s.replaced[i].heaps) == 0 {
+                ended.push(s.replaced.swap_remove(i));
+            }
+        }
+        s.publish_replaced_due();
+        s.replaced
+            .iter()
+            .filter(|r| r.due <= now)
+            .flat_map(|r| r.heaps.iter().map(heap_raw))
+            .collect::<Vec<_>>()
+    };
+    for r in ended {
+        say_replaced_ended(r, 0);
+    }
+    (!heaps.is_empty()).then_some(heaps)
+}
+
+pub(crate) fn replaced_looked(now: u64, heaps: &[usize], purged_slots: usize) {
+    let mut ended = Vec::new();
+    {
+        let mut g = state();
+        let Some(s) = g.as_mut() else { return };
+        for r in &mut s.replaced {
+            if r.heaps.iter().any(|own| heaps.contains(&heap_raw(own))) {
+                r.slots += purged_slots;
+                r.looks += 1;
+                r.due = now + look_delay_ms(r.looks);
+            }
+        }
+        for i in (0..s.replaced.len()).rev() {
+            let left = replaced_left(&s.replaced[i].heaps);
+            if left == 0 || s.replaced[i].looks >= LOOKS {
+                let r = s.replaced.swap_remove(i);
+                ended.push((r, left));
+            }
+        }
+        s.publish_replaced_due();
+    }
+    for (r, left) in ended {
+        say_replaced_ended(r, left);
+    }
+}
+
+fn say_replaced_ended(r: Replaced, left: usize) {
+    let Replaced { placement, heaps, slots, looks, heap_bytes, .. } = r;
+    drop(heaps);
+    tracing::info!(
+        "alias pool: the title replaced its placement {placement}, {} MB shared: {slots} view slots let go of what they \
+         showed there in {looks} look(s), {left} resources are still placed in it: {}",
+        heap_bytes >> 20,
+        if left == 0 { "freed" } else { "slot rescans ended with live holders" },
+    );
 }
 
 /// The description of a host buffer of `size` bytes, as
@@ -1060,12 +1187,7 @@ fn try_layout(
     } else {
         [D3D12_HEAP_FLAG_ALLOW_ONLY_RT_DS_TEXTURES, D3D12_HEAP_FLAG_ALLOW_ONLY_NON_RT_DS_TEXTURES, D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS]
     };
-    let protected_bytes = policy.protected_bytes(
-        ones.iter()
-            .zip(&pages_of)
-            .filter(|(_, pages)| pages.iter().any(|p| by_page.get(p).is_some_and(|v| v.len() > 1)))
-            .map(|(o, _)| (o.desc.Format.0, o.size)),
-    );
+    let protected_bytes = policy.protected_bytes(ones.iter().map(|o| (o.desc.Format.0, o.size)));
     if protected_bytes != 0 && policy.automatic {
         let memory = crate::cardmem::fresh_figures();
         if !policy.fits(memory, protected_bytes) {

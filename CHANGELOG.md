@@ -4,6 +4,14 @@ All notable changes to **Hyperport** are documented below. Full per-version note
 
 ---
 
+## [v0.3.1](docs/releases/v0.3.1.md) — Cold-Start Native Focus Fix, AliasPool Leak Elimination & Cross-GPU Polish (`v0.2.8 → v0.3.1`)
+
+- **Native TAAU Cold-Start Focus Mode (`CapsLock`) & AliasPool Leak Fix**: Added D3D12 discard-zeroing (`zero_textures` via cached RTV clears and zero-source copies in `resource.rs` & `barriers.rs`), active `Replaced` heap rescanning (`poolheap::replaced_due` + `descriptor::unmake_placed_in` + `stage::purge_placed_in`), fixed `protected_bytes` ESRAM accounting, wired `queue_taa_for_switch` across disk sync & `F10`, and lowered transient copy-heap residency priority (`HIGH` → `NORMAL` in `copyheaps.rs`) — eliminating cold-start green/yellow Focus Mode blocks and the `761 → 1518 MiB` `AliasPool` upscaler-switch VRAM leak.
+- **Ray Reconstruction Water Guides, Reflection Tiles & Cross-GPU Upgrades**: Added `rr::water` / `keep_water` conversion guides and `ReflectionTiles` (`with_own_tiles`) separation across GI transitions, kept non-FP8 RTX 20/30 cards on DLSS Preset `K`, fixed second-DXCache `LARGE_VIEW` junction probing (`drivercache.rs`), avoided double-stacking `mip_bias` onto title-biased samplers, added `HeapPassGate::pending_owner` & `frame::generation_owns_flip` pacing polish, plus `1080p`/`2K`/`4K` multi-GPU scaling, `TextureSharpness`, `16×` anisotropic filtering, `FullReflections`, `Series S`/`X` parity, and `F9` Virtual Memory telemetry.
+- **Launcher Fullscreen ACL Fix & CI Hygiene**: Added Tauri `allow-is-fullscreen` / `allow-set-fullscreen` permissions for the Launcher Fullscreen toggle, fixed `shadow::idle_sweep_tests` RAM-aware assertions for CI runners, and cleared compiler warnings.
+
+---
+
 ## [v0.3.0](docs/releases/v0.3.0.md) — Multi-GPU 60+ FPS, Native Focus Fix & Unified Main Release (`v0.2.8 → v0.3.0`)
 
 - **1080p / 2K / 4K 60+ FPS & Broad GPU/CPU/Console Scaling**: Upgraded cache-pack serialization, Intel Arc per-list allocators, 6-band mip bias tuning, `16×` anisotropic filtering, Texture Sharpness (`Sharp`/`Soft`), Full-Detail Reflections, `Series S` & `Series X` parity, and `Native TAAU` / `DLSS 5/4.5 NR` / `FSR 3.1/4.0+` / `XeSS` / `FG & MFG` (`2×–6×`) pipelines across GTX 10, RTX 20–50, AMD RDNA 1–4, and Intel Arc/Xe hardware.

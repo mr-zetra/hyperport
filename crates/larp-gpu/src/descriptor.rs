@@ -261,6 +261,20 @@ pub(crate) fn unmake_reset_views(keys: &std::collections::HashSet<u64>) -> u32 {
     cleared
 }
 
+/// Drops any live descriptor slot still keeping a resource placed in one of `heaps`.
+pub(crate) fn unmake_placed_in(heaps: &[usize]) -> usize {
+    if heaps.is_empty() {
+        return 0;
+    }
+    let live_heaps: Vec<_> = VIEW_HEAPS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .filter_map(|(_, heap)| heap.upgrade())
+        .collect();
+    live_heaps.into_iter().map(|heap| heap.unmake_placed_in(heaps) as usize).sum()
+}
+
 impl ShaderHeaps {
     fn read(&self) -> std::sync::RwLockReadGuard<'_, HeapRanges> {
         self.ranges.read().unwrap_or_else(|e| e.into_inner())

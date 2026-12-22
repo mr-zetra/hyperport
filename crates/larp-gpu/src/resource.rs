@@ -1314,6 +1314,20 @@ pub(crate) struct HostTexture {
     layouts: std::sync::Mutex<Layouts>,
     /// Its mips, array slices (one for a volume) and planes.
     shape: [u32; 3],
+    /// Host resource DXGI_FORMAT raw value and MSAA sample count, cached for
+    /// lock-free discard-zero decisions (`crate::barriers`).
+    format: u32,
+    samples: u32,
+    /// Whether placed in the shared `AliasPool` heap (`poolheap`), or living inside
+    /// an alias-pool guest address range (shared or committed).
+    pooled: bool,
+    in_alias_pool: bool,
+    /// Resolved concrete RTV format & host clear color from creation clear metadata.
+    clear_format: Option<u32>,
+    clear_color: Option<[f32; 4]>,
+    zero_rtvs: OnceLock<Option<CachedRtvViews>>,
+    zero_rtvs_failed: std::sync::atomic::AtomicU64,
+    zero_copy: OnceLock<Option<ZeroCopyPlan>>,
     /// The bytes the host gives it.
     bytes: u64,
     /// The host texture's resource flags, as made (a description never
@@ -1351,6 +1365,124 @@ pub(crate) struct HostTexture {
     /// for a title texture's host copy.
     rest: Option<u32>,
 }
+
+pub(crate) struct ZeroCopySubresource {
+    pub(crate) footprint: windows::Win32::Graphics::Direct3D12::D3D12_SUBRESOURCE_FOOTPRINT,
+}
+
+pub(crate) struct ZeroCopyPlan {
+    pub(crate) mips: u32,
+    pub(crate) array_size: u32,
+    pub(crate) planes: u32,
+    pub(crate) subs: Box<[ZeroCopySubresource]>,
+}
+
+pub(crate) struct CachedRtvViews {
+    mips: u32,
+    slices: u32,
+    handles: Box<[usize]>,
+}
+
+impl CachedRtvViews {
+    pub(crate) fn handle(
+        &self,
+        mip: u32,
+        slice: u32,
+    ) -> Option<windows::Win32::Graphics::Direct3D12::D3D12_CPU_DESCRIPTOR_HANDLE> {
+        if mip >= self.mips || slice >= self.slices {
+            return None;
+        }
+        let idx = mip.checked_add(slice.checked_mul(self.mips)?)? as usize;
+        self.handles
+            .get(idx)
+            .map(|&ptr| windows::Win32::Graphics::Direct3D12::D3D12_CPU_DESCRIPTOR_HANDLE { ptr })
+    }
+}
+
+impl Drop for CachedRtvViews {
+    fn drop(&mut self) {
+        if !self.handles.is_empty() {
+            DISCARD_RTV_ARENA
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .release(&self.handles);
+        }
+    }
+}
+
+#[derive(Default)]
+struct DiscardRtvArena {
+    device_raw: usize,
+    step: usize,
+    _heaps: Vec<windows::Win32::Graphics::Direct3D12::ID3D12DescriptorHeap>,
+    free: Vec<usize>,
+}
+
+impl DiscardRtvArena {
+    fn alloc(
+        &mut self,
+        device: &windows::Win32::Graphics::Direct3D12::ID3D12Device,
+        count: usize,
+    ) -> Option<Box<[usize]>> {
+        use windows::Win32::Graphics::Direct3D12::{
+            D3D12_DESCRIPTOR_HEAP_DESC, D3D12_DESCRIPTOR_HEAP_TYPE_RTV, ID3D12DescriptorHeap,
+        };
+        use windows::core::Interface;
+        if count == 0 {
+            return Some(Box::default());
+        }
+        let raw = device.as_raw() as usize;
+        if self.device_raw == 0 {
+            // SAFETY: plain query on a live device.
+            let step = unsafe { device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV) } as usize;
+            if step == 0 {
+                return None;
+            }
+            self.device_raw = raw;
+            self.step = step;
+        } else if self.device_raw != raw || self.step == 0 {
+            return None;
+        }
+        while self.free.len() < count {
+            let slab = (count - self.free.len()).max(256);
+            let Ok(num) = u32::try_from(slab) else {
+                return None;
+            };
+            // SAFETY: non-shader-visible CPU RTV heap creation on our live device.
+            let heap = unsafe {
+                device.CreateDescriptorHeap::<ID3D12DescriptorHeap>(&D3D12_DESCRIPTOR_HEAP_DESC {
+                    Type: D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
+                    NumDescriptors: num,
+                    ..Default::default()
+                })
+            }
+            .ok()?;
+            // SAFETY: plain query on the newly created heap.
+            let base = unsafe { heap.GetCPUDescriptorHandleForHeapStart() }.ptr;
+            self.free.reserve(slab);
+            for slot in (0..slab).rev() {
+                self.free.push(base + slot * self.step);
+            }
+            self._heaps.push(heap);
+        }
+        let mut out = Vec::with_capacity(count);
+        for _ in 0..count {
+            out.push(self.free.pop()?);
+        }
+        Some(out.into_boxed_slice())
+    }
+
+    fn release(&mut self, slots: &[usize]) {
+        self.free.extend_from_slice(slots);
+    }
+}
+
+static DISCARD_RTV_ARENA: std::sync::Mutex<DiscardRtvArena> = std::sync::Mutex::new(DiscardRtvArena {
+    device_raw: 0,
+    step: 0,
+    _heaps: Vec::new(),
+    free: Vec::new(),
+});
 
 /// The layouts of a host texture's subresources ([`HostTexture::layouts`]):
 /// one for all, or one each (by subresource index: mip, then slice, then
@@ -1942,6 +2074,13 @@ fn hosted(this: This, make: bool) -> Option<Made> {
         );
     }
     let mut host = HostTexture::new(texture, layout, committed && !r.host.placed.load(Relaxed), None);
+    host.pooled = at != 0 && !committed && !r.host.placed.load(Relaxed);
+    host.in_alias_pool = host.pooled || (at != 0 && crate::regions::pool_at(at).is_some());
+    if r.desc.flags & 2 == 0 {
+        let (clear_fmt, clear_color) = resolve_host_clear(host.format, host.clear_format, r.desc.flags, r.host.clear);
+        host.clear_format = clear_fmt;
+        host.clear_color = clear_color;
+    }
     host.filled = fills(&r.desc);
     if !casts.is_empty() {
         use crate::formatviews::{N, add};
@@ -2235,9 +2374,19 @@ impl HostTexture {
         let bytes = host_bytes(desc);
         HOST_TEXTURES[0].fetch_add(1, Relaxed);
         HOST_TEXTURES[1].fetch_add(bytes, Relaxed);
+        let format = desc.Format.0 as u32;
         HostTexture {
             layouts: std::sync::Mutex::new(Layouts { all: layout, each: Vec::new() }),
             shape: shape_of(&texture, &desc),
+            format,
+            samples: desc.SampleDesc.Count,
+            pooled: false,
+            in_alias_pool: false,
+            clear_format: crate::barriers::clear_format(format),
+            clear_color: None,
+            zero_rtvs: OnceLock::new(),
+            zero_rtvs_failed: std::sync::atomic::AtomicU64::new(0),
+            zero_copy: OnceLock::new(),
             texture,
             bytes,
             flags: desc.Flags.0 as u32,
@@ -2253,6 +2402,188 @@ impl HostTexture {
             low: AtomicBool::new(false),
             rest,
         }
+    }
+
+    pub(crate) fn pooled(&self) -> bool {
+        self.pooled
+    }
+
+    pub(crate) fn in_alias_pool(&self) -> bool {
+        self.pooled || self.in_alias_pool
+    }
+
+    pub(crate) fn clear_color(&self) -> Option<[f32; 4]> {
+        self.clear_color
+    }
+
+    pub(crate) fn clear_format(&self) -> Option<u32> {
+        self.clear_format
+    }
+
+    pub(crate) fn discard_zero_props(
+        &self,
+    ) -> (windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_FLAGS, u32, u32) {
+        (
+            windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_FLAGS(self.flags as i32),
+            self.format,
+            self.samples,
+        )
+    }
+
+    pub(crate) fn zero_copy_plan(&self, max_source_bytes: u64) -> Option<&ZeroCopyPlan> {
+        use windows::Win32::Graphics::Direct3D12::{
+            D3D12_PLACED_SUBRESOURCE_FOOTPRINT, D3D12_RESOURCE_DIMENSION_TEXTURE1D,
+            D3D12_RESOURCE_DIMENSION_TEXTURE2D, D3D12_RESOURCE_DIMENSION_TEXTURE3D,
+        };
+        if let Some(cached) = self.zero_copy.get() {
+            return cached.as_ref();
+        }
+        let host = crate::host::host()?;
+        let desc = unsafe { self.texture.GetDesc() };
+        self.zero_copy
+            .get_or_init(|| {
+                let [mips, array_size, planes] = self.shape;
+                if planes != 1 || self.samples != 1 {
+                    return None;
+                }
+                if !matches!(
+                    desc.Dimension,
+                    D3D12_RESOURCE_DIMENSION_TEXTURE1D
+                        | D3D12_RESOURCE_DIMENSION_TEXTURE2D
+                        | D3D12_RESOURCE_DIMENSION_TEXTURE3D
+                ) {
+                    return None;
+                }
+                let total = mips.checked_mul(array_size)?;
+                if total == 0 || total > 4096 {
+                    return None;
+                }
+                let len = total as usize;
+                let mut placed = vec![D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default(); len];
+                let mut num_rows = vec![0u32; len];
+                let mut row_bytes = vec![0u64; len];
+                // SAFETY: plain device footprint query across `[0..total)` of `desc`.
+                unsafe {
+                    host.device.GetCopyableFootprints(
+                        &desc,
+                        0,
+                        total,
+                        0,
+                        Some(placed.as_mut_ptr()),
+                        Some(num_rows.as_mut_ptr()),
+                        Some(row_bytes.as_mut_ptr()),
+                        None,
+                    );
+                }
+                let mut subs = Vec::with_capacity(len);
+                for k in 0..len {
+                    let fp = placed[k].Footprint;
+                    let rows = num_rows[k];
+                    let rb = row_bytes[k];
+                    if fp.Width == 0
+                        || fp.Height == 0
+                        || fp.Depth == 0
+                        || fp.RowPitch == 0
+                        || rows != fp.Height
+                        || u64::from(fp.RowPitch) > max_source_bytes
+                        || rb > u64::from(fp.RowPitch)
+                    {
+                        return None;
+                    }
+                    subs.push(ZeroCopySubresource { footprint: fp });
+                }
+                Some(ZeroCopyPlan { mips, array_size, planes, subs: subs.into_boxed_slice() })
+            })
+            .as_ref()
+    }
+
+    pub(crate) fn ensure_clear_rtvs(&self) -> Option<&CachedRtvViews> {
+        use std::sync::atomic::Ordering::Relaxed;
+        use windows::Win32::Graphics::Direct3D12::{
+            D3D12_CPU_DESCRIPTOR_HANDLE, D3D12_RENDER_TARGET_VIEW_DESC, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL,
+            D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_FLAGS, D3D12_RTV_DIMENSION_TEXTURE1D,
+            D3D12_RTV_DIMENSION_TEXTURE1DARRAY, D3D12_RTV_DIMENSION_TEXTURE2D, D3D12_RTV_DIMENSION_TEXTURE2DARRAY,
+            D3D12_RTV_DIMENSION_TEXTURE3D, D3D12_TEX1D_ARRAY_RTV, D3D12_TEX1D_RTV, D3D12_TEX2D_ARRAY_RTV,
+            D3D12_TEX2D_RTV, D3D12_TEX3D_RTV, ID3D12Device,
+        };
+        use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT;
+        use windows::core::Interface;
+
+        if let Some(cached) = self.zero_rtvs.get() {
+            return cached.as_ref();
+        }
+        let [mips, slices, planes] = self.shape;
+        let flags = D3D12_RESOURCE_FLAGS(self.flags as i32);
+        // SAFETY: plain query on a live resource.
+        let desc = unsafe { self.texture.GetDesc() };
+        let kind = crate::barriers::rtv_kind(desc.Dimension, desc.DepthOrArraySize > 1);
+        let total = mips.checked_mul(slices).unwrap_or(0);
+        let (Some(rtv_fmt_raw), Some(kind)) = (self.clear_format, kind) else {
+            let _ = self.zero_rtvs.set(None);
+            return None;
+        };
+        if planes != 1
+            || self.samples != 1
+            || total == 0
+            || total > 4096
+            || !flags.contains(D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET)
+            || flags.contains(D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)
+        {
+            let _ = self.zero_rtvs.set(None);
+            return None;
+        }
+        let tag = crate::frame::current().wrapping_add(1);
+        if self.zero_rtvs_failed.load(Relaxed) == tag {
+            return None;
+        }
+        let host = crate::host::host()?;
+        let mut tex_dev: Option<ID3D12Device> = None;
+        // SAFETY: plain device query on a live texture.
+        let same_dev = unsafe { self.texture.GetDevice(&mut tex_dev) }.is_ok()
+            && tex_dev.as_ref().is_some_and(|d| d.as_raw() == host.device.as_raw());
+        if !same_dev {
+            let _ = self.zero_rtvs.set(None);
+            return None;
+        }
+        let Some(handles) = DISCARD_RTV_ARENA.lock().unwrap_or_else(|e| e.into_inner()).alloc(&host.device, total as usize) else {
+            self.zero_rtvs_failed.store(tag, Relaxed);
+            return None;
+        };
+        let views = CachedRtvViews { mips, slices, handles };
+        let rtv_format = DXGI_FORMAT(rtv_fmt_raw as i32);
+        for slice in 0..slices {
+            for mip in 0..mips {
+                let idx = (mip + slice * mips) as usize;
+                let handle = D3D12_CPU_DESCRIPTOR_HANDLE { ptr: views.handles[idx] };
+                let mut view = D3D12_RENDER_TARGET_VIEW_DESC { Format: rtv_format, ..Default::default() };
+                match kind {
+                    crate::barriers::RtvKind::Texture3D => {
+                        view.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE3D;
+                        view.Anonymous.Texture3D = D3D12_TEX3D_RTV { MipSlice: mip, FirstWSlice: 0, WSize: u32::MAX };
+                    }
+                    crate::barriers::RtvKind::Texture2DArray => {
+                        view.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2DARRAY;
+                        view.Anonymous.Texture2DArray = D3D12_TEX2D_ARRAY_RTV { MipSlice: mip, FirstArraySlice: slice, ArraySize: 1, PlaneSlice: 0 };
+                    }
+                    crate::barriers::RtvKind::Texture2D => {
+                        view.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
+                        view.Anonymous.Texture2D = D3D12_TEX2D_RTV { MipSlice: mip, PlaneSlice: 0 };
+                    }
+                    crate::barriers::RtvKind::Texture1DArray => {
+                        view.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE1DARRAY;
+                        view.Anonymous.Texture1DArray = D3D12_TEX1D_ARRAY_RTV { MipSlice: mip, FirstArraySlice: slice, ArraySize: 1 };
+                    }
+                    crate::barriers::RtvKind::Texture1D => {
+                        view.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE1D;
+                        view.Anonymous.Texture1D = D3D12_TEX1D_RTV { MipSlice: mip };
+                    }
+                }
+                // SAFETY: exclusive arena CPU RTV slot, live resource and valid subresource view.
+                unsafe { host.device.CreateRenderTargetView(&self.texture, Some(&view), handle) };
+            }
+        }
+        let _ = self.zero_rtvs.set(Some(views));
+        self.zero_rtvs.get().and_then(Option::as_ref)
     }
 
     /// A texture of the layer's own that rests in legacy state `rest`
@@ -2527,6 +2858,35 @@ pub(crate) fn host_copy_made(this: This) -> Option<std::sync::Arc<HostTexture>> 
 pub(crate) fn is_resource(this: This) -> bool {
     // SAFETY: the caller's pointer is an object of ours or null.
     !this.is_null() && unsafe { (*this).table() } == RESOURCE_FUNCTIONS.0.as_ptr()
+}
+
+fn resolve_host_clear(
+    resource_format: u32,
+    default_clear_format: Option<u32>,
+    desc_flags: u32,
+    clear_value: Option<[u32; 5]>,
+) -> (Option<u32>, Option<[f32; 4]>) {
+    const TARGET_OR_UNORDERED: u32 = 1 | 4;
+    let Some([clear_fmt, cr, cg, cb, ca]) = clear_value else {
+        return (default_clear_format, None);
+    };
+    let color = [cr, cg, cb, ca].map(f32::from_bits);
+    let finite = color.iter().all(|c| c.is_finite());
+    if crate::barriers::is_typeless_format(resource_format) {
+        let mut mapped = pc_format(clear_fmt);
+        if desc_flags & TARGET_OR_UNORDERED != 0 {
+            mapped = target_format(mapped);
+        }
+        if let Some(concrete) = crate::barriers::clear_format_from_clear_value(mapped)
+            && family(concrete) == family(resource_format)
+        {
+            (Some(concrete), finite.then_some(color))
+        } else {
+            (default_clear_format, None)
+        }
+    } else {
+        (default_clear_format, finite.then_some(color))
+    }
 }
 
 /// The host's description of the texture the title describes with `desc`:

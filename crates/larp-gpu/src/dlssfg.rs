@@ -438,6 +438,7 @@ pub(crate) fn dlss_wanted() -> bool {
 
 /// True when XeSS proxy swap chain is active without Streamline and the user
 /// requested FSR Frame Generation live (`xess -> fsr` swap-chain handoff).
+#[allow(dead_code)]
 pub(crate) fn wants_fsr_after_xefg() -> bool {
     crate::xefg::presents()
         && !crate::streamline::active()
@@ -1131,6 +1132,7 @@ fn read_nr<T, R>(submitted: &mut Option<Option<T>>, shared: bool, read: impl FnO
 }
 
 pub(crate) fn release_nr_inputs() {
+    TRIM.store(true, Release);
     if !wants_inputs() && wanted().1 == 0 {
         invalidate_inputs(true);
         // Other references on recorded or submitted lists still own their
@@ -3085,6 +3087,7 @@ pub(crate) fn before_resize() {
 
 /// Drops any retained swap-chain COM references and waiting frame-generation state
 /// prior to destroying and recreating the DXGI swap chain (e.g. XeSS FG toggle).
+#[allow(dead_code)]
 pub(crate) fn release_swap_chain() {
     before_resize();
     SL_WAS_ON.store(false, Relaxed);

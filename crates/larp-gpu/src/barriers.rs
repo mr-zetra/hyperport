@@ -144,6 +144,8 @@ const LAYOUT_RESOLVE_SOURCE: u32 = 9;
 const LAYOUT_RESOLVE_DEST: u32 = 10;
 const LAYOUT_SHADING_RATE_SOURCE: u32 = 11;
 const LAYOUT_DIRECT_GENERIC_READ: u32 = 19;
+const LAYOUT_DIRECT_UNORDERED_ACCESS: u32 = 20;
+const LAYOUT_COMPUTE_UNORDERED_ACCESS: u32 = 26;
 const LAYOUT_DISPLAYED: u32 = 31;
 
 /// The sync bits the title's sync mapping gives (`gctx_state_code_to_barrier_sync`
@@ -773,6 +775,12 @@ pub(crate) struct Read {
     /// Texture entries whose texture has no host texture (the host refused
     /// it): not passed.
     refused: u32,
+    /// Indices in `textures` needing hardware RTV clear (`Taken::Cleared`) or
+    /// zero-copy (`Taken::Copied`) on `LAYOUT_UNDEFINED -> read/RW` discard.
+    zeroed: Vec<usize>,
+    copied: Vec<usize>,
+    /// True for a direct command list (supports RTV clear & copy-zero injection).
+    direct: bool,
     /// Diagnostics: resource and index in `textures` for whole-texture
     /// barriers, in recording order, and resources named by a range.
     #[cfg(feature = "diagnostics")]
@@ -798,6 +806,8 @@ pub(crate) fn read(count: u32, groups: *const u8, read: &mut Read) {
     read.twins.clear();
     read.twin_waits.clear();
     read.refused = 0;
+    read.zeroed.clear();
+    read.copied.clear();
     #[cfg(feature = "diagnostics")]
     {
         read.widened = 0;
@@ -1196,6 +1206,25 @@ impl Read {
             }
             if let Some(into_twin) = copy {
                 self.twins.push((into_twin, at, twin, r.sub));
+            }
+        }
+        let copy_ref = &self.copies[at];
+        if self.direct && r.layout[0] == LAYOUT_UNDEFINED && r.layout[1] != LAYOUT_UNDEFINED {
+            let (made_flags, format, samples) = copy_ref.discard_zero_props();
+            if should_zero_on_discard(
+                discard_zero_mode(),
+                copy_ref.pooled(),
+                copy_ref.in_alias_pool(),
+                copy_ref.clear_color().is_some(),
+                copy_ref.rest().is_some(),
+            ) && let Some(kind) = taken(r.layout, r.flags, made_flags, format, samples)
+            {
+                let tex_idx = self.textures.len();
+                match kind {
+                    Taken::Cleared => self.zeroed.push(tex_idx),
+                    Taken::Copied => self.copied.push(tex_idx),
+                    _ => {}
+                }
             }
         }
         self.push_texture(at, resource, r, depth_unordered);
@@ -2243,6 +2272,7 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8) -> bo
         static READ: std::cell::RefCell<Read> = Default::default();
     }
     READ.with_borrow_mut(|read| {
+        read.direct = !list.compute;
         self::read(count, groups, read);
         read.prepare_for_list(list.compute);
         #[cfg(feature = "diagnostics")]
@@ -2288,13 +2318,17 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8) -> bo
         if !(read.kept.is_empty() && read.textures.is_empty()) {
             #[cfg(feature = "diagnostics")]
             crate::passes::by(stats::SITE_TITLE);
-            if read.twins.is_empty() {
+            let has_zeros = !read.zeroed.is_empty() || !read.copied.is_empty();
+            if read.twins.is_empty() && !has_zeros {
                 list.note_barriers(&read.kept, &read.textures);
             } else {
                 list.note_gpu_barrier_work();
             }
             list.bump_indirect_epoch();
-            if read.twins.is_empty() && coalesce_list_barriers() {
+            if has_zeros {
+                list.flush_pending_barriers();
+                zero_textures(list, read);
+            } else if read.twins.is_empty() && coalesce_list_barriers() {
                 list.queue_barriers(&read.kept, &read.textures);
             } else {
                 record(&list.list7, &read.kept, &read.textures);
@@ -2313,6 +2347,8 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8) -> bo
         read.copies.clear();
         read.twins.clear();
         read.twin_waits.clear();
+        read.zeroed.clear();
+        read.copied.clear();
         read.orders_indirect
     })
 }
@@ -2903,6 +2939,556 @@ pub(crate) mod stats {
             c[SYNC_418],
         );
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum DiscardZeroMode {
+    Auto,
+    Pooled,
+    All,
+    Off,
+}
+
+fn parse_discard_zero_mode(raw: Option<&str>) -> DiscardZeroMode {
+    match raw.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("pooled") => DiscardZeroMode::Pooled,
+        Some("all") => DiscardZeroMode::All,
+        Some("0" | "off" | "false" | "no") => DiscardZeroMode::Off,
+        _ => DiscardZeroMode::Auto,
+    }
+}
+
+pub(crate) fn discard_zero_mode() -> DiscardZeroMode {
+    static MODE: std::sync::OnceLock<DiscardZeroMode> = std::sync::OnceLock::new();
+    *MODE.get_or_init(|| {
+        let mode = parse_discard_zero_mode(std::env::var("LARP_DISCARD_ZERO").ok().as_deref());
+        tracing::info!(?mode, "barriers: discard-zero mode (LARP_DISCARD_ZERO)");
+        mode
+    })
+}
+
+#[inline]
+fn should_zero_on_discard(
+    mode: DiscardZeroMode,
+    pooled: bool,
+    in_alias_pool: bool,
+    has_clear_color: bool,
+    is_own: bool,
+) -> bool {
+    if is_own {
+        return false;
+    }
+    match mode {
+        DiscardZeroMode::Auto => pooled || (in_alias_pool && has_clear_color),
+        DiscardZeroMode::Pooled => pooled,
+        DiscardZeroMode::All => true,
+        DiscardZeroMode::Off => false,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Taken {
+    Cleared,
+    Copied,
+    Written,
+    Kept,
+    Samples,
+    Other,
+}
+
+fn taken(
+    layout: [u32; 2],
+    flags: u32,
+    made: windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_FLAGS,
+    format: u32,
+    samples: u32,
+) -> Option<Taken> {
+    use windows::Win32::Graphics::Direct3D12::{
+        D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+        D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+    };
+    if layout[0] != LAYOUT_UNDEFINED || layout[1] == LAYOUT_UNDEFINED {
+        return None;
+    }
+    let unordered = matches!(
+        layout[1],
+        LAYOUT_UNORDERED_ACCESS | LAYOUT_DIRECT_UNORDERED_ACCESS | LAYOUT_COMPUTE_UNORDERED_ACCESS
+    );
+    let target = made.contains(D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET);
+    let depth = made.contains(D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL);
+    Some(if flags & BARRIER_FLAG_DISCARD == 0 {
+        Taken::Kept
+    } else if written_layout(layout[1]) && !unordered {
+        Taken::Written
+    } else if samples > 1 {
+        Taken::Samples
+    } else if target && !depth && clear_format(format).is_some() {
+        Taken::Cleared
+    } else if !target && made.contains(D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) {
+        Taken::Copied
+    } else {
+        Taken::Other
+    })
+}
+
+pub(crate) fn clear_format(format: u32) -> Option<u32> {
+    match format {
+        1 => Some(2),
+        9 => Some(10),
+        15 => Some(16),
+        23 => Some(24),
+        27 => Some(28),
+        33 => Some(34),
+        39 => Some(41),
+        48 => Some(49),
+        53 => Some(54),
+        60 => Some(61),
+        90 => Some(87),
+        92 => Some(88),
+        5 | 19 | 44 | 70 | 73 | 76 | 79 | 82 | 94 | 97 => None,
+        _ => Some(format),
+    }
+}
+
+pub(crate) const fn is_typeless_format(format: u32) -> bool {
+    matches!(
+        format,
+        1 | 5 | 9 | 15 | 19 | 23 | 27 | 33 | 39 | 44 | 48 | 53 | 60 | 70 | 73 | 76 | 79 | 82 | 90 | 92 | 94 | 97
+    )
+}
+
+pub(crate) const fn clear_format_from_clear_value(clear_fmt: u32) -> Option<u32> {
+    if clear_fmt == 0 || is_typeless_format(clear_fmt) {
+        return None;
+    }
+    if matches!(clear_fmt, 6..=8 | 20..=22 | 40 | 45..=47 | 55 | 71..=84 | 95..=99 | 100..=114 | 116..) {
+        return None;
+    }
+    Some(clear_fmt)
+}
+
+#[derive(Default)]
+struct BatchScratch {
+    cleared: Vec<usize>,
+    dropped: Vec<bool>,
+    then: Vec<Texture>,
+    first: Vec<Texture>,
+    to_copy: Vec<Texture>,
+    from_copy: Vec<Texture>,
+    copied_picks: Vec<usize>,
+}
+
+impl BatchScratch {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn split(&mut self, textures: usize, zeroed: usize) {
+        self.cleared.clear();
+        self.dropped.clear();
+        self.dropped.resize(textures, false);
+        self.then.clear();
+        self.then.reserve(zeroed);
+        self.first.clear();
+        self.first.reserve(textures);
+    }
+}
+
+#[inline]
+const fn post_zero_after(sync_after: u32, access_after: u32) -> (u32, u32) {
+    if sync_after == SYNC_NONE {
+        (SYNC_ALL, ACCESS_COMMON)
+    } else {
+        (sync_after, access_after)
+    }
+}
+
+fn chain_end(textures: &[Texture], i: usize) -> Option<usize> {
+    let t = textures[i];
+    let of = |e: &Texture| e.resource == t.resource;
+    if textures.iter().any(|e| of(e) && e.sub != t.sub && subresources_overlap(t.sub, e.sub)) {
+        return None;
+    }
+    if textures
+        .iter()
+        .any(|e| of(e) && e.sub == t.sub && (e.sync[0] == SYNC_SPLIT || e.sync[1] == SYNC_SPLIT))
+    {
+        return None;
+    }
+    let last = textures.iter().rposition(|e| of(e) && e.sub == t.sub)?;
+    (textures[last].layout[1] != LAYOUT_UNDEFINED).then_some(last)
+}
+
+fn zeroed_batch(textures: &[Texture], zeroed: &[usize], scratch: &mut BatchScratch) {
+    scratch.split(textures.len(), zeroed.len());
+    for &i in zeroed {
+        let t = textures[i];
+        if scratch.cleared.iter().any(|&c| textures[c].resource == t.resource && textures[c].sub == t.sub) {
+            continue;
+        }
+        let Some(last) = chain_end(textures, i) else { continue };
+        scratch.cleared.push(i);
+        let fin = textures[last];
+        let (after_sync, after_access) = post_zero_after(fin.sync[1], fin.access[1]);
+        scratch.then.push(Texture {
+            sync: [SYNC_RENDER_TARGET, after_sync],
+            access: [ACCESS_RENDER_TARGET, after_access],
+            layout: [LAYOUT_RENDER_TARGET, fin.layout[1]],
+            resource: t.resource,
+            sub: t.sub,
+            flags: 0,
+        });
+        for j in i + 1..=last {
+            if textures[j].resource == t.resource && textures[j].sub == t.sub {
+                scratch.dropped[j] = true;
+            }
+        }
+    }
+    for (idx, t) in textures.iter().enumerate() {
+        if scratch.dropped[idx] {
+            continue;
+        }
+        let mut e = *t;
+        if scratch.cleared.contains(&idx) {
+            // Drain prior writers globally since aliased tiles may belong to sibling objects.
+            e.sync = [SYNC_ALL, SYNC_RENDER_TARGET];
+            e.access = [ACCESS_NO_ACCESS, ACCESS_RENDER_TARGET];
+            e.layout = [LAYOUT_UNDEFINED, LAYOUT_RENDER_TARGET];
+        }
+        scratch.first.push(e);
+    }
+}
+
+fn copied_batch(textures: &[Texture], copied: &[usize], scratch: &mut BatchScratch) {
+    let (there, back, picks) = (&mut scratch.to_copy, &mut scratch.from_copy, &mut scratch.copied_picks);
+    there.clear();
+    back.clear();
+    picks.clear();
+    for &i in copied {
+        let Some(last) = chain_end(textures, i) else { continue };
+        let t = textures[last];
+        if there.iter().any(|e| e.resource == t.resource && e.sub == t.sub) {
+            continue;
+        }
+        picks.push(i);
+        let (after_sync, after_access) = post_zero_after(t.sync[1], t.access[1]);
+        there.push(Texture {
+            sync: [SYNC_ALL, SYNC_COPY],
+            access: [after_access, ACCESS_COPY_DEST],
+            layout: [t.layout[1], LAYOUT_COPY_DEST],
+            flags: 0,
+            ..t
+        });
+        back.push(Texture {
+            sync: [SYNC_COPY, after_sync],
+            access: [ACCESS_COPY_DEST, after_access],
+            layout: [LAYOUT_COPY_DEST, t.layout[1]],
+            flags: 0,
+            ..t
+        });
+    }
+}
+
+fn prepare_copy_transitions(first: &mut [Texture], to_copy: &[Texture]) {
+    for copy in to_copy {
+        if let Some(last) = first.iter_mut().rfind(|t| t.resource == copy.resource && t.sub == copy.sub)
+            && last.sync[1] == SYNC_NONE
+        {
+            (last.sync[1], last.access[1]) = post_zero_after(last.sync[1], last.access[1]);
+        }
+    }
+}
+
+fn ensure_memory_drain(kept: &mut Vec<Global>, textures: &[Texture], cleared: &[usize], copied_picks: &[usize]) {
+    if cleared.iter().chain(copied_picks).any(|&i| textures[i].sync[0] == SYNC_NONE) {
+        kept.clear();
+        kept.push(FULL);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum RtvKind {
+    Texture1D,
+    Texture1DArray,
+    Texture2D,
+    Texture2DArray,
+    Texture3D,
+}
+
+pub(crate) fn rtv_kind(dimension: windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_DIMENSION, array: bool) -> Option<RtvKind> {
+    use windows::Win32::Graphics::Direct3D12::*;
+    match dimension {
+        D3D12_RESOURCE_DIMENSION_TEXTURE1D => Some(if array { RtvKind::Texture1DArray } else { RtvKind::Texture1D }),
+        D3D12_RESOURCE_DIMENSION_TEXTURE2D => Some(if array { RtvKind::Texture2DArray } else { RtvKind::Texture2D }),
+        D3D12_RESOURCE_DIMENSION_TEXTURE3D => Some(RtvKind::Texture3D),
+        _ => None,
+    }
+}
+
+fn clear_ranges(mips: u32, slices: u32, sub: [u32; 6]) -> (std::ops::Range<u32>, std::ops::Range<u32>) {
+    if mips == 0 || slices == 0 {
+        return (0..0, 0..0);
+    }
+    if sub[0] == ALL_SUBRESOURCES {
+        (0..mips, 0..slices)
+    } else if sub[1] == 0 {
+        let total = u64::from(mips) * u64::from(slices);
+        if u64::from(sub[0]) >= total {
+            return (0..0, 0..0);
+        }
+        let mip = sub[0] % mips;
+        let slice = sub[0] / mips;
+        (mip..mip + 1, slice..slice + 1)
+    } else if sub[4] != 0 {
+        (0..0, 0..0)
+    } else {
+        let m0 = sub[0].min(mips);
+        let m1 = sub[0].saturating_add(sub[1]).min(mips);
+        let s0 = sub[2].min(slices);
+        let s1 = sub[2].saturating_add(sub[3]).min(slices);
+        (m0..m1, s0..s1)
+    }
+}
+
+thread_local! {
+    static ZERO_SCRATCH: std::cell::RefCell<Option<BatchScratch>> = const { std::cell::RefCell::new(None) };
+    static RTV_VIEWS: std::cell::RefCell<Option<(windows::Win32::Graphics::Direct3D12::ID3D12DescriptorHeap, u32)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn reserve_views(capacity: usize) -> Result<(), ()> {
+    use windows::Win32::Graphics::Direct3D12::*;
+    let Some(host) = crate::host::host() else { return Err(()) };
+    RTV_VIEWS.with(|views| {
+        let mut views = views.borrow_mut();
+        if views.as_ref().is_none_or(|(_, held)| *held < capacity as u32) {
+            let num = capacity.max(16) as u32;
+            // SAFETY: non-shader-visible CPU RTV heap on our live device.
+            let made = unsafe {
+                host.device.CreateDescriptorHeap::<ID3D12DescriptorHeap>(&D3D12_DESCRIPTOR_HEAP_DESC {
+                    Type: D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
+                    NumDescriptors: num,
+                    ..Default::default()
+                })
+            };
+            let Ok(made) = made else { return Err(()) };
+            *views = Some((made, num));
+        }
+        Ok(())
+    })
+}
+
+fn cleared_slots(copies: &[std::sync::Arc<crate::resource::HostTexture>], says: &[(usize, bool)], textures: &[Texture], zeroed: &[usize]) -> usize {
+    let mut needed = 0usize;
+    for &i in zeroed {
+        let Some(&(at, _)) = says.get(i) else { continue };
+        let Some(host_tex) = copies.get(at) else { continue };
+        if host_tex.ensure_clear_rtvs().is_some() {
+            continue;
+        }
+        let [mips, slices, _] = host_tex.shape();
+        let (mip_range, slice_range) = clear_ranges(mips, slices, textures[i].sub);
+        needed = needed.max(mip_range.len() * slice_range.len());
+    }
+    needed
+}
+
+fn clear_range_cached(list: &ID3D12GraphicsCommandList7, host_tex: &crate::resource::HostTexture, sub: [u32; 6]) {
+    let [mips, slices, _] = host_tex.shape();
+    let (mip_range, slice_range) = clear_ranges(mips, slices, sub);
+    if mip_range.is_empty() || slice_range.is_empty() {
+        return;
+    }
+    let color = host_tex.clear_color().unwrap_or([0.0; 4]);
+    if let Some(cached) = host_tex.ensure_clear_rtvs() {
+        for mip in mip_range {
+            for slice in slice_range.clone() {
+                if let Some(handle) = cached.handle(mip, slice) {
+                    // SAFETY: persistent non-shader-visible CPU RTV handle for live `host_tex`.
+                    unsafe { list.ClearRenderTargetView(handle, &color, None) };
+                }
+            }
+        }
+        return;
+    }
+    use windows::Win32::Graphics::Direct3D12::*;
+    let Some(rtv_fmt) = host_tex.clear_format() else { return };
+    let rtv_format = windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT(rtv_fmt as i32);
+    let Some(host) = crate::host::host() else { return };
+    // SAFETY: plain query on a live resource.
+    let desc = unsafe { host_tex.texture.GetDesc() };
+    let Some(kind) = rtv_kind(desc.Dimension, desc.DepthOrArraySize > 1) else { return };
+    RTV_VIEWS.with(|views| {
+        let held = views.borrow();
+        let Some((heap, _)) = held.as_ref() else { return };
+        // SAFETY: plain queries of a live heap and device.
+        let (start, step) = unsafe {
+            (heap.GetCPUDescriptorHandleForHeapStart(), host.device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV))
+        };
+        let mut slot = 0usize;
+        for mip in mip_range {
+            for slice in slice_range.clone() {
+                let handle = D3D12_CPU_DESCRIPTOR_HANDLE { ptr: start.ptr + slot * step as usize };
+                slot += 1;
+                let mut view = D3D12_RENDER_TARGET_VIEW_DESC { Format: rtv_format, ..Default::default() };
+                match kind {
+                    RtvKind::Texture3D => {
+                        view.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE3D;
+                        view.Anonymous.Texture3D = D3D12_TEX3D_RTV { MipSlice: mip, FirstWSlice: 0, WSize: u32::MAX };
+                    }
+                    RtvKind::Texture2DArray => {
+                        view.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2DARRAY;
+                        view.Anonymous.Texture2DArray = D3D12_TEX2D_ARRAY_RTV { MipSlice: mip, FirstArraySlice: slice, ArraySize: 1, PlaneSlice: 0 };
+                    }
+                    RtvKind::Texture2D => {
+                        view.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
+                        view.Anonymous.Texture2D = D3D12_TEX2D_RTV { MipSlice: mip, PlaneSlice: 0 };
+                    }
+                    RtvKind::Texture1DArray => {
+                        view.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE1DARRAY;
+                        view.Anonymous.Texture1DArray = D3D12_TEX1D_ARRAY_RTV { MipSlice: mip, FirstArraySlice: slice, ArraySize: 1 };
+                    }
+                    RtvKind::Texture1D => {
+                        view.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE1D;
+                        view.Anonymous.Texture1D = D3D12_TEX1D_RTV { MipSlice: mip };
+                    }
+                }
+                // SAFETY: exclusive transient CPU RTV slot and live resource.
+                unsafe {
+                    host.device.CreateRenderTargetView(&host_tex.texture, Some(&view), handle);
+                    list.ClearRenderTargetView(handle, &color, None);
+                }
+            }
+        }
+    });
+}
+
+const ZERO_TEXELS: u64 = 8 << 20;
+
+fn zero_texels() -> Option<&'static ID3D12Resource> {
+    static ZEROS: std::sync::OnceLock<ID3D12Resource> = std::sync::OnceLock::new();
+    static FAILED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    if let Some(z) = ZEROS.get() {
+        return Some(z);
+    }
+    let tag = crate::frame::current().wrapping_add(1);
+    if FAILED.load(std::sync::atomic::Ordering::Relaxed) == tag {
+        return None;
+    }
+    let Some(zeros) = crate::host::host().and_then(|h| h.uav_buffer(crate::hostmem::Pool::Copies, ZERO_TEXELS)) else {
+        FAILED.store(tag, std::sync::atomic::Ordering::Relaxed);
+        return None;
+    };
+    crate::host::name(&zeros, || "zeros for the alias pool's textures".to_owned());
+    let _ = ZEROS.set(zeros);
+    ZEROS.get()
+}
+
+fn zero_boxes(height: u32, depth: u32, pitch: u32) -> impl Iterator<Item = [u32; 4]> {
+    let slice = u64::from(height) * u64::from(pitch);
+    let (rows, slices) = if slice <= ZERO_TEXELS {
+        (height, ZERO_TEXELS / slice.max(1))
+    } else {
+        ((ZERO_TEXELS / u64::from(pitch)) as u32, 1)
+    };
+    (0..depth)
+        .step_by(slices as usize)
+        .flat_map(move |z| (0..height).step_by(rows as usize).map(move |y| [y, z, rows.min(height - y), depth.min(z + slices as u32) - z]))
+}
+
+fn copy_zeros_cached(list: &ID3D12GraphicsCommandList7, host_tex: &crate::resource::HostTexture, sub: [u32; 6], zeros: &ID3D12Resource) {
+    use windows::Win32::Graphics::Direct3D12::*;
+    let Some(plan) = host_tex.zero_copy_plan(ZERO_TEXELS).filter(|p| p.planes == 1) else {
+        return;
+    };
+    let (mip_range, slice_range) = clear_ranges(plan.mips, plan.array_size, sub);
+    for index in slice_range.flat_map(|slice| mip_range.clone().map(move |mip| mip + slice * plan.mips)) {
+        let Some(sub_plan) = plan.subs.get(index as usize) else { continue };
+        let fp = sub_plan.footprint;
+        let to = D3D12_TEXTURE_COPY_LOCATION {
+            // SAFETY: borrowed pointer the open list holds via `HostList::stated`.
+            pResource: unsafe { std::mem::transmute_copy(&host_tex.texture) },
+            Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: index },
+        };
+        for [y, z, height, depth] in zero_boxes(fp.Height, fp.Depth, fp.RowPitch) {
+            let from = D3D12_TEXTURE_COPY_LOCATION {
+                // SAFETY: as above.
+                pResource: unsafe { std::mem::transmute_copy(zeros) },
+                Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                    PlacedFootprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
+                        Offset: 0,
+                        Footprint: D3D12_SUBRESOURCE_FOOTPRINT { Height: height, Depth: depth, ..fp },
+                    },
+                },
+            };
+            // SAFETY: open list with live source/destination buffers held through submission.
+            unsafe { list.CopyTextureRegion(&to, 0, y, z, &from, None) };
+        }
+    }
+}
+
+fn zero_textures(list: &HostList, read: &mut Read) {
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+    static SAID: AtomicBool = AtomicBool::new(false);
+    let needed = cleared_slots(&read.copies, &read.says, &read.textures, &read.zeroed);
+    ZERO_SCRATCH.with(|scratch| {
+        let mut scratch = scratch.borrow_mut();
+        let scratch = scratch.get_or_insert_with(BatchScratch::new);
+        let planned = if needed > 0 && reserve_views(needed).is_err() {
+            scratch.cleared.clear();
+            scratch.then.clear();
+            scratch.first.clear();
+            false
+        } else {
+            zeroed_batch(&read.textures, &read.zeroed, scratch);
+            true
+        };
+        let zeros = (!read.copied.is_empty()).then(zero_texels).flatten();
+        if zeros.is_some() {
+            copied_batch(&read.textures, &read.copied, scratch);
+        } else {
+            scratch.to_copy.clear();
+            scratch.from_copy.clear();
+            scratch.copied_picks.clear();
+        }
+        ensure_memory_drain(&mut read.kept, &read.textures, &scratch.cleared, &scratch.copied_picks);
+        let first = if planned { &mut scratch.first } else { &mut read.textures };
+        prepare_copy_transitions(first, &scratch.to_copy);
+        record(&list.list7, &read.kept, first);
+        for &i in &scratch.cleared {
+            let t = &read.textures[i];
+            if let Some(&(at, _)) = read.says.get(i)
+                && let Some(host_tex) = read.copies.get(at)
+            {
+                clear_range_cached(&list.list7, host_tex, t.sub);
+            }
+        }
+        if let Some(zeros) = zeros
+            && !scratch.to_copy.is_empty()
+        {
+            record(&list.list7, &[], &scratch.to_copy);
+            for (t, &pick_idx) in scratch.to_copy.iter().zip(&scratch.copied_picks) {
+                if let Some(&(at, _)) = read.says.get(pick_idx)
+                    && let Some(host_tex) = read.copies.get(at)
+                {
+                    copy_zeros_cached(&list.list7, host_tex, t.sub, zeros);
+                }
+            }
+            scratch.then.append(&mut scratch.from_copy);
+        }
+        if !scratch.then.is_empty() {
+            record(&list.list7, &[], &scratch.then);
+        }
+        if !scratch.cleared.is_empty() && !SAID.load(Relaxed) {
+            SAID.store(true, Relaxed);
+            tracing::info!(
+                "alias pool: a render target the title takes into use for its shaders with discard is cleared to zero, as the \
+                 console's discard leaves it (said once)"
+            );
+        }
+    });
 }
 
 #[cfg(test)]

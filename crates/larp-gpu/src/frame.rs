@@ -308,6 +308,12 @@ pub(crate) fn adaptive_holding() -> bool {
     framepace::ADAPTIVE_HOLDING.load(Ordering::Relaxed)
 }
 
+// The first generated present can itself depend on an unheld flip. Keep both
+// holds suspended through startup, menu pauses and transient 1x samples.
+fn generation_owns_flip(layer_effective: bool, xess_presents: bool, observed: bool) -> bool {
+    layer_effective || xess_presents || observed
+}
+
 /// Effective base interval at the last wait, or zero before the first wait.
 pub(crate) fn interval_us() -> u32 {
     INTERVAL_US.load(Ordering::Relaxed)
@@ -366,6 +372,14 @@ impl FrameClock {
         let mut timer = Timer::new(Instant::now(), interval, first);
         timer.generation = self.timer.as_ref().map_or(0, |old| old.generation.wrapping_add(1));
         self.timer = Some(timer);
+    }
+
+    fn publish_holding(&self, owner: &Arc<Mutex<framepace::Pacer>>, holding: bool) {
+        if let Some(current) = self.timer.as_ref().and_then(|t| t.pacer.as_ref())
+            && Arc::ptr_eq(current, owner)
+        {
+            framepace::ADAPTIVE_HOLDING.store(holding, Ordering::Relaxed);
+        }
     }
 
     fn complete(&mut self, index: usize, generation: u64, plan: &Plan, arrival: Instant) {
@@ -737,7 +751,11 @@ pub(crate) extern "system" fn wait(
         let previous = clock.last[index];
         let timer = clock.timer_at(now);
         let interval = timer.interval;
-        let generating = kind == FLIP && crate::dlssfg::OBSERVED.generating();
+        let generating = kind == FLIP && generation_owns_flip(
+            crate::dlssfg::generator_effective(),
+            crate::xefg::presents(),
+            crate::dlssfg::OBSERVED.generating(),
+        );
         let hold_ns = if kind == FLIP && !generating && !adaptive_holding() {
             VBLANK_HOLD_NS.load(Ordering::Relaxed)
         } else {
@@ -748,11 +766,19 @@ pub(crate) extern "system" fn wait(
         let start = c.start;
         let plan = c.plan_with_rebase(now, period, previous, limit, pacing);
         let pacer = timer.flip_pacer(kind, &plan, pacing, generating);
+        if kind == FLIP && timer.pacer.is_none() {
+            framepace::ADAPTIVE_HOLDING.store(false, Ordering::Relaxed);
+        }
         (start, interval, timer.generation, plan, now, pacer)
     };
     let interval_us = interval.as_micros().min(u128::from(u32::MAX)) as u32;
     INTERVAL_US.store(interval_us, Ordering::Relaxed);
     let sample = plan.sample(pacer.as_deref(), now, interval_us, limit);
+    if let (Some(sample), Some(owner)) = (&sample, &pacer)
+        && sample.holding() != adaptive_holding()
+    {
+        clock().publish_holding(owner, sample.holding());
+    }
     let Plan { poll, mut hr, target, planned, .. } = plan;
     let _timed = crate::framewaits::call(if poll {
         crate::framewaits::Call::EventPoll
@@ -842,6 +868,30 @@ mod tests {
 
     const PACED: Pacing = Pacing { replay: false, rebase: true, catch_up: false, adaptive: false };
     const ADAPTIVE: Pacing = Pacing { adaptive: true, ..PACED };
+
+    #[test]
+    fn vblanks_yield_to_the_live_adaptive_controller_until_it_stops() {
+        let mut now = Instant::now();
+        let mut clock = FrameClock::default();
+        let timer = clock.timer_at(now);
+        let mut last = 0;
+        for _ in 0..40 {
+            now += Duration::from_millis(31);
+            let plan = flip(timer, now, last, SIXTIETH, ADAPTIVE);
+            last = plan.tick;
+            now += plan.planned;
+        }
+        let owner = timer.pacer.clone().unwrap();
+        let mut sample = owner.lock().unwrap();
+        clock.publish_holding(&owner, sample.holding());
+        assert!(adaptive_holding());
+        sample.arrived(now + Duration::from_secs(2), 16_667);
+        clock.publish_holding(&owner, sample.holding());
+        assert!(!adaptive_holding());
+        clock.restart(Duration::from_millis(25));
+        clock.publish_holding(&owner, true);
+        assert!(!adaptive_holding(), "a retired wait cannot re-engage the guard");
+    }
 
     /// Complete a flip at its planned deadline without changing global clocks.
     fn flip(timer: &mut Timer, now: Instant, last: u64, limit: Duration, pacing: Pacing) -> Plan {

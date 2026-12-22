@@ -2021,6 +2021,34 @@ impl HostHeap {
         }
     }
 
+    pub(super) fn unmake_placed_in(&self, heaps: &[usize]) -> u32 {
+        if self.sampler || heaps.is_empty() {
+            return 0;
+        }
+        let mut cleared = 0;
+        for index in 0..self.count {
+            let in_heaps = self
+                .kept
+                .get(index as usize)
+                .is_some_and(|k| {
+                    k.lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .as_ref()
+                        .and_then(|kept| crate::poolheap::heap_of(&kept.resource))
+                        .is_some_and(|heap| heaps.contains(&heap))
+                });
+            if !in_heaps {
+                continue;
+            }
+            let mut made = self.made.lock(index);
+            if self.keeps(index) {
+                self.clear_stale(&mut made, index);
+                cleared += 1;
+            }
+        }
+        cleared
+    }
+
     /// Whether title slot `index` holds a host resource for what it shows.
     pub(crate) fn keeps(&self, index: u32) -> bool {
         self.kept.get(index as usize).is_some_and(|k| k.lock().unwrap_or_else(|e| e.into_inner()).is_some())

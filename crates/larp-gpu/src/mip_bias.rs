@@ -85,7 +85,7 @@ pub(crate) fn set_scale(ratio: Option<f32>) {
     RENDER_RATIO.store(bits, Relaxed);
 }
 
-pub(crate) fn render_ratio() -> Option<f32> {
+fn render_ratio() -> Option<f32> {
     let bits = RENDER_RATIO.load(Relaxed);
     (bits != 0).then(|| f32::from_bits(bits))
 }
@@ -302,6 +302,25 @@ mod tests {
         assert_eq!(offset(Mode::Offset(0.5), None), 0.5);
         assert_eq!(offset(Mode::Offset(f32::NAN), None), 0.0);
         assert_eq!(offset(Mode::Off, r(720.0, 1080.0)), 0.0);
+    }
+
+    #[test]
+    fn the_curve_is_not_added_to_the_titles_own_and_a_number_is() {
+        let ratio = Some(0.5);
+        for mode in [Mode::Auto, Mode::AutoSoft] {
+            assert_eq!(offset_beside(mode, ratio, true), 0.0, "{mode:?}");
+            assert_eq!(offset_beside(mode, ratio, false), offset(mode, ratio), "{mode:?}");
+        }
+        for biased in [false, true] {
+            assert_eq!(offset_beside(Mode::Offset(0.5), ratio, biased), 0.5);
+            assert_eq!(offset_beside(Mode::Off, ratio, biased), 0.0);
+        }
+        let own = D3D12_SAMPLER_DESC { MipLODBias: -2.0, ..desc(|_| ()) };
+        let with = |mode| apply(own, offset_beside(mode, ratio, true)).0.MipLODBias;
+        assert_eq!(with(Mode::Auto), -2.0);
+        assert_eq!(with(Mode::AutoSoft), -2.0);
+        assert_eq!(with(Mode::Offset(0.5)), -1.5);
+        assert_eq!(with(Mode::Offset(-0.5)), -2.5);
     }
 
     #[test]

@@ -5776,6 +5776,11 @@ impl HeapPassGate {
         }
     }
 
+    fn pending_owner(&self, stamp: u64) -> Option<u64> {
+        let active = self.in_flight.load(Ordering::Acquire);
+        (self.completed.load(Ordering::Acquire) < stamp).then_some(active)
+    }
+
     fn turn(&self, stamp: u64, wait: bool) -> PassTurn<'_> {
         loop {
             if self.completed.load(Ordering::Acquire) >= stamp {
@@ -5796,7 +5801,9 @@ impl HeapPassGate {
                 self.in_flight.store(stamp, Ordering::Release);
                 return PassTurn::Run(PassRun { gate: self, stamp, finished: false, _lock: guard });
             }
-            let active = self.in_flight.load(Ordering::Acquire);
+            let Some(active) = self.pending_owner(stamp) else {
+                return PassTurn::Done;
+            };
             if active >= stamp {
                 // SAFETY: `in_flight` and `active` are live aligned 8-byte values.
                 unsafe {
@@ -5907,6 +5914,27 @@ mod heap_pass_tests {
             for wait in [false, true] {
                 assert!(matches!(gate.turn(stamp, wait), PassTurn::Done));
             }
+        }
+    }
+
+    #[test]
+    fn a_later_owner_only_delays_unfinished_stamps() {
+        for finish in [false, true] {
+            let gate = HeapPassGate::new();
+            let old = start(&gate, 7);
+            assert!(matches!(gate.turn(7, false), PassTurn::Owed));
+            assert_eq!(gate.pending_owner(7), Some(7));
+            if finish {
+                old.finish();
+            } else {
+                drop(old);
+            }
+            assert_eq!(gate.pending_owner(7), if finish { None } else { Some(0) });
+            let next = start(&gate, 8);
+            assert_eq!(gate.pending_owner(7), if finish { None } else { Some(8) });
+            assert_eq!(gate.pending_owner(8), Some(8));
+            next.finish();
+            assert_eq!(gate.pending_owner(7), None);
         }
     }
 
@@ -11364,6 +11392,32 @@ impl State {
             crate::rr::note_hit_distance(resource);
         }
     }
+    /// Right after an indirect dispatch of `p` (the title makes no other of it): the water its ray
+    /// prepass read goes to Ray Reconstruction's guides ([`crate::rr::water`]).
+    fn keep_rr_water(&mut self, list: &HostList, p: &HostPipeline) {
+        if p.indirect.rr_water
+            && crate::rr::wants_water()
+            && let Some(bound) = self.rr_water_bound()
+            && crate::rr::water::keep(list, bound)
+        {
+            self.after_foreign(list);
+        }
+    }
+
+    /// The two textures the water ray prepass reads, each by its first mip and plane. Views of
+    /// memory are none of these.
+    fn rr_water_bound(&self) -> Option<crate::rr::water::Bound> {
+        let Some(&Root::Table(table)) = self.roots_ref(true).get(1) else {
+            return None;
+        };
+        let read = |offset: u64| match crate::descriptor::view(table + offset * 4)? {
+            View::Shader(r, None) => Some(r),
+            View::Shader(r, Some(d)) if d[1] == D3D12_SRV_DIMENSION_TEXTURE2D.0 as u32 && d[4] == 0 && d[6] == 0 => Some(r),
+            _ => None,
+        };
+        Some(crate::rr::water::Bound { surface: read(72)?, depth: read(24)? })
+    }
+
     /// The host slot of the title's slot that the table entry `u` names,
     /// made from the title's record, and the memory of its view made
     /// readable for the draw.
@@ -16088,6 +16142,7 @@ impl State {
         self.note_views(list, kind == DISPATCH, Some(if parts.is_some() { None } else { Some((arguments, len)) }));
         if kind == DISPATCH {
             inc_dispatched();
+            self.keep_rr_water(list, p);
         } else {
             inc_drawn();
         }

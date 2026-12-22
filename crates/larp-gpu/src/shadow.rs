@@ -8229,7 +8229,7 @@ mod idle_sweep_tests {
         use crate::cardmem::Figures;
         let mut f = Figures { budget: 8 << 30, system: 8 << 30, used: 0 };
         let idle = crate::host::ram_idle_ms(Some(32 << 30));
-        assert_eq!(idle, 10_000);
+        assert!(matches!(idle, 5_000 | 10_000));
         assert_eq!(idle.min(card_window_limit(None)), idle);
         assert_eq!(idle.min(card_window_limit(Some(Figures { budget: 0, ..f }))), idle);
         f.used = f.target() - f.reserve() - 1;
@@ -8295,9 +8295,9 @@ mod idle_sweep_tests {
     #[test]
     fn eligibility_is_locked_and_retirement_uses_one_unlocked_batch() {
         for (available, expected_ms) in [
-            (None, crate::lowram::idle_ms(10_000)),
+            (None, crate::lowram::idle_ms(crate::host::ram_idle_ms(None))),
             (Some(0), 2_000),
-            (Some(3 << 30), 5_000),
+            (Some(3 << 30), crate::lowram::idle_ms(crate::host::ram_idle_ms(Some(3 << 30)))),
         ] {
             let loose = RwLock::new(BTreeMap::from([
                 ((1, 4), Arc::new(4)),

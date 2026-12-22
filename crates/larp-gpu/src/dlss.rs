@@ -404,6 +404,10 @@ pub fn resetting() {
     let active = wanted() && NOT_USED.get().is_none() && upscaler_of(asked) != OWN;
     crate::mip_bias::set_scale(active.then(|| f32::from_bits(asked as u32)));
     let was = TAKEN.swap(asked, Relaxed);
+    if upscaler_of(asked) != DLSS {
+        // Only a DLSS dispatch would let them go, and none comes now.
+        crate::rr::release_guides();
+    }
     if was != asked {
         tracing::info!(
             upscaler = name(upscaler_of(asked)),
@@ -478,7 +482,7 @@ const QUERY_GPU_MEMORY: u64 = 0x0001_0008;
 const FFX_HDR: u32 = 1 << 0;
 const FFX_DISPLAY_RESOLUTION_MV: u32 = 1 << 1;
 const FFX_MV_JITTERED: u32 = 1 << 2;
-const FFX_DEPTH_INVERTED: u32 = 1 << 3;
+pub(crate) const FFX_DEPTH_INVERTED: u32 = 1 << 3;
 const FFX_AUTO_EXPOSURE: u32 = 1 << 5;
 
 // NGX constants (`nvsdk_ngx_defs.h`).
@@ -491,13 +495,11 @@ const DLSS_MV_LOW_RES: i32 = 1 << 1;
 const DLSS_MV_JITTERED: i32 = 1 << 2;
 const DLSS_DEPTH_INVERTED: i32 = 1 << 3;
 const DLSS_AUTO_EXPOSURE: i32 = 1 << 6;
-const PRESET_DEFAULT: u32 = 0;
 /// `NVSDK_NGX_DLSS_Hint_Render_Preset_K`: the transformer model's default
 /// for DLAA, Quality and Balanced.
 const PRESET_K: u32 = 11;
-/// `NVSDK_NGX_DLSS_Hint_Render_Preset_L`: default for UltraPerformance.
+/// `..._L` and `..._M`: NVIDIA's choice for Ultra Performance and for Performance.
 const PRESET_L: u32 = 12;
-/// `NVSDK_NGX_DLSS_Hint_Render_Preset_M`: default for Performance.
 const PRESET_M: u32 = 13;
 
 /// `NVSDK_NGX_SUCCEED`.
@@ -673,7 +675,10 @@ pub(crate) struct Ngx {
     pub(crate) evaluate: EvaluateFeature,
     pub(crate) release: ReleaseFeature,
     pub(crate) layout: Layout,
-    preset: u32,
+    /// The preset asked, or `None` to choose by mode ([`sr_preset`]).
+    preset: Option<u32>,
+    /// The card computes presets L and M slowly ([`crate::overlay::advisor::without_fp8`]).
+    without_fp8: bool,
     negate_jitter: bool,
     rr_available: bool,
 }
@@ -829,55 +834,37 @@ pub(crate) fn driver_version() -> Option<u32> {
     (status == 0 && version != 0).then_some(version)
 }
 
-/// Parses `LARP_DLSS_PRESET` (`default`|`auto`|`0`|empty -> 0 split K/M/L default, letter `A..=O` or numeric).
-pub fn parse_sr_preset(raw: Option<&str>) -> u32 {
-    let Some(v) = raw.map(str::trim).filter(|v| !v.is_empty()) else {
-        return PRESET_DEFAULT;
-    };
-    if v.eq_ignore_ascii_case("default") || v.eq_ignore_ascii_case("auto") {
-        return PRESET_DEFAULT;
-    }
-    match v.parse::<u32>() {
-        Ok(n) => n,
-        Err(_) => match v.to_ascii_uppercase().as_bytes() {
-            [c @ b'A'..=b'O'] => u32::from(c - b'A') + 1,
-            _ => PRESET_DEFAULT,
-        },
-    }
+fn asked_preset(value: Option<&str>) -> Option<u32> {
+    let value = value?.trim();
+    value.parse().ok().or(match value.to_ascii_uppercase().as_bytes() {
+        [c @ b'A'..=b'O'] => Some(u32::from(c - b'A') + 1),
+        _ => None,
+    })
 }
 
-/// The preset asked (`LARP_DLSS_PRESET`: a letter or number), else `0` (K through Balanced, M for Performance, L for UltraPerformance).
-fn preset() -> u32 {
-    parse_sr_preset(std::env::var("LARP_DLSS_PRESET").ok().as_deref())
+fn sr_preset(asked: Option<u32>, without_fp8: bool, quality: i32) -> u32 {
+    asked.unwrap_or(match quality {
+        0 if !without_fp8 => PRESET_M,
+        3 if !without_fp8 => PRESET_L,
+        _ => PRESET_K,
+    })
 }
 
-/// Maps `LARP_DLSS_PRESET` to the 6 NGX Super Resolution render preset hints.
-pub fn sr_preset_hints(preset: u32) -> [(&'static std::ffi::CStr, u32); 6] {
-    let (hi, perf, ultra_perf) = if preset == PRESET_DEFAULT {
-        (PRESET_K, PRESET_M, PRESET_L)
-    } else {
-        (preset, preset, preset)
-    };
-    [
-        (c"DLSS.Hint.Render.Preset.DLAA", hi),
-        (c"DLSS.Hint.Render.Preset.UltraQuality", hi),
-        (c"DLSS.Hint.Render.Preset.Quality", hi),
-        (c"DLSS.Hint.Render.Preset.Balanced", hi),
-        (c"DLSS.Hint.Render.Preset.Performance", perf),
-        (c"DLSS.Hint.Render.Preset.UltraPerformance", ultra_perf),
-    ]
-}
+static SR_PRESET: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 fn preset_name(preset: u32) -> String {
     match preset {
-        PRESET_DEFAULT => "auto(K/M/L)".to_owned(),
         1..=15 => char::from(b'A' + (preset - 1) as u8).to_string(),
         n => n.to_string(),
     }
 }
 
 pub(crate) fn active_preset() -> Option<String> {
-    NGX.get().filter(|_| upscaler() == DLSS).map(|ngx| preset_name(ngx.preset))
+    let ngx = NGX.get().filter(|_| upscaler() == DLSS)?;
+    Some(preset_name(match SR_PRESET.load(Relaxed) {
+        0 => sr_preset(ngx.preset, ngx.without_fp8, perf_quality(f32::from_bits(selection() as u32))),
+        made => made,
+    }))
 }
 
 /// NGX searches the executable and the optional model directory. An
@@ -1012,7 +999,8 @@ pub fn prepare() -> Result<String, String> {
             model.as_deref().unwrap_or("none: LARP_DLSS_PATH unset")
         ));
     }
-    let preset = preset();
+    let preset = asked_preset(std::env::var("LARP_DLSS_PRESET").ok().as_deref());
+    let without_fp8 = crate::overlay::advisor::without_fp8();
     let negate_jitter = std::env::var("LARP_DLSS_JITTER").as_deref() == Ok("negate");
     let _ = NGX.set(Ngx {
         allocate,
@@ -1025,13 +1013,14 @@ pub fn prepare() -> Result<String, String> {
         release,
         layout,
         preset,
+        without_fp8,
         negate_jitter,
         rr_available,
     });
     Ok(format!(
         "NGX core {core}, model folder {}, preset {}, RR {}, parameter maps with {}{}",
         model.as_deref().unwrap_or("none (the program's own)"),
-        preset_name(preset),
+        preset.map_or_else(|| "by mode".to_owned(), preset_name),
         if rr_available { "available" } else { "unavailable" },
         layout.name,
         if negate_jitter { ", jitter negated (LARP_DLSS_JITTER=negate)" } else { "" }
@@ -1469,101 +1458,77 @@ fn make_feature(
     map.set_i32(c"DLSS.Feature.Create.Flags", flags);
     map.set_i32(c"DLSS.Enable.Output.Subrects", 0);
     map.set_i32(c"FreeMemOnReleaseFeature", 1);
-    if let Some(is_packed) = packed {
+    let (feature_id, hints, preset_val) = if let Some(is_packed) = packed {
         map.set_i32(c"DLSS.Denoise.Mode", 1);
         map.set_i32(c"DLSS.Roughness.Mode", i32::from(is_packed));
         map.set_i32(c"DLSS.Use.HW.Depth", 1);
-        let rr_preset = crate::rr::preset();
-        for hint in [
-            c"RayReconstruction.Hint.Render.Preset.DLAA",
-            c"RayReconstruction.Hint.Render.Preset.Quality",
-            c"RayReconstruction.Hint.Render.Preset.Balanced",
-            c"RayReconstruction.Hint.Render.Preset.Performance",
-            c"RayReconstruction.Hint.Render.Preset.UltraPerformance",
-            c"RayReconstruction.Hint.Render.Preset.UltraQuality",
-        ] {
-            map.set_u32(hint, rr_preset);
-        }
-        let mut handle = std::ptr::null_mut();
-        let memory = |when| {
-            if let Some(host) = crate::host::host() {
-                host.log_video_memory(when);
-            }
-        };
-        memory("right before the DLSS Ray Reconstruction feature is made");
-        // SAFETY: an open host list, a map of the core's and its out pointer.
-        let result = unsafe { (ngx.create)(list, NGX_FEATURE_SUPER_SAMPLING_DENOISING, params, &mut handle) };
-        memory("right after the DLSS Ray Reconstruction feature is made");
-        if !succeeded(result) || handle.is_null() {
-            // SAFETY: a map from `allocate`.
-            unsafe { (ngx.destroy)(params) };
-            once_failed("creating Ray Reconstruction feature", result);
-            return None;
-        }
-        CREATED.fetch_add(1, Relaxed);
-        LIVE_RR.fetch_add(1, Relaxed);
-        tracing::info!(
-            render = format_args!("{}x{}", render[0], render[1]),
-            output = format_args!("{}x{}", output[0], output[1]),
-            perf_quality = quality,
-            preset = preset_name(rr_preset),
-            flags = format_args!("{flags:#x}"),
-            ray_reconstruction = true,
-            packed_roughness = packed,
-            "DLSS: feature made"
-        );
-        return Some(Feature {
-            handle: handle as usize,
-            params: params as usize,
-            render,
-            output,
-            quality,
-            auto_exposure,
-            packed,
-            last_evaluated: AtomicU64::new(0),
-        });
-    }
-    let hints = sr_preset_hints(ngx.preset);
-    for (hint, val) in hints {
-        map.set_u32(hint, val);
-    }
-    let preset_val = match quality {
-        5 => hints[0].1,
-        4 => hints[1].1,
-        2 => hints[2].1,
-        1 => hints[3].1,
-        0 => hints[4].1,
-        _ => hints[5].1,
+        (
+            NGX_FEATURE_SUPER_SAMPLING_DENOISING,
+            [
+                c"RayReconstruction.Hint.Render.Preset.DLAA",
+                c"RayReconstruction.Hint.Render.Preset.Quality",
+                c"RayReconstruction.Hint.Render.Preset.Balanced",
+                c"RayReconstruction.Hint.Render.Preset.Performance",
+                c"RayReconstruction.Hint.Render.Preset.UltraPerformance",
+                c"RayReconstruction.Hint.Render.Preset.UltraQuality",
+            ],
+            crate::rr::preset(),
+        )
+    } else {
+        (
+            NGX_FEATURE_SUPER_SAMPLING,
+            [
+                c"DLSS.Hint.Render.Preset.DLAA",
+                c"DLSS.Hint.Render.Preset.Quality",
+                c"DLSS.Hint.Render.Preset.Balanced",
+                c"DLSS.Hint.Render.Preset.Performance",
+                c"DLSS.Hint.Render.Preset.UltraPerformance",
+                c"DLSS.Hint.Render.Preset.UltraQuality",
+            ],
+            sr_preset(ngx.preset, ngx.without_fp8, quality),
+        )
     };
+    for hint in hints {
+        map.set_u32(hint, preset_val);
+    }
     let mut handle = std::ptr::null_mut();
-    // (What the feature takes of the card is in no pool of the account:
-    // the system's figures around its making say it.)
     let memory = |when| {
         if let Some(host) = crate::host::host() {
             host.log_video_memory(when);
         }
     };
-    memory("right before the DLSS feature is made");
+    memory(if packed.is_some() {
+        "right before the DLSS Ray Reconstruction feature is made"
+    } else {
+        "right before the DLSS feature is made"
+    });
     // SAFETY: an open host list, a map of the core's and its out pointer.
-    let result = unsafe { (ngx.create)(list, NGX_FEATURE_SUPER_SAMPLING, params, &mut handle) };
-    memory("right after the DLSS feature is made");
+    let result = unsafe { (ngx.create)(list, feature_id, params, &mut handle) };
+    memory(if packed.is_some() {
+        "right after the DLSS Ray Reconstruction feature is made"
+    } else {
+        "right after the DLSS feature is made"
+    });
     if !succeeded(result) || handle.is_null() {
         // SAFETY: a map from `allocate`.
         unsafe { (ngx.destroy)(params) };
-        once_failed("creating the feature", result);
+        once_failed(if packed.is_some() { "creating Ray Reconstruction feature" } else { "creating the feature" }, result);
         return None;
     }
     CREATED.fetch_add(1, Relaxed);
-    // Count successful SR creation (including standby) from the start
-    // of the request, so a slow NGX call cannot hide a quick fallback.
-    SR_BACKOFF.lock().unwrap_or_else(|e| e.into_inner()).created(started);
+    if packed.is_some() {
+        LIVE_RR.fetch_add(1, Relaxed);
+    } else {
+        SR_PRESET.store(preset_val, Relaxed);
+        SR_BACKOFF.lock().unwrap_or_else(|e| e.into_inner()).created(started);
+    }
     tracing::info!(
         render = format_args!("{}x{}", render[0], render[1]),
         output = format_args!("{}x{}", output[0], output[1]),
         perf_quality = quality,
         preset = preset_name(preset_val),
         flags = format_args!("{flags:#x}"),
-        ray_reconstruction = false,
+        ray_reconstruction = packed.is_some(),
         packed_roughness = packed,
         "DLSS: feature made"
     );
@@ -2291,7 +2256,9 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
         ran = true;
         // The colour's host copy once, for the upscaler and Ray Reconstruction both.
         let color_res = input_resource(list, title_color).cloned();
-        let found = (color_res.as_ref().map(Interface::as_raw), input(list, depth), input(list, vectors), output(list, out));
+        let depth_res = input_resource(list, depth).cloned();
+        let raw_of = |r: &Option<ID3D12Resource>| r.as_ref().map(Interface::as_raw);
+        let found = (raw_of(&color_res), raw_of(&depth_res), input(list, vectors), output(list, out));
         let (Some(color), Some(depth), Some(vectors), Some(out)) = found else {
             SKIPPED.fetch_add(1, Relaxed);
             static SAID: AtomicBool = AtomicBool::new(false);
@@ -2357,7 +2324,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
         });
         let combining = masks.is_some();
         let guides = with_rr_masks(masks.unwrap_or_default(), || {
-            crate::rr::gather(list, render, ctx.flags, color_res.as_ref())
+            crate::rr::gather(list, render, ctx.flags, color_res.as_ref(), depth_res.as_ref())
         });
         // Only the conversion reads the transparency texture. SR retains
         // the original reactive input even if RR creation or evaluation fails.
@@ -3299,6 +3266,21 @@ mod tests {
                 let width = lines.min(output / 16).max(1) * 16;
                 assert_eq!(perf_quality(width as f32 / output as f32), expected, "{output} at {scale}");
             }
+        }
+    }
+
+    #[test]
+    fn the_default_preset_follows_the_mode_and_the_card() {
+        let name = |asked: Option<&str>, without_fp8, scale| {
+            super::preset_name(super::sr_preset(super::asked_preset(asked), without_fp8, perf_quality(scale)))
+        };
+        for (scale, newer) in [(1.0, "K"), (2.0 / 3.0, "K"), (0.58, "K"), (0.5, "M"), (1.0 / 3.0, "L")] {
+            assert_eq!(name(None, false, scale), newer, "{scale}");
+            assert_eq!(name(None, true, scale), "K", "{scale} without FP8");
+            for (asked, preset) in [("M", "M"), (" l ", "L"), ("5", "E")] {
+                assert_eq!((name(Some(asked), false, scale), name(Some(asked), true, scale)), (preset.into(), preset.into()));
+            }
+            assert_eq!(name(Some("default"), false, scale), newer, "not a preset: as if unset");
         }
     }
 

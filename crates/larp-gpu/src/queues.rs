@@ -516,3 +516,9 @@ pub(crate) fn line(frames: f64) {
         u[COMPUTE][2],
     );
 }
+
+/// Whether a host list's type tells the host queue it runs on: not where the title's compute
+/// queues run on a graphics queue of their own.
+pub(crate) fn told_by_list() -> bool {
+    one() || async_compute()
+}

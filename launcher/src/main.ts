@@ -276,7 +276,7 @@ let modProgress: { id: string; message: string; bytes: number; total: number | n
 type ReleaseCategory = 'new' | 'improved' | 'changed' | 'fixed'
 type ReleaseFilter = 'all' | ReleaseCategory
 
-let selectedReleaseId = 'v0.3.0'
+let selectedReleaseId = 'v0.3.1'
 let releaseFilter: ReleaseFilter = 'all'
 let creditsSubTab: 'credits' | 'licenses' = 'credits'
 let githubStats: GithubCommunityStats | null = null
@@ -5509,20 +5509,18 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
  * ============================================================================ */
 
 const BUILTIN_WHATS_NEW = {
-  version: '0.3.0',
+  version: '0.3.1',
   launcherNotes: [
-    'Hyperport v0.3.0 Unified Main Convergence (v0.2.8 -> v0.3.0): 1080p, 2K, and 4K 60+ FPS scaling target across GTX 10 / RTX 20–50, AMD RDNA 1–4, Intel Arc/Xe, and Intel/AMD CPUs',
-    'Unified Main Server & All-Release Portal: Removed split testing channel in favor of one unified Main Server & dynamic all-version release index, added in-header Fullscreen toggle, wired Texture Sharpness / 16x Anisotropic Filtering / Full-Detail Reflections, and kept clean Forest Green & Black Clay/Glassmorphism',
-    'Overlay Telemetry & Launcher Sync: Added live Virtual Memory consumption meter to the in-game F9 telemetry HUD and unified Settings / F10 Menu catalog parity across all graphics options',
+    'Hyperport v0.3.1 Cumulative Release (v0.2.8 -> v0.3.1): Fixed Launcher header Fullscreen ACL permission denial, unified Main Server & multi-version Portal, added Texture Sharpness / 16x Anisotropic Filtering / Full-Detail Reflections controls, and kept clean Forest Green & Black Clay/Glassmorphism',
+    'Overlay & Telemetry Sync: Added live Virtual Memory consumption meter to the in-game F9 telemetry HUD and unified Settings / F10 Menu parity across Native TAAU, DLSS 5/4.5, FSR 3.1/4.0+, XeSS, and 2x-6x FG/MFG',
   ],
   clientNotes: [
-    '60+ FPS Multi-Resolution Runtime Architecture: Integrated cache-pack serialization, 6-band mip bias tuning, R16G16B16A16F ESRAM shadow/copy heap isolation, Intel Arc per-list allocators, and pre-compile PSO warmup across Native TAAU, DLSS 5/4.5, FSR 3.1/4.0+, XeSS, and 2x–6x FG/MFG',
-    'Cross-Vendor & Console Parity Upgrades: Tuned Series S and Series X memory & GI budgets, wired full-detail reflections, 16x anisotropic sampler overrides, and DirectStorage ZLIB/BCPack decode caching',
+    '1080p / 2K / 4K 60+ FPS Cross-GPU Engine Upgrades: Added Ray Reconstruction water surface guides (keep_water), RTX 20/30 non-FP8 Preset K protection, ReflectionTiles separation across GI transitions, drivercache junction probing, non-stacking mip_bias, HeapPassGate::pending_owner precision, adaptive frame pacing holding, cache-pack serialization, Intel Arc allocators, and Series S/X parity',
+    'VRAM Efficiency & Low-Spec Rescue: Eliminated the 761 -> 1518 MiB AliasPool upscaler-switch leak via active Replaced heap unpinning and lowered copy-heap residency priority so textures stay resident on 4-8 GB GPUs',
   ],
   fixes: [
-    'Fixed Native TAAU Focus Mode (CapsLock) tile corruption by isolating cross-format/different-size HDR tiled 2D RT/UAV resource pairs in ESRAM aliasing while keeping exact full-extent sharing intact',
-    'Fixed water pass ordering synchronization and GPU indirect/table constant lowering regressions without introducing daylight sun or shadow box artifacts',
-    'Unified Launcher, F10 Menu, Server API, GitHub, and GTAHub mirror checks cleanly under Main with deterministic CI & release packaging',
+    'Fixed cold-start Native TAAU Focus Mode (CapsLock) green/yellow block corruption via D3D12 discard-zeroing (zero_textures), PoolHeap ESRAM protected_bytes correction, and live settings.ini TAA switch queuing — without introducing daylight sun/shadow box artifacts',
+    'Fixed shadow::idle_sweep_tests RAM-aware CI assertions on <=24 GiB systems and eliminated runtime dead-code compiler warnings',
   ],
   contributors: ['Zetra (mr-zetra) — Creator, Architecture, Integration, Build & Verification'],
 }
@@ -5546,10 +5544,20 @@ interface ReleaseTimelineItem {
 
 const RELEASE_TIMELINE: ReleaseTimelineItem[] = [
   {
+    id: 'v0.3.1',
+    version: '0.3.1',
+    group: '0.3',
+    latest: true,
+    entries: [
+      { area: 'Cold-Start Native Focus Mode & AliasPool Leak Fix', category: 'fixed', text: 'Eliminated cold-start **Native TAAU Focus Mode (`CapsLock`)** green/yellow block corruption via D3D12 **discard-zeroing (`zero_textures`)**, fixed `PoolHeap` `protected_bytes` ESRAM accounting, wired `queue_taa_for_switch` across live `settings.ini` sync, and added active `Replaced` heap rescanning (`unmake_placed_in` / `purge_placed_in`) to stop the **`761 -> 1518 MiB` `AliasPool` VRAM leak** on upscaler switches — while keeping copy heaps at `NORMAL` residency and zero `16×16` daylight box regressions.' },
+      { area: 'Ray Reconstruction Water Guides, Reflection Tiles & Cross-GPU Tuning', category: 'improved', text: 'Added **Ray Reconstruction water surface guides (`keep_water`)**, separated **`ReflectionTiles`** across GI switches, kept **RTX 20/30** GPUs on **DLSS Preset `K`**, avoided double-stacking **`mip_bias`**, upgraded **`drivercache` junction probing**, added **`HeapPassGate::pending_owner`**, and combined `1080p`/`2K`/`4K` scaling across **GTX 10 / RTX 20–50**, **AMD RDNA 1–4**, **Intel Arc/Xe**, **`Series S`**, and **`Series X`**.' },
+      { area: 'Launcher Fullscreen ACL Fix, VM Telemetry & Unified Main Server', category: 'new', text: 'Fixed the Launcher **Fullscreen** ACL permission capability, resolved **CI `idle_sweep_tests`** & compiler warnings, added live **Virtual Memory** telemetry to **`F9`**, and unified **Main Server (`v0.3.1`)** + **Texture Sharpness / `16×` AF / Full Reflections** parity across `F10` & Launcher.' },
+    ],
+  },
+  {
     id: 'v0.3.0',
     version: '0.3.0',
     group: '0.3',
-    latest: true,
     entries: [
       { area: '1080p / 2K / 4K 60+ FPS & Multi-GPU Support', category: 'improved', text: 'Tuned across **NVIDIA GTX 10 / RTX 20–50**, **AMD RDNA 1–4**, and **Intel Arc/Xe** with cache-pack serialization, Intel Arc per-list allocators, **6-band mip bias**, **`16×` anisotropic filtering**, **Texture Sharpness (`Sharp/Soft`)**, **Full-Detail Reflections**, **`Series S` & `Series X`** parity, and clean **`Native TAAU` / `DLSS 5/4.5 NR` / `FSR 3.1/4.0+` / `XeSS` / `FG & MFG` (`2×–6×`)** pipelines.' },
       { area: 'Native Focus Mode Fix & Water/Shader Stability', category: 'fixed', text: 'Eliminated **Native-only Focus Mode (`CapsLock`)** block corruption by tightening **ESRAM tiled 2D cross-format/size RT/UAV alias isolation**, restored clean **water pass ordering**, and fixed **`larp-shader` table constant lowering** without reintroducing sun/shadow box artifacts.' },
