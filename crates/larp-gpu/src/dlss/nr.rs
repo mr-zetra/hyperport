@@ -276,12 +276,14 @@ pub fn clean_exit(code: u32) {
 }
 
 pub fn ask(on: Option<bool>) {
-    if on.unwrap_or(false) {
+    let enabled = on.unwrap_or(false);
+    if enabled {
         let _ = EPOCH.compare_exchange(0, PENDING, Relaxed, Relaxed);
     } else {
         EPOCH.store(0, Relaxed);
         ACTIVE_SCALE.store(0, Release);
     }
+    crate::amd_nr::ask(enabled);
 }
 
 pub fn asked() -> bool {
@@ -311,6 +313,9 @@ pub fn ask_scale(scale: Option<f64>) {
         .map_or(1.0, |v| nearest_scale(v as f32))
         .to_bits();
     ASKED_SCALE.store(bits, Relaxed);
+    if let Some(s) = scale {
+        crate::amd_nr::ask_scale(s);
+    }
 }
 
 /// Fractions of each output dimension, largest first to break ties.
@@ -350,6 +355,7 @@ pub fn ask_style(style: Option<u32>) {
         _ => STYLE_NATURAL,
     };
     ASKED_STYLE.store(v, Relaxed);
+    crate::amd_nr::ask_look(crate::amd_nr::Look::Style, Some(f64::from(v)));
 }
 
 pub fn style() -> u32 {
@@ -383,6 +389,7 @@ pub fn ask_strength(strength: Option<f64>) {
         .map_or(1.0, |v| nearest_from(&STRENGTHS, v as f32))
         .to_bits();
     ASKED_STRENGTH.store(bits, Relaxed);
+    crate::amd_nr::ask_look(crate::amd_nr::Look::Intensity, strength);
 }
 
 pub fn strength() -> f32 {
@@ -399,6 +406,7 @@ pub fn ask_detail(detail: Option<f64>) {
         .map_or(1.0, |v| nearest_from(&DETAILS, v as f32))
         .to_bits();
     ASKED_DETAIL.store(bits, Relaxed);
+    crate::amd_nr::ask_look(crate::amd_nr::Look::LocalStructure, detail);
 }
 
 pub fn detail() -> f32 {
@@ -415,6 +423,7 @@ pub fn ask_local_tone(tone: Option<f64>) {
         .map_or(0.0, |v| nearest_from(&LOCAL_TONES, v as f32))
         .to_bits();
     ASKED_LOCAL_TONE.store(bits, Relaxed);
+    crate::amd_nr::ask_look(crate::amd_nr::Look::LocalTone, tone);
 }
 
 pub fn local_tone() -> f32 {

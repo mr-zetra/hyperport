@@ -569,12 +569,12 @@ fn collect_previous_releases(list: &[GitHubRelease], current_ver: &str, latest_s
     let latest_sem = latest_stable.and_then(parse_semver);
     let mut rows: Vec<(SemVer, PreviousRelease)> = list
         .iter()
-        .filter(|r| !r.draft && !r.prerelease)
+        .filter(|r| !r.draft)
         .filter_map(|r| {
             let sem = parse_semver(&r.tag_name)?;
             let older_than_latest = latest_sem.as_ref().is_some_and(|l| sem < *l);
             let older_than_cur = cur_sem.as_ref().is_some_and(|c| sem < *c);
-            if !older_than_latest && !older_than_cur {
+            if !r.prerelease && !older_than_latest && !older_than_cur {
                 return None;
             }
             let asset = r.assets.iter().find(|a| a.name.eq_ignore_ascii_case(ASSET_NAME))?;
@@ -1017,7 +1017,7 @@ fn write_atomic_file(dest: &Path, bytes: &[u8]) -> Result<()> {
             if dest.exists() {
                 fs::remove_file(dest).with_context(|| {
                     format!(
-                        "Could not replace {} — close VODKA / the game before updating",
+                        "Could not replace {} — close HYPERPORT / the game before updating",
                         dest.display()
                     )
                 })?;

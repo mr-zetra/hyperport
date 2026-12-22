@@ -52,6 +52,11 @@ thread_local! {
     };
 }
 
+/// What this thread's translations leave out now ([`with_postfx_strips`]).
+pub fn postfx_strips_in_effect() -> Strips {
+    STRIPS.get()
+}
+
 /// `s_cbranch_scc1 +83` and the `s_branch +83` that replaces it.
 const GUARD: u32 = 0xbf85_0053;
 const ALWAYS: u32 = 0xbf82_0053;

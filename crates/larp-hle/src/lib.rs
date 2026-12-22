@@ -17,6 +17,7 @@ pub mod hostheap;
 mod host;
 pub mod joinwake;
 pub mod modules;
+pub mod memcheck;
 pub mod mouselook;
 pub mod native_actions;
 pub mod population;
@@ -29,6 +30,7 @@ pub mod settings;
 // default endpoint refuses it, which otherwise leaves the game silent.
 pub mod spatial_fallback;
 pub mod vehicle;
+pub mod water_order;
 pub mod working_set;
 
 pub use host::HostPolicy;

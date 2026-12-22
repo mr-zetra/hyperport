@@ -36,6 +36,22 @@ pub fn title_tls_index() -> Option<u32> {
     (index != u32::MAX).then_some(index)
 }
 
+/// Returns the calling thread's static TLS block for the mapped title image.
+pub fn title_tls_block() -> Option<usize> {
+    let index = title_tls_index()?;
+    let array: usize;
+    // SAFETY: `gs:[0x58]` is the ThreadLocalStoragePointer in the x64 TEB.
+    unsafe {
+        std::arch::asm!("mov {}, gs:[0x58]", out(reg) array, options(nostack, readonly, preserves_flags))
+    };
+    if array == 0 {
+        return None;
+    }
+    // SAFETY: `index` is the TLS slot assigned to the title image in the thread's TLS array.
+    let block = unsafe { ((array + index as usize * 8) as *const usize).read() };
+    (block != 0).then_some(block)
+}
+
 /// Redirects the image's TLS-array loads if the OS gave it an index other
 /// than 0. Returns the number of loads patched.
 ///

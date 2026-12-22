@@ -159,17 +159,28 @@ static STICK_DELTA: AtomicPair = AtomicPair::new();
 /// (or within 1.5 ms) gets the same counts.
 static LAST_LOOK_US: AtomicU64 = AtomicU64::new(0);
 static LATCH: std::sync::Mutex<(usize, u64, u32, i32, i32)> = std::sync::Mutex::new((0, 0, 0, 0, 0));
+/// Most recent title window seen by [`window_message`] (the hooked game `WndProc`)
+/// or a captured [`set_captured`] (`on == true`) call, so uncaptured `set_captured`
+/// calls during focus loss cannot record a foreign foreground window.
+static GAME_WINDOW: AtomicUsize = AtomicUsize::new(0);
 /// The window raw input was registered for (fallback path when dedicated raw thread is off).
 static RAW_WINDOW: AtomicUsize = AtomicUsize::new(0);
-/// True while the dedicated `HWND_MESSAGE` raw-input thread has registered mouse
+/// True while the dedicated `HWND_MESSAGE` raw-input thread actively owns mouse
 /// `WM_INPUT` (`RIDEV_INPUTSINK`), decoupling mouse sampling from the title's
-/// once-per-frame `PeekMessageA` pump. Cleared for good if another component
-/// takes the mouse's raw input from it (see [`raw_mouse_still_ours`]).
+/// once-per-frame `PeekMessageA` pump. Paused while unfocused or parked for a
+/// live foreign owner, and cleared for good on permanent handover (see
+/// [`check_raw_mouse_owner`]).
 static RAW_THREAD_ACTIVE: AtomicBool = AtomicBool::new(false);
 /// The raw-input thread's timer (on its own window) and period for checking it
 /// still owns the mouse's raw input.
 const RAW_OWNER_TIMER: usize = 1;
 const RAW_OWNER_CHECK_MS: u32 = 1000;
+/// Consecutive 1 s checks allowed to reclaim raw mouse input before treating
+/// contention as persistent and handing over permanently to the game window.
+const RAW_OWNER_RECLAIM_MAX_STREAK: u8 = 3;
+/// Consecutive healthy ticks owning raw mouse input before clearing the reclaim
+/// streak so repeated transient overlay takeovers keep recovering.
+const RAW_OWNER_HEALTHY_RESET_TICKS: u8 = 2;
 
 thread_local! {
     /// Active `look_pull` calls on this thread: (real return, block).
@@ -508,6 +519,9 @@ pub fn set_captured(hwnd: *mut std::ffi::c_void, on: bool) {
         }
         return;
     }
+    if !hwnd.is_null() {
+        GAME_WINDOW.store(hwnd as usize, Ordering::Relaxed);
+    }
     let mut rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
     // SAFETY: a window of this process; plain queries and a clip.
     unsafe {
@@ -689,14 +703,15 @@ fn start_raw_input_thread() {
                 }
                 RAW_THREAD_ACTIVE.store(true, Ordering::Release);
                 let _ = tx.send(Ok(()));
+                let mut reclaim = ReclaimState::default();
                 if lean_batch_enabled() {
-                    pump_batched_raw_mouse(hwnd);
+                    pump_batched_raw_mouse(hwnd, &mut reclaim);
                 } else {
                     let mut msg: MSG = unsafe { std::mem::zeroed() };
                     // SAFETY: blocking message loop dedicated solely to our hidden raw-input window.
                     while unsafe { GetMessageW(&mut msg, hwnd, 0, 0) } > 0 {
                         if msg.message == WM_TIMER && msg.wParam == RAW_OWNER_TIMER {
-                            if !raw_mouse_still_ours(hwnd) {
+                            if !check_raw_mouse_owner(hwnd, &mut reclaim) {
                                 break;
                             }
                             continue;
@@ -794,29 +809,238 @@ fn window_class(hwnd: usize) -> String {
     String::from_utf16_lossy(&buf[..n.max(0) as usize])
 }
 
-/// Windows keeps one raw mouse target per process. Only stop the thread
-/// after a successful query confirms the registration changed. The game
-/// window can then take over without a registration fight on every timer.
-fn raw_mouse_still_ours(ours: *mut std::ffi::c_void) -> bool {
-    let Some(devices) = registered_raw_devices() else { return true };
-    match mouse_owner(&devices, ours) {
-        MouseOwner::Ours => return true,
-        MouseOwner::Other(0) => tracing::warn!(
-            "mouse aiming: another component took the raw mouse input (registered without a target window); the dedicated raw-input thread stops, falling back to game window pump"
-        ),
-        MouseOwner::Other(hwnd) => tracing::warn!(
-            target_window = format_args!("{hwnd:#x}"),
-            class = %window_class(hwnd),
-            "mouse aiming: another component took the raw mouse input; the dedicated raw-input thread stops, falling back to game window pump"
-        ),
-        MouseOwner::Unregistered => tracing::warn!(
-            "mouse aiming: the raw mouse input was unregistered by another component; the dedicated raw-input thread stops, falling back to game window pump"
-        ),
-    }
-    false
+fn window_alive(hwnd: usize) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::IsWindow;
+    // SAFETY: a plain handle validity query; invalid/stale handles return 0.
+    hwnd != 0 && unsafe { IsWindow(hwnd as *mut std::ffi::c_void) } != 0
 }
 
-fn pump_batched_raw_mouse(hwnd: *mut std::ffi::c_void) {
+#[derive(Debug, PartialEq, Eq)]
+enum OwnerAction {
+    /// We still own raw mouse input; keep the dedicated thread active.
+    Keep,
+    /// Pause `RAW_THREAD_ACTIVE` without re-registering while unfocused or
+    /// parked for another live window that currently owns raw mouse input.
+    Wait,
+    /// Re-register our dedicated `HWND_MESSAGE` window and resume `RAW_THREAD_ACTIVE`.
+    Reclaim,
+    /// Hand over permanently and exit the dedicated thread.
+    Yield,
+}
+
+#[derive(Default)]
+struct ReclaimState {
+    streak: u8,
+    healthy_ticks: u8,
+    /// Foreign window we parked for after it took raw mouse input. While it
+    /// stays alive (`IsWindow`), we never fight it; if it is destroyed (such
+    /// as an ephemeral overlay helper window), we can reclaim once focused.
+    parked_foreign: Option<usize>,
+}
+
+impl ReclaimState {
+    fn step(
+        &mut self,
+        owner: &MouseOwner,
+        game_window: usize,
+        game_focused: bool,
+        is_window: impl Fn(usize) -> bool,
+    ) -> OwnerAction {
+        match *owner {
+            MouseOwner::Ours => {
+                self.parked_foreign = None;
+                if self.streak > 0 {
+                    self.healthy_ticks = self.healthy_ticks.saturating_add(1);
+                    if self.healthy_ticks >= RAW_OWNER_HEALTHY_RESET_TICKS {
+                        self.streak = 0;
+                        self.healthy_ticks = 0;
+                    }
+                }
+                return OwnerAction::Keep;
+            }
+            MouseOwner::Other(0) => {
+                self.parked_foreign = None;
+                return OwnerAction::Yield;
+            }
+            _ => {}
+        }
+
+        // Without a known game window we cannot safely check focus or tell the
+        // title's window from another component: hand over immediately (#377).
+        if game_window == 0 {
+            self.parked_foreign = None;
+            return OwnerAction::Yield;
+        }
+
+        // Stay parked while a foreign window that took raw input is still alive,
+        // even if `window_message` registered `game_window` once in the meantime.
+        // An overlay that unregistered the mouse is done with it, window or not:
+        // nobody else would register it again.
+        if let Some(foreign) = self.parked_foreign
+            && *owner != MouseOwner::Unregistered
+            && is_window(foreign)
+        {
+            self.healthy_ticks = 0;
+            return OwnerAction::Wait;
+        }
+
+        match *owner {
+            MouseOwner::Other(hwnd) if hwnd != game_window => {
+                self.healthy_ticks = 0;
+                self.parked_foreign = Some(hwnd);
+                if is_window(hwnd) {
+                    OwnerAction::Wait
+                } else {
+                    self.reclaim_when_focused(game_focused)
+                }
+            }
+            MouseOwner::Other(_) => {
+                self.healthy_ticks = 0;
+                self.reclaim_when_focused(game_focused)
+            }
+            MouseOwner::Unregistered => {
+                self.healthy_ticks = 0;
+                if self.parked_foreign.is_some() {
+                    self.reclaim_when_focused(game_focused)
+                } else {
+                    OwnerAction::Yield
+                }
+            }
+            MouseOwner::Ours => unreachable!(),
+        }
+    }
+
+    fn reclaim_when_focused(&mut self, game_focused: bool) -> OwnerAction {
+        if !game_focused {
+            return OwnerAction::Wait;
+        }
+        if self.streak >= RAW_OWNER_RECLAIM_MAX_STREAK {
+            self.parked_foreign = None;
+            return OwnerAction::Yield;
+        }
+        self.parked_foreign = None;
+        self.streak += 1;
+        OwnerAction::Reclaim
+    }
+}
+
+/// Windows keeps one raw mouse target per process. Overlays (e.g. NVIDIA's
+/// `nvspcap64.dll` on `Alt+Z` or Instant Replay) can temporarily redirect raw
+/// mouse input onto the game window (`sgaWindowClass`) or a short-lived helper
+/// window that is destroyed when the overlay closes. Park politely while a
+/// foreign window stays alive or the game is unfocused, reclaim bounded by
+/// [`RAW_OWNER_RECLAIM_MAX_STREAK`] once the game is focused again, and hand
+/// over permanently on persistent contention or explicit unregistration (#377).
+fn check_raw_mouse_owner(ours: *mut std::ffi::c_void, state: &mut ReclaimState) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    let game_window = GAME_WINDOW.load(Ordering::Relaxed);
+    // SAFETY: a plain query.
+    let game_focused = game_window != 0 && unsafe { GetForegroundWindow() } as usize == game_window;
+    check_raw_mouse_owner_for(ours, game_window, game_focused, state)
+}
+
+fn check_raw_mouse_owner_for(
+    ours: *mut std::ffi::c_void,
+    game_window: usize,
+    game_focused: bool,
+    state: &mut ReclaimState,
+) -> bool {
+    use windows_sys::Win32::UI::Input::{RAWINPUTDEVICE, RIDEV_INPUTSINK, RegisterRawInputDevices};
+    let Some(devices) = registered_raw_devices() else { return true };
+    let owner = mouse_owner(&devices, ours);
+    let prev_parked = state.parked_foreign;
+    match state.step(&owner, game_window, game_focused, window_alive) {
+        OwnerAction::Keep => {
+            RAW_THREAD_ACTIVE.store(true, Ordering::Release);
+            true
+        }
+        OwnerAction::Wait => {
+            // Pause the dedicated thread once while unfocused or parked for a
+            // live foreign window so the game-window fallback stays coherent
+            // without fighting the active owner on every 1 s timer tick.
+            if RAW_THREAD_ACTIVE.load(Ordering::Relaxed) {
+                RAW_WINDOW.store(0, Ordering::Relaxed);
+                RAW_THREAD_ACTIVE.store(false, Ordering::Release);
+            }
+            if state.parked_foreign != prev_parked
+                && let Some(hwnd) = state.parked_foreign
+                && window_alive(hwnd)
+            {
+                tracing::info!(
+                    target_window = format_args!("{hwnd:#x}"),
+                    class = %window_class(hwnd),
+                    "mouse aiming: another component took the raw mouse input; pausing dedicated raw-input thread until target window closes"
+                );
+            }
+            true
+        }
+        OwnerAction::Reclaim => {
+            let rid = RAWINPUTDEVICE {
+                usUsagePage: 0x01,
+                usUsage: 0x02,
+                dwFlags: RIDEV_INPUTSINK,
+                hwndTarget: ours,
+            };
+            // SAFETY: re-registers mouse raw input for this thread's message-only window.
+            if unsafe { RegisterRawInputDevices(&rid, 1, size_of::<RAWINPUTDEVICE>() as u32) } != 0
+            {
+                RAW_THREAD_ACTIVE.store(true, Ordering::Release);
+                let recovered_foreign = prev_parked.or(match owner {
+                    MouseOwner::Other(h) if h != game_window => Some(h),
+                    _ => None,
+                });
+                if let Some(foreign) = recovered_foreign {
+                    tracing::info!(
+                        previous_window = format_args!("{foreign:#x}"),
+                        attempt = state.streak,
+                        "mouse aiming: reclaimed raw mouse input for dedicated thread after temporary window closed"
+                    );
+                } else {
+                    tracing::info!(
+                        target_window = format_args!("{game_window:#x}"),
+                        class = %window_class(game_window),
+                        attempt = state.streak,
+                        "mouse aiming: reclaimed raw mouse input from game window for dedicated thread"
+                    );
+                }
+                true
+            } else {
+                tracing::warn!(
+                    error = %std::io::Error::last_os_error(),
+                    "mouse aiming: failed to reclaim raw mouse input; dedicated raw-input thread stops, falling back to game window pump"
+                );
+                false
+            }
+        }
+        OwnerAction::Yield => {
+            match owner {
+                MouseOwner::Ours => {}
+                MouseOwner::Other(0) => tracing::warn!(
+                    "mouse aiming: another component took the raw mouse input (registered without a target window); the dedicated raw-input thread stops, falling back to game window pump"
+                ),
+                MouseOwner::Other(hwnd) if game_window != 0 && hwnd == game_window => {
+                    tracing::warn!(
+                        target_window = format_args!("{hwnd:#x}"),
+                        class = %window_class(hwnd),
+                        reclaims = state.streak,
+                        "mouse aiming: raw mouse input repeatedly redirected to the game window; the dedicated raw-input thread stops, falling back to game window pump"
+                    );
+                }
+                MouseOwner::Other(hwnd) => tracing::warn!(
+                    target_window = format_args!("{hwnd:#x}"),
+                    class = %window_class(hwnd),
+                    "mouse aiming: another component took the raw mouse input; the dedicated raw-input thread stops, falling back to game window pump"
+                ),
+                MouseOwner::Unregistered => tracing::warn!(
+                    "mouse aiming: the raw mouse input was unregistered by another component; the dedicated raw-input thread stops, falling back to game window pump"
+                ),
+            }
+            false
+        }
+    }
+}
+
+fn pump_batched_raw_mouse(hwnd: *mut std::ffi::c_void, reclaim: &mut ReclaimState) {
     use std::time::{Duration, Instant};
     use windows_sys::Win32::Foundation::WAIT_FAILED;
     use windows_sys::Win32::System::Threading::INFINITE;
@@ -903,7 +1127,7 @@ fn pump_batched_raw_mouse(hwnd: *mut std::ffi::c_void) {
                 return;
             }
             if msg.message == WM_TIMER && msg.wParam == RAW_OWNER_TIMER {
-                if !raw_mouse_still_ours(hwnd) {
+                if !check_raw_mouse_owner(hwnd, reclaim) {
                     return;
                 }
                 continue;
@@ -924,6 +1148,9 @@ fn pump_batched_raw_mouse(hwnd: *mut std::ffi::c_void) {
 /// gathered while captured. Every message goes on to the window.
 pub fn window_message(hwnd: *mut std::ffi::c_void, message: u32, lparam: isize) {
     use windows_sys::Win32::UI::WindowsAndMessaging::WM_INPUT;
+    if !hwnd.is_null() {
+        GAME_WINDOW.store(hwnd as usize, Ordering::Relaxed);
+    }
     if !installed() || hwnd.is_null() || RAW_THREAD_ACTIVE.load(Ordering::Acquire) {
         return;
     }
@@ -2189,5 +2416,63 @@ mod tests {
         assert!(!lock.record(10_000, 42, true));
         assert!(!lock.record(56_000, 42, true));
         assert!(lock.record(106_000, 42, true));
+    }
+
+    #[test]
+    fn reclaim_state_recovers_game_window_and_ephemeral_foreign_takeover() {
+        use super::{OwnerAction, RAW_OWNER_RECLAIM_MAX_STREAK, ReclaimState};
+        let game = 0x2000usize;
+        let ephemeral = 0x9000usize;
+        let other_foreign = 0xA000usize;
+        let mut state = ReclaimState::default();
+
+        assert_eq!(state.step(&MouseOwner::Other(game), game, false, |_| true), OwnerAction::Wait);
+        assert_eq!(state.step(&MouseOwner::Other(game), game, false, |_| true), OwnerAction::Wait);
+        assert_eq!(state.streak, 0);
+
+        assert_eq!(state.step(&MouseOwner::Other(game), game, true, |_| true), OwnerAction::Reclaim);
+        assert_eq!(state.streak, 1);
+        assert_eq!(state.step(&MouseOwner::Ours, game, true, |_| true), OwnerAction::Keep);
+        assert_eq!(state.step(&MouseOwner::Ours, game, true, |_| true), OwnerAction::Keep);
+        assert_eq!(state.streak, 0);
+
+        assert_eq!(
+            state.step(&MouseOwner::Other(ephemeral), game, true, |h| h == ephemeral),
+            OwnerAction::Wait
+        );
+        assert_eq!(state.parked_foreign, Some(ephemeral));
+        assert_eq!(
+            state.step(&MouseOwner::Other(game), game, true, |h| h == ephemeral),
+            OwnerAction::Wait
+        );
+
+        assert_eq!(state.step(&MouseOwner::Unregistered, game, false, |_| false), OwnerAction::Wait);
+        assert_eq!(state.step(&MouseOwner::Unregistered, game, true, |_| false), OwnerAction::Reclaim);
+        assert_eq!(state.parked_foreign, None);
+
+        assert_eq!(
+            state.step(&MouseOwner::Other(ephemeral), game, true, |h| h == ephemeral),
+            OwnerAction::Wait
+        );
+        assert_eq!(
+            state.step(&MouseOwner::Other(other_foreign), game, true, |h| h == other_foreign),
+            OwnerAction::Wait
+        );
+        assert_eq!(state.parked_foreign, Some(other_foreign));
+
+        let mut contend = ReclaimState::default();
+        for expected in 1..=RAW_OWNER_RECLAIM_MAX_STREAK {
+            assert_eq!(
+                contend.step(&MouseOwner::Other(game), game, true, |_| false),
+                OwnerAction::Reclaim
+            );
+            assert_eq!(contend.streak, expected);
+        }
+        assert_eq!(contend.step(&MouseOwner::Other(game), game, true, |_| false), OwnerAction::Yield);
+
+        let mut fresh = ReclaimState::default();
+        assert_eq!(fresh.step(&MouseOwner::Other(0), game, true, |_| true), OwnerAction::Yield);
+        assert_eq!(fresh.step(&MouseOwner::Other(ephemeral), 0, true, |_| true), OwnerAction::Yield);
+        assert_eq!(fresh.step(&MouseOwner::Unregistered, game, true, |_| true), OwnerAction::Yield);
     }
 }

@@ -8,6 +8,7 @@ mod copyback;
 mod first_person_fov;
 mod hardware;
 mod heap_events;
+mod batch_contexts;
 mod hooks;
 mod inspect;
 mod mips;
@@ -215,11 +216,23 @@ pub enum Console {
     SeriesS,
 }
 
+unsafe extern "C" {
+    fn mi_collect(force: bool);
+}
+
+fn post_warmup_mimalloc_collect() {
+    // SAFETY: `mi_collect(true)` reclaims freed mimalloc segments after warmup off-thread.
+    unsafe { mi_collect(true) };
+    tracing::info!("mimalloc: post-warmup mi_collect(true)");
+}
+
 fn main() -> Result<()> {
     #[cfg(windows)]
     {
         tune_allocator();
         larp_hle::hostheap::set_check(in_our_heap);
+        larp_core::ram_hooks::register_post_warmup(post_warmup_mimalloc_collect);
+        let _ = larp_core::large_pages::init();
     }
     larp_core::logging::init();
     struct LogFlushGuard;

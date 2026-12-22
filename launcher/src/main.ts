@@ -276,7 +276,7 @@ let modProgress: { id: string; message: string; bytes: number; total: number | n
 type ReleaseCategory = 'new' | 'improved' | 'changed' | 'fixed'
 type ReleaseFilter = 'all' | ReleaseCategory
 
-let selectedReleaseId = 'v0.2.8'
+let selectedReleaseId = 'v0.3.0'
 let releaseFilter: ReleaseFilter = 'all'
 let creditsSubTab: 'credits' | 'licenses' = 'credits'
 let githubStats: GithubCommunityStats | null = null
@@ -438,15 +438,14 @@ function handleFitAction(action: 'trim-fit' | 'undo-fit' | 'dismiss-fit'): void 
 function updateServerTopbarPill(): void {
   const btn = el('topbar-server-btn')
   if (!btn || !config) return
-  const isTesting = config.serverEnv === 'testing'
-  btn.classList.toggle('is-testing', isTesting)
-  btn.classList.toggle('is-online', !isTesting)
+  btn.classList.remove('is-testing')
+  btn.classList.add('is-online')
   const dot = btn.querySelector('.dot')
   if (dot) {
-    dot.className = `dot ${serverOverview?.online ? (isTesting ? 'warn' : 'ok') : 'hollow'}`
+    dot.className = `dot ${serverOverview?.online ? 'ok' : 'hollow'}`
   }
   const badge = el('topbar-server-badge')
-  if (badge) badge.textContent = isTesting ? 'TESTING' : 'MAIN'
+  if (badge) badge.textContent = 'MAIN'
   const players = el('topbar-server-players')
   if (players) {
     players.textContent = serverOverview?.online
@@ -462,11 +461,11 @@ async function refreshServerOverview(): Promise<void> {
   serverSyncBusy = true
   updateServerTopbarPill()
   try {
-    serverOverview = await invoke<ServerOverview>('server_overview', { config })
+    serverOverview = await invoke<ServerOverview>('server_overview', { config: { ...config, serverEnv: 'main' } })
   } catch {
     serverOverview = {
       online: false,
-      channel: config.serverEnv || 'main',
+      channel: 'main',
       serverUrl: config.serverUrl || 'http://fr3.plugged.host:43840',
       playersOnline: 0,
       mainPlayers: 0,
@@ -489,7 +488,7 @@ function updateReportModal(): void {
     host.innerHTML = ''
     return
   }
-  const channelLabel = config.serverEnv === 'testing' ? t('Testing Server') : t('Main Server')
+  const channelLabel = t('Main Server')
   const gpuText = compactGpuName(hardware?.gpu)
   const receiptHtml = reportReceipt
     ? `<div class="callout-bar info-callout">
@@ -2823,7 +2822,6 @@ function drawSettingsTabContent(): void {
     const verSummary = boot.clientVersion
       ? t('Launcher v{0} · Client v{1}', boot.appVersion, boot.clientVersion)
       : t('Launcher v{0} · Client runtime not set', boot.appVersion)
-    const ch = config.updateChannel === 'rc' ? 'rc' : 'stable'
     const stableVerLabel = updateInfo?.latestStableVersion ? `v${updateInfo.latestStableVersion}` : t('Not published')
     const rcVerLabel = updateInfo?.latestRcVersion ? `v${updateInfo.latestRcVersion}` : t('None')
     const heapMode =
@@ -2832,34 +2830,49 @@ function drawSettingsTabContent(): void {
         : config.launch.streamBudget === 2048
           ? '2048'
           : 'auto'
+    const rcBuildItem =
+      updateInfo?.rcRelease?.assetUrl && updateInfo.latestRcVersion
+        ? [
+            {
+              version: updateInfo.latestRcVersion,
+              tag: `v${updateInfo.latestRcVersion.replace(/^v/i, '')}`,
+              name: updateInfo.rcRelease.releaseName || `Hyperport v${updateInfo.latestRcVersion}`,
+              releaseUrl: updateInfo.rcRelease.releaseUrl,
+              assetUrl: updateInfo.rcRelease.assetUrl,
+              assetSize: updateInfo.rcRelease.assetSize ?? 0,
+              checksumsUrl: '',
+            },
+          ]
+        : []
+    const allInstallableBuilds = [
+      ...rcBuildItem,
+      ...(updateInfo?.previousReleases ?? []),
+    ].filter((rel, idx, arr) => arr.findIndex(other => other.version === rel.version) === idx)
     host.innerHTML = `
       ${renderAppearanceSection()}
       <div class="flat-rows">
         ${gameTabLaunchFields.map(renderFieldByKey).join('')}
       </div>
       <div class="adv-section">
-        <h3 class="adv-section-title">${esc(t('Server & Telemetry'))}</h3>
+        <h3 class="adv-section-title">${esc(t('Main Server & Telemetry'))}</h3>
         <div class="flat-rows">
           <div class="setting-row">
             <div class="setting-info">
               <div class="setting-label-row">
-                <span class="setting-label">${tx('Server Environment')}</span>
+                <span class="setting-label">${tx('Unified Main Server')}</span>
                 <span class="runtime-tag">${esc(serverOverview?.online ? t('{0} online', serverOverview.playersOnline) : t('Offline'))}</span>
               </div>
-              <p class="setting-desc">${tx('Switch between the isolated Main Server (Stable) and Testing Server (RC) databases, webhooks, and update feeds.')}</p>
+              <p class="setting-desc">${tx('Single Main Server pipeline combining Latest Stable, Test Builds, and Historical Releases with unified DB, Discord alerts, and GitHub + GTAHub mirror sync.')}</p>
             </div>
             <div class="setting-control-cell">
-              <div class="segmented" role="radiogroup" aria-label="${tx('Server Environment')}">
-                <button type="button" class="seg-btn" data-server-env="main" aria-pressed="${config.serverEnv !== 'testing'}">${tx('Main Server')}</button>
-                <button type="button" class="seg-btn" data-server-env="testing" aria-pressed="${config.serverEnv === 'testing'}">${tx('Testing Server')}</button>
-              </div>
+              <span class="hp-server-pill is-online"><span class="dot ${serverOverview?.online ? 'ok' : 'hollow'}"></span><span class="hp-server-badge">MAIN</span></span>
               <button type="button" class="btn sm" data-action="sync-server"${serverSyncBusy ? ' disabled' : ''}>${icons.refresh}<span>${tx('Sync Server')}</span></button>
             </div>
           </div>
           <div class="setting-row">
             <div class="setting-info">
               <div class="setting-label-row"><span class="setting-label">${tx('Hyperport Server URL')}</span></div>
-              <p class="setting-desc">${tx('Endpoint hosting Main Server, Testing Server, and Portal Website. Mirrors GitHub and GTAHub automatically.')}</p>
+              <p class="setting-desc">${tx('Unified 3-in-1 server endpoint hosting API, unified database, and web portal. Mirrors GitHub and GTAHub automatically.')}</p>
             </div>
             <div class="setting-control-cell wide">
               <input type="text" class="input path-input sm" data-server-url value="${esc(config.serverUrl ?? '')}" placeholder="http://fr3.plugged.host:43840">
@@ -2868,7 +2881,7 @@ function drawSettingsTabContent(): void {
           <div class="setting-row">
             <div class="setting-info">
               <div class="setting-label-row"><span class="setting-label">${tx('Anonymous Telemetry & Heartbeat')}</span></div>
-              <p class="setting-desc">${tx('Shares hardware summary and active session presence with your chosen Main or Testing server.')}</p>
+              <p class="setting-desc">${tx('Shares hardware summary and active session presence with the unified Main Server.')}</p>
             </div>
             <div class="setting-control-cell">
               <label class="switch">
@@ -2911,27 +2924,23 @@ function drawSettingsTabContent(): void {
         </div>
       </div>
       <div class="adv-section">
-        <h3 class="adv-section-title">${esc(t('Updates & Release Channel'))}</h3>
+        <h3 class="adv-section-title">${esc(t('Unified Updates & All Builds'))}</h3>
         <div class="flat-rows">
           <div class="setting-row">
             <div class="setting-info">
               <div class="setting-label-row">
-                <span class="setting-label">${tx('Update Channel')}</span>
+                <span class="setting-label">${tx('Main Server Release Feed')}</span>
                 ${updateInfo?.isTester ? `<span class="hp-tester-pill">${tx('Tester Build')}</span>` : ''}
               </div>
-              <p class="setting-desc">${esc(verSummary)} · ${tx('Latest Stable: {0} · Latest Test (RC 1–5): {1}', stableVerLabel, rcVerLabel)}</p>
+              <p class="setting-desc">${esc(verSummary)} · ${tx('Latest Stable: {0} · Latest Test Build: {1}', stableVerLabel, rcVerLabel)}</p>
             </div>
             <div class="setting-control-cell">
-              <div class="segmented" role="radiogroup" aria-label="${tx('Update Channel')}">
-                <button type="button" class="seg-btn" data-update-channel="stable" aria-pressed="${ch === 'stable'}">${tx('Stable (Latest)')}</button>
-                <button type="button" class="seg-btn" data-update-channel="rc" aria-pressed="${ch === 'rc'}">${tx('Test Builds (RC 1–5)')}</button>
-              </div>
               <button type="button" class="btn sm" data-action="check-update">${icons.refresh}<span>${tx('Check updates')}</span></button>
             </div>
           </div>
           ${
-            (updateInfo?.previousReleases?.length ?? 0) > 0
-              ? updateInfo!.previousReleases!
+            allInstallableBuilds.length > 0
+              ? allInstallableBuilds
                   .map(
                     rel => `
             <div class="setting-row">
@@ -2939,7 +2948,7 @@ function drawSettingsTabContent(): void {
                 <div class="setting-label-row">
                   <span class="setting-label">${esc(rel.name)} (v${esc(rel.version)})</span>
                 </div>
-                <p class="setting-desc">${tx('Previous versions · Eligible older stable GitHub release ({0}) — keeps saves, configs, and caches.', rel.assetSize ? formatBytes(rel.assetSize) : 'Hyperport-win64.zip')}</p>
+                <p class="setting-desc">${tx('Unified feed release ({0}) — preserves saves, configs, and caches.', rel.assetSize ? formatBytes(rel.assetSize) : 'Hyperport-win64.zip')}</p>
               </div>
               <div class="setting-control-cell">
                 <button type="button" class="btn sm" data-install-prev="${esc(rel.tag)}"${isBusyProcess() || runtimeBusy || updateInstalling ? ' disabled' : ''}>${icons.download}<span>${tx('Install v{0}', rel.version)}</span></button>
@@ -2949,8 +2958,8 @@ function drawSettingsTabContent(): void {
                   .join('')
               : `<div class="setting-row">
                   <div class="setting-info">
-                    <div class="setting-label-row"><span class="setting-label">${tx('Previous versions')}</span></div>
-                    <p class="setting-desc">${tx('Check updates to list eligible older stable GitHub releases.')}</p>
+                    <div class="setting-label-row"><span class="setting-label">${tx('All Available Releases')}</span></div>
+                    <p class="setting-desc">${tx('Check updates to list all published Hyperport stable, test, and previous releases.')}</p>
                   </div>
                   <div class="setting-control-cell">
                     <button type="button" class="btn sm" data-action="check-update">${icons.refresh}<span>${tx('Refresh list')}</span></button>
@@ -2991,6 +3000,17 @@ function drawSettingsTabContent(): void {
         <h3 class="adv-section-title">${esc(t('Paths & Driver Profile'))}</h3>
         <div class="flat-rows">
           ${gameTabPathKeys.map(renderPathSettingRow).join('')}
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-label-row">
+                <span class="setting-label">${tx('GTA VI Game Build Link')}</span>
+              </div>
+              <p class="setting-desc">${tx('Open the mirror link to obtain the supported GTA VI build archive before pointing your Game Folder path above.')}</p>
+            </div>
+            <div class="setting-control-cell">
+              <button type="button" class="btn sm" data-action="open-link" data-link="get-game">${icons.download}<span>${tx('Download Game')}</span></button>
+            </div>
+          </div>
           <div class="setting-row">
             <div class="setting-info">
               <div class="setting-label-row">
@@ -3661,6 +3681,8 @@ function applyTokenColorChange(tokenKey: string, hexValue: string, fromCoreAccen
     input.removeAttribute('aria-invalid')
   }
 
+  config.serverEnv = 'main'
+  config.updateChannel = 'stable'
   applyThemeToDocument(config.theme)
   updatePaletteTrigger()
 
@@ -4990,6 +5012,10 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
     case 'win-min':
       await getCurrentWindow().minimize()
       break
+    case 'win-fullscreen':
+      await getCurrentWindow().setFullscreen(!(await getCurrentWindow().isFullscreen()))
+      await syncWindowMaxState()
+      break
     case 'win-max':
       await getCurrentWindow().toggleMaximize()
       await syncWindowMaxState()
@@ -5001,7 +5027,9 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       const activePreset = detectActivePreset(config.theme)
       const custom = hasCustomTokenOverrides(config.theme)
       config.theme = custom ? buildThemeForPreset(activePreset) : buildThemeForPreset('ember')
-      applyThemeToDocument(config.theme)
+      config.serverEnv = 'main'
+  config.updateChannel = 'stable'
+  applyThemeToDocument(config.theme)
       drawPaletteDrawer()
       updatePaletteTrigger()
       await saveConfig()
@@ -5261,9 +5289,9 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       handleFitAction('dismiss-fit')
       break
     case 'toggle-server-env': {
-      config.serverEnv = config.serverEnv === 'testing' ? 'main' : 'testing'
-      config.updateChannel = config.serverEnv === 'testing' ? 'rc' : 'stable'
-      await saveConfig(config.serverEnv === 'testing' ? t('Testing Server') : t('Main Server'))
+      config.serverEnv = 'main'
+      config.updateChannel = 'stable'
+      await saveConfig(t('Main Server'))
       updateServerTopbarPill()
       drawSettingsTabContent()
       void refreshServerOverview()
@@ -5481,20 +5509,20 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
  * ============================================================================ */
 
 const BUILTIN_WHATS_NEW = {
-  version: '0.2.8',
+  version: '0.3.0',
   launcherNotes: [
-    'Hyperport v0.2.8 Verified Stable Convergence (v0.2.7 -> v0.2.8): clean-checkout CI build staging, verified 16x16 tile fix, and unified v0.2.8 launcher & runtime synchronization',
-    'Launcher Performance, VRAM & Sync Workstation: Smooth frame pacing (`frame_pacing`), `120 FPS` cap selector, expandable MiB-precision VRAM headroom (`vram-observed.json`), Auto + Ultrawide display matching, Live Sync badges, and interval-window FPS telemetry parsing',
-    'Launcher Security & Hygiene: `/DEPENDENTLOADFLAG:0x800` + `SetDefaultDllDirectories` proxy DLL hardening, read-only game folder protection (`bindings.ini`), 5 MiB `launcher.log` rotation, and 12-locale parity',
+    'Hyperport v0.3.0 Unified Main Convergence (v0.2.8 -> v0.3.0): 1080p, 2K, and 4K 60+ FPS scaling target across GTX 10 / RTX 20–50, AMD RDNA 1–4, Intel Arc/Xe, and Intel/AMD CPUs',
+    'Unified Main Server & All-Release Portal: Removed split testing channel in favor of one unified Main Server & dynamic all-version release index, added in-header Fullscreen toggle, wired Texture Sharpness / 16x Anisotropic Filtering / Full-Detail Reflections, and kept clean Forest Green & Black Clay/Glassmorphism',
+    'Overlay Telemetry & Launcher Sync: Added live Virtual Memory consumption meter to the in-game F9 telemetry HUD and unified Settings / F10 Menu catalog parity across all graphics options',
   ],
   clientNotes: [
-    'Confirmed 16x16 Sun/Shadow/Lighting Box Fix Across All Modes: deterministic FNV-1a content + include + DXC compiler digests in build.rs cleanly compile all 96 shaders and nvidia-od to 9-bit wide-tile DXILs across Native TAAU, DLSS, FSR, and XeSS',
-    'Clean-CI Staging, Shadow Variant & Runtime Convergence: created target/shader-replace directory on fresh checkouts while isolating stamps in target/shader-replace-stamps, added DXC 1.9 structured-shadow validation, fixed headless CI warp_fed_prelude, and preserved all VRR, Frame Gen pacing, fed-CBV snapshot, and multi-vendor stability fixes',
+    '60+ FPS Multi-Resolution Runtime Architecture: Integrated cache-pack serialization, 6-band mip bias tuning, R16G16B16A16F ESRAM shadow/copy heap isolation, Intel Arc per-list allocators, and pre-compile PSO warmup across Native TAAU, DLSS 5/4.5, FSR 3.1/4.0+, XeSS, and 2x–6x FG/MFG',
+    'Cross-Vendor & Console Parity Upgrades: Tuned Series S and Series X memory & GI budgets, wired full-detail reflections, 16x anisotropic sampler overrides, and DirectStorage ZLIB/BCPack decode caching',
   ],
   fixes: [
-    'Confirmed elimination of 16x16 sunlit/shadow/lighting box artifacts across Native TAAU, DLSS, FSR, and XeSS via clean 9-bit wide-tile DXIL builds',
-    'Fixed fresh-checkout CI shader-replace directory creation in build.rs before writing sidecars and compiled DXIL binaries',
-    'Fixed headless CI unit test execution in larp-gpu (`warp_fed_prelude`) and restored Blackwell structured-shadow test validation',
+    'Fixed Native TAAU Focus Mode (CapsLock) tile corruption by isolating cross-format/different-size HDR tiled 2D RT/UAV resource pairs in ESRAM aliasing while keeping exact full-extent sharing intact',
+    'Fixed water pass ordering synchronization and GPU indirect/table constant lowering regressions without introducing daylight sun or shadow box artifacts',
+    'Unified Launcher, F10 Menu, Server API, GitHub, and GTAHub mirror checks cleanly under Main with deterministic CI & release packaging',
   ],
   contributors: ['Zetra (mr-zetra) — Creator, Architecture, Integration, Build & Verification'],
 }
@@ -5518,10 +5546,20 @@ interface ReleaseTimelineItem {
 
 const RELEASE_TIMELINE: ReleaseTimelineItem[] = [
   {
+    id: 'v0.3.0',
+    version: '0.3.0',
+    group: '0.3',
+    latest: true,
+    entries: [
+      { area: '1080p / 2K / 4K 60+ FPS & Multi-GPU Support', category: 'improved', text: 'Tuned across **NVIDIA GTX 10 / RTX 20–50**, **AMD RDNA 1–4**, and **Intel Arc/Xe** with cache-pack serialization, Intel Arc per-list allocators, **6-band mip bias**, **`16×` anisotropic filtering**, **Texture Sharpness (`Sharp/Soft`)**, **Full-Detail Reflections**, **`Series S` & `Series X`** parity, and clean **`Native TAAU` / `DLSS 5/4.5 NR` / `FSR 3.1/4.0+` / `XeSS` / `FG & MFG` (`2×–6×`)** pipelines.' },
+      { area: 'Native Focus Mode Fix & Water/Shader Stability', category: 'fixed', text: 'Eliminated **Native-only Focus Mode (`CapsLock`)** block corruption by tightening **ESRAM tiled 2D cross-format/size RT/UAV alias isolation**, restored clean **water pass ordering**, and fixed **`larp-shader` table constant lowering** without reintroducing sun/shadow box artifacts.' },
+      { area: 'Virtual Memory Telemetry & Unified Main Server', category: 'new', text: 'Added live **Virtual Memory (`Virtual mem`)** monitoring to the in-game **`F9` telemetry HUD**, unified all stable, test, and historical releases into the **single Main Server** & dynamic **`3-in-1` Portal**, and added a dedicated **Fullscreen** toggle + **`100%` `F10` / Launcher settings parity** in Forest Green & Black Clay/Glassmorphism.' },
+    ],
+  },
+  {
     id: 'v0.2.8',
     version: '0.2.8',
     group: '0.2',
-    latest: true,
     entries: [
       { area: 'Verified 16×16 Tile Fix & Clean-CI Build', category: 'fixed', text: 'Confirmed clean 9-bit wide-tile lighting & shadows across **Native TAAU, DLSS, FSR, and XeSS**, and fixed `apps/hyperport-runtime/build.rs` directory creation on fresh CI checkouts while keeping compiler stamps isolated outside `shader-replace/`.' },
       { area: 'Blackwell DXC 1.9 & Runtime Convergence', category: 'improved', text: 'Includes DXC 1.9 structured-shadow validation, headless WARP `Host::create` CI support, `FedCbvCopy` / `GlobalTableGate` synchronization, VRR `Auto` detection, FSR FG waitable timer cadence, DLSS-G 100 ms gap reset, and XeSS-FG idle bypass.' },
@@ -5590,7 +5628,7 @@ const RELEASE_TIMELINE: ReleaseTimelineItem[] = [
       { area: 'Server, Telemetry & Portal', category: 'new', text: 'Added **Main Server** vs **Testing Server** switcher, isolated MySQL databases + separate Discord alerts, **live player count**, direct in-app **Bug Report modal (`HP-xxxx`)**, and **multi-source updater** across Server + GitHub + **GTAHub mirror**.' },
       { area: 'CPU, Memory & Storage', category: 'improved', text: 'Added **16 GiB Low-RAM governor (`LARP_LOW_RAM`)**, **idle command allocator retirement**, **parallel sharded heap feed** + object-direct ReBAR uploads, lock-free **`release_held` / `ViewMirror`** defaults, **`RayReconstruction` high VRAM priority**, **50% physical RAM working-set floor**, **64-shard descriptor locks**, and **high-res waitable timer pacing**.' },
       { area: 'GPU, Shaders & Stability', category: 'fixed', text: 'Fixed **16×16 dark/black shadow & lighting tile blocks** across all 16 wide-tile compute shaders (`191ecaed`, `b8f3f797`, lighting & RT passes), restored fixed **foliage mesh shaders**, added **`ray_safe` RT NaN/Inf guards** across 59 compute shaders, restored exact **`7c649c42` / `0908c3a8` / `a25ed0e3`** shaders, and added **`e71c92f2` froxel pass** + multi-vendor **SEH PSO crash guard**.' },
-      { area: 'VRAM, HDR & Upscalers', category: 'new', text: 'Added **Approx. VRAM fit** meter with **1-click Trim + Undo**, live **HDR10 Peak/Paper White** sliders, upgraded **Intel XeSS FG (dedicated compute queue + `xefg_mfg` 2×–4×)**, synced **4-page `F10` overlay**, **`PerfAlerts`**, **`WorldDraws`**, and **`.nvph` DXCache rotation**.' },
+      { area: 'VRAM, HDR & Upscalers', category: 'new', text: 'Added **Approx. VRAM headroom** meter with **1-click Trim + Undo**, live **HDR10 Peak/Paper White** sliders, upgraded **Intel XeSS FG (dedicated compute queue + `xefg_mfg` 2×–4×)**, synced **4-page `F10` overlay**, **`PerfAlerts`**, **`WorldDraws`**, and **`.nvph` DXCache rotation**.' },
       { area: 'Window & Reliability', category: 'fixed', text: 'Added **monitor-safe window geometry persistence** (`launcher-window.json`) with visible WebView2 fallback recovery, DXGI UMD driver version detection, and primary exception diagnostics.' },
     ],
   },
@@ -5694,18 +5732,15 @@ function buildRemoteTimelineItem(track: ReleaseTrack, kind: 'stable' | 'rc'): Re
 function renderWhatsNew(): string {
   const version = boot?.appVersion || BUILTIN_WHATS_NEW.version
   const clientVer = updateInfo?.clientVersion ?? boot?.clientVersion ?? null
-  const isRcChannel = (config.updateChannel || 'stable') === 'rc'
-  const chLabel = isRcChannel ? t('Test Builds (RC 1–5)') : t('Stable')
+  const chLabel = t('Unified Main Feed')
   const busy = isBusyProcess() || runtimeBusy || updateInstalling
 
-  const activeTrack = isRcChannel
-    ? updateInfo?.rcRelease || updateInfo?.stableRelease
-    : updateInfo?.stableRelease || updateInfo?.rcRelease
+  const activeTrack = updateInfo?.stableRelease || updateInfo?.rcRelease
   const showRemoteUpdate = Boolean(activeTrack?.updateAvailable && activeTrack.assetUrl)
 
   const timeline: ReleaseTimelineItem[] = []
   if (showRemoteUpdate && activeTrack) {
-    timeline.push(buildRemoteTimelineItem(activeTrack, isRcChannel ? 'rc' : 'stable'))
+    timeline.push(buildRemoteTimelineItem(activeTrack, updateInfo?.stableRelease?.updateAvailable ? 'stable' : 'rc'))
   }
   for (const item of RELEASE_TIMELINE) {
     timeline.push(
@@ -5775,17 +5810,14 @@ function renderWhatsNew(): string {
           </p>
         </div>
         <div class="wn-track-actions">
-          <div class="segmented" role="radiogroup" aria-label="${tx('Update Channel')}">
-            <button type="button" class="seg-btn" data-update-channel="stable" aria-pressed="${!isRcChannel}">${tx('Stable')}</button>
-            <button type="button" class="seg-btn" data-update-channel="rc" aria-pressed="${isRcChannel}">${tx('Test Builds (RC 1–5)')}</button>
-          </div>
+          <span class="hp-server-pill is-online"><span class="dot ok"></span><span class="hp-server-badge">MAIN · ALL BUILDS</span></span>
           <button type="button" class="btn sm primary" data-action="check-update"${updateChecking ? ' disabled' : ''}>
-            ${icons.refresh}<span>${tx(updateChecking ? 'Checking…' : 'Check GitHub')}</span>
+            ${icons.refresh}<span>${tx(updateChecking ? 'Checking…' : 'Check Updates')}</span>
           </button>
           <button type="button" class="btn sm" data-action="open-link" data-link="github-releases">${tx('Releases')}</button>
           ${
             showRemoteUpdate && activeTrack?.assetUrl
-              ? `<button type="button" class="btn sm primary" data-install-channel="${isRcChannel ? 'rc' : 'stable'}"${busy ? ' disabled' : ''}>
+              ? `<button type="button" class="btn sm primary" data-install-channel="stable"${busy ? ' disabled' : ''}>
                   ${icons.download}<span>${tx('Update & Restart')}</span>
                 </button>`
               : ''
@@ -6126,9 +6158,8 @@ function wireEvents(): void {
         await installUpdate(ch)
         return
       } else if (button.dataset.updateChannel) {
-        const nextCh = button.dataset.updateChannel === 'rc' ? 'rc' : 'stable'
-        config.updateChannel = nextCh
-        await saveConfig(nextCh === 'rc' ? t('Update channel: Test Builds (RC 1–5)') : t('Update channel: Stable'))
+        config.updateChannel = 'stable'
+        await saveConfig(t('Unified Main Feed'))
         if (tab === 'WhatsNew') renderPane()
         if (tab === 'Settings' && settingsTab === 'game') drawSettingsTabContent()
         void checkForUpdates(false)
@@ -6216,10 +6247,9 @@ function wireEvents(): void {
         }
         appendConsoleLines(logLines, true)
       } else if (button.dataset.serverEnv) {
-        const nextEnv: ServerEnv = button.dataset.serverEnv === 'testing' ? 'testing' : 'main'
-        config.serverEnv = nextEnv
-        config.updateChannel = nextEnv === 'testing' ? 'rc' : 'stable'
-        await saveConfig(nextEnv === 'testing' ? t('Testing Server') : t('Main Server'))
+        config.serverEnv = 'main'
+        config.updateChannel = 'stable'
+        await saveConfig(t('Main Server'))
         updateServerTopbarPill()
         drawSettingsTabContent()
         void refreshServerOverview()
@@ -6227,7 +6257,9 @@ function wireEvents(): void {
       } else if (button.dataset.preset) {
         const nextPreset = button.dataset.preset as PresetId
         config.theme = buildThemeForPreset(nextPreset)
-        applyThemeToDocument(config.theme)
+        config.serverEnv = 'main'
+  config.updateChannel = 'stable'
+  applyThemeToDocument(config.theme)
         drawPaletteDrawer()
         updatePaletteTrigger()
         await saveConfig()
@@ -6428,6 +6460,7 @@ function wireEvents(): void {
           try {
             const win = getCurrentWindow()
             await win.setFullscreen(!(await win.isFullscreen()))
+            await syncWindowMaxState()
           } catch {
             // Ignore outside Tauri window context
           }
@@ -6617,9 +6650,19 @@ function renderUiScaleControl(): string {
 
 async function syncWindowMaxState(): Promise<void> {
   try {
-    const maximized = await getCurrentWindow().isMaximized()
+    const win = getCurrentWindow()
+    const [maximized, fullscreen] = await Promise.all([win.isMaximized(), win.isFullscreen()])
     const frame = el('app-frame')
-    if (frame) frame.classList.toggle('is-maximized', maximized)
+    if (frame) {
+      frame.classList.toggle('is-maximized', maximized)
+      frame.classList.toggle('is-fullscreen', fullscreen)
+    }
+    const fsBtn = el<HTMLButtonElement>('win-fs-btn')
+    if (fsBtn) {
+      fsBtn.setAttribute('aria-pressed', String(fullscreen))
+      fsBtn.setAttribute('aria-label', fullscreen ? t('Exit Fullscreen') : t('Toggle Fullscreen'))
+      fsBtn.title = fullscreen ? t('Exit Fullscreen (F11)') : t('Fullscreen (F11)')
+    }
     const btn = el<HTMLButtonElement>('win-max-btn')
     if (btn) {
       btn.innerHTML = maximized ? icons.winRestore : icons.winMax
@@ -6644,20 +6687,21 @@ function mountShell(): void {
           </div>
         </div>
         <div class="hp-header-actions">
-          <button type="button" class="hp-server-pill ${config?.serverEnv === 'testing' ? 'is-testing' : 'is-online'}" id="topbar-server-btn" data-action="toggle-server-env" title="${tx('Switch Main / Testing server')}">
-            <span class="dot ${serverOverview?.online ? (config?.serverEnv === 'testing' ? 'warn' : 'ok') : 'hollow'}"></span>
-            <span class="hp-server-badge" id="topbar-server-badge">${config?.serverEnv === 'testing' ? 'TESTING' : 'MAIN'}</span>
+          <button type="button" class="hp-server-pill is-online" id="topbar-server-btn" data-action="sync-server" title="${tx('Unified Main Server — Click to sync')}">
+            <span class="dot ${serverOverview?.online ? 'ok' : 'hollow'}"></span>
+            <span class="hp-server-badge" id="topbar-server-badge">MAIN</span>
             <span class="hp-server-players" id="topbar-server-players">${serverOverview?.online ? tx('{0} online', serverOverview.playersOnline) : tx('Offline')}</span>
           </button>
           <button type="button" class="hp-header-pill" data-action="whats-new" title="${tx("Open What's New & Updates panel")}">
             ${icons.whatsNew}<span>${tx("What's New")}</span>
           </button>
-          <button type="button" class="hp-update-chip" id="rail-update-btn" data-action="check-update" title="${tx('Check for updates on GitHub (mr-zetra/hyperport)')}">
+          <button type="button" class="hp-update-chip" id="rail-update-btn" data-action="check-update" title="${tx('Check for updates on Main Server, GitHub & GTAHub')}">
             <span class="rail-update-ver">v${esc(version)}</span>
             <span class="rail-update-label">${tx('Check updates')}</span>
           </button>
           <div class="hp-win-controls" aria-label="${tx('Window controls')}">
             <button type="button" class="win-btn" data-action="win-min" title="${tx('Minimize')}" aria-label="${tx('Minimize window')}">${icons.winMin}</button>
+            <button type="button" class="win-btn" id="win-fs-btn" data-action="win-fullscreen" title="${tx('Fullscreen (F11)')}" aria-label="${tx('Toggle Fullscreen')}">${icons.winFullscreen}</button>
             <button type="button" class="win-btn" id="win-max-btn" data-action="win-max" title="${tx('Maximize')}" aria-label="${tx('Maximize window')}">${icons.winMax}</button>
             <button type="button" class="win-btn close" data-action="win-close" title="${tx('Close')}" aria-label="${tx('Close window')}">${icons.winClose}</button>
           </div>
@@ -6868,6 +6912,8 @@ async function main(): Promise<void> {
     }),
   ])
 
+  config.serverEnv = 'main'
+  config.updateChannel = 'stable'
   applyThemeToDocument(config.theme)
   wireEvents()
   renderPane()

@@ -832,29 +832,35 @@ fn open_with<T>(
     with: impl FnOnce(&ID3D12CommandAllocator) -> windows::core::Result<T>,
 ) -> windows::core::Result<(Lease, T)> {
     let frame = crate::queue::presented();
-    let pooled = TAKEN
-        .try_with(|taken| -> windows::core::Result<Arc<Pooled>> {
-            let mut taken = taken.borrow_mut();
-            if taken.frame != frame {
-                taken.let_go();
-                taken.frame = frame;
-            }
-            match taken.claimed(kind, frame) {
-                Some(p) => Ok(p),
-                None => {
-                    let p = take(kind, true)?;
-                    claim(&p, frame);
-                    taken.by_kind[kind].push(p.clone());
-                    Ok(p)
+    let pooled = if crate::arc::allocator_per_list() {
+        let p = take(kind, false)?;
+        claim(&p, frame);
+        p
+    } else {
+        TAKEN
+            .try_with(|taken| -> windows::core::Result<Arc<Pooled>> {
+                let mut taken = taken.borrow_mut();
+                if taken.frame != frame {
+                    taken.let_go();
+                    taken.frame = frame;
                 }
-            }
-        })
-        .unwrap_or_else(|_| {
-            // The thread is ending: one allocator for this list alone.
-            let p = take(kind, false)?;
-            claim(&p, frame);
-            Ok(p)
-        })?;
+                match taken.claimed(kind, frame) {
+                    Some(p) => Ok(p),
+                    None => {
+                        let p = take(kind, true)?;
+                        claim(&p, frame);
+                        taken.by_kind[kind].push(p.clone());
+                        Ok(p)
+                    }
+                }
+            })
+            .unwrap_or_else(|_| {
+                // The thread is ending: one allocator for this list alone.
+                let p = take(kind, false)?;
+                claim(&p, frame);
+                Ok(p)
+            })?
+    };
     record_on(pooled, with)
 }
 

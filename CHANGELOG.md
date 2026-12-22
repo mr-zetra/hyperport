@@ -4,6 +4,14 @@ All notable changes to **Hyperport** are documented below. Full per-version note
 
 ---
 
+## [v0.3.0](docs/releases/v0.3.0.md) — Multi-GPU 60+ FPS, Native Focus Fix & Unified Main Release (`v0.2.8 → v0.3.0`)
+
+- **1080p / 2K / 4K 60+ FPS & Broad GPU/CPU/Console Scaling**: Upgraded cache-pack serialization, Intel Arc per-list allocators, 6-band mip bias tuning, `16×` anisotropic filtering, Texture Sharpness (`Sharp`/`Soft`), Full-Detail Reflections, `Series S` & `Series X` parity, and `Native TAAU` / `DLSS 5/4.5 NR` / `FSR 3.1/4.0+` / `XeSS` / `FG & MFG` (`2×–6×`) pipelines across GTX 10, RTX 20–50, AMD RDNA 1–4, and Intel Arc/Xe hardware.
+- **Native Focus Mode (`CapsLock`) Tile Fix & Shader/Water Stability**: Resolved Native-only Focus Mode block artifacts via ESRAM tiled 2D cross-format/different-size RT/UAV alias isolation (`poolheap.rs`) without introducing daylight sun/shadow boxes, restored water pass ordering synchronization (`water_order`), and repaired `larp-shader` table constant lowering.
+- **Virtual Memory Overlay, Launcher Parity & Unified Main Server**: Added live `Virtual mem` consumption telemetry to the `F9` performance HUD, synchronized Texture Sharpness / 16x Anisotropic Filtering / Full-Detail Reflections across Launcher & `F10` menus, added a dedicated Fullscreen window toggle, and unified Main Server + dynamic database persistence across all releases.
+
+---
+
 ## [v0.2.8](docs/releases/v0.2.8.md) — Verified 16×16 Tile Fix & Clean-CI Release (`v0.2.7 → v0.2.8`)
 
 - **Confirmed 16×16 Sun/Shadow/Lighting Tile Resolution**: Verified in-game across Native TAAU, DLSS, FSR, and XeSS with deterministic FNV-1a 64-bit content + include + DXC compiler hashing in `apps/hyperport-runtime/build.rs`, ensuring all 96 shipped shaders (plus `nvidia-od`) compile cleanly to the 9-bit wide-tile layout.

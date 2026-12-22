@@ -27,8 +27,11 @@
 //! the menu (`larp_game::settings::Setting::at_launch`).
 
 mod file;
+mod held;
 mod menu;
 mod panels;
+#[path = "../../larp-game/src/settings_lock.rs"]
+mod settings_lock;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -207,6 +210,12 @@ static QUEUED: AtomicBool = AtomicBool::new(false);
 // Whole degrees, with zero reserved for the game's own camera. The camera
 // reads this on its hot path, including during an uncommitted F10 preview.
 static FIRST_PERSON_FOV: AtomicU8 = AtomicU8::new(0);
+static FULL_REFLECTIONS: AtomicBool = AtomicBool::new(false);
+
+/// Whether full-grid GI reflection tracing is requested across quality presets.
+pub fn full_reflections() -> bool {
+    FULL_REFLECTIONS.load(Ordering::Relaxed)
+}
 
 /// Horizontal first-person FOV at 16:9, or None to leave the game in control.
 pub fn first_person_fov() -> Option<f32> {
@@ -348,7 +357,13 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             "2" if s.target == Target::TextureDetail => Some(2.0),
             t => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value),
         },
-        Target::RayReconstruction | Target::ScreenEffect(_) | Target::Hdr | Target::FramePacing => {
+        Target::TextureSharpness => larp_gpu::parse_texture_sharpness(&text).map(f64::from),
+        Target::RayReconstruction
+        | Target::ScreenEffect(_)
+        | Target::Hdr
+        | Target::FramePacing
+        | Target::AnisotropicFiltering
+        | Target::FullReflections => {
             match text.trim().to_ascii_lowercase().as_str() {
                 "0" | "off" | "false" | "no" => Some(0.0),
                 "1" | "on" | "true" | "yes" => Some(1.0),
@@ -424,6 +439,9 @@ fn ours(def: &Setting, value: Option<f64>) {
         Target::NeuralRenderingScale => larp_gpu::dlss::nr::ask_scale(value),
         Target::FrameGenerator => larp_gpu::dlssfg::ask_generator(value.map(|v| v as u32)),
         Target::TextureDetail => larp_gpu::cardmem::ask_texture_drop(value.unwrap_or(0.0) as u32),
+        Target::TextureSharpness => larp_gpu::ask_texture_sharpness(value.unwrap_or(0.0) as u32),
+        Target::AnisotropicFiltering => larp_gpu::ask_aniso16(value != Some(0.0)),
+        Target::FullReflections => FULL_REFLECTIONS.store(value == Some(1.0), Ordering::Relaxed),
         Target::FirstPerson => crate::firstperson::set(value == Some(1.0)),
         Target::FirstPersonFov => FIRST_PERSON_FOV.store(value.unwrap_or(0.0) as u8, Ordering::Relaxed),
         // Read once, at the first translation; the aim vignette by `apps/larp` through
@@ -509,6 +527,9 @@ fn ours_status(def: &Setting) -> String {
         Target::FirstPerson
         | Target::FirstPersonFov
         | Target::FramePacing
+        | Target::TextureSharpness
+        | Target::AnisotropicFiltering
+        | Target::FullReflections
         | Target::ScreenEffect(_)
         | Target::DrawScale
         | Target::PanelScale
@@ -541,6 +562,7 @@ fn save(path: &Path, previous: Option<&str>, text: &str) -> std::io::Result<()> 
         file.write_all(text.as_bytes())?;
         file.sync_all()?;
         drop(file);
+        let _guard = settings_lock::acquire(path)?;
         if read_settings(path)?.as_deref() != previous {
             return Err(std::io::Error::other("settings.ini changed while saving"));
         }
@@ -1090,6 +1112,9 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::FrameGeneration
             | Target::FrameGenerator
             | Target::TextureDetail
+            | Target::TextureSharpness
+            | Target::AnisotropicFiltering
+            | Target::FullReflections
             | Target::FirstPerson
             | Target::FirstPersonFov
             | Target::ScreenEffect(_)
@@ -1138,6 +1163,9 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::FrameGeneration
             | Target::FrameGenerator
             | Target::TextureDetail
+            | Target::TextureSharpness
+            | Target::AnisotropicFiltering
+            | Target::FullReflections
             | Target::FirstPerson
             | Target::FirstPersonFov
             | Target::ScreenEffect(_)
@@ -1241,11 +1269,26 @@ pub unsafe fn applying(block: *mut u8) {
                 {
                     o.title = Some(was);
                 }
+                if let Some(v) = held::value(o.def.key, None, o.title)
+                    && v != was
+                {
+                    // SAFETY: as above, and writable (the caller).
+                    unsafe { put(block, o.def.target, v) };
+                    if first {
+                        ours.push(format!(
+                            "{} {} (held; the title's {})",
+                            o.def.key,
+                            o.number(v),
+                            o.number(was)
+                        ));
+                    }
+                }
             }
             Some(v) => {
                 if first {
                     o.title = Some(was);
                 }
+                let v = held::value(o.def.key, Some(v), o.title).unwrap_or(v);
                 // SAFETY: as above, and writable (the caller).
                 unsafe { put(block, o.def.target, v) };
                 if first {

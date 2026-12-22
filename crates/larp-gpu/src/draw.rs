@@ -10035,6 +10035,9 @@ impl State {
         // it is named below.
         static GONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         let mut alive = !GONE.load(Ordering::Relaxed) && crate::descriptor::host::device_removed().is_none();
+        if alive && slots.len() >= crate::heappass::MIN_SLOTS {
+            crate::heappass::premake(heap, host, &slots);
+        }
         let mut remade_count = 0usize;
         for (n, &index) in slots.iter().enumerate() {
             // For a slot of the sweep's share: whether the title wrote it

@@ -724,6 +724,8 @@ mod sampler {
                 cpu: super::cpu_percent(),
                 ram: crate::host::private_resident(),
                 ram_total: physical_ram(),
+                virtual_memory: crate::host::system_virtual_memory()
+                    .map(|(_, _, _, avail, total)| (total.saturating_sub(avail), total)),
                 vram: groups.map(|[local, _]| super::vram(local)),
                 shared: groups.and_then(|[_, [budget, used, ..]]| (used >= 1 << 29).then_some((used, budget))),
                 frame_warp: crate::framewarp::overlay_stats().map(frame_warp),

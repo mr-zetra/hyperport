@@ -109,6 +109,14 @@ pub(crate) fn upload_heap_retain() -> bool {
     env_bool(&ON, "LARP_UPLOAD_HEAP_RETAIN", "bounded upload heap reserve")
 }
 
+/// cache-v06 packs for translated shaders and compiled pipeline blobs
+/// (`LARP_CACHE_PACK`, default on; `0` falls back to one loose file per entry).
+#[inline]
+pub(crate) fn cache_pack() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(&ON, "LARP_CACHE_PACK", "cache-v06 packfiles for shaders and pipeline blobs")
+}
+
 /// Exercise the real cached switches in fresh processes. Remove inherited
 /// overrides, then disable one switch at a time to catch crossed wires.
 #[cfg(test)]

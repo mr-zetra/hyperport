@@ -128,6 +128,10 @@ impl<'a> Layout<'a> {
         }
         let ram = (full.ram_total > 0).then(|| full.ram as f32 / full.ram_total as f32);
         self.meter("RAM", format!("{:.1} GB", gb(full.ram)), ram, ram.is_some_and(|f| f >= 1.0));
+        if let Some((used, total)) = full.virtual_memory.filter(|&(_, t)| t > 0) {
+            let frac = used as f32 / total as f32;
+            self.meter("Virtual mem", format!("{:.1} GB", gb(used)), Some(frac), frac >= 0.92);
+        }
         if let Some(mb) = full.copied_mb {
             self.line(3.0, "Copied per frame", format!("{mb:.1} MB"), false);
         }

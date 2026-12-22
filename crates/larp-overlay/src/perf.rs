@@ -55,6 +55,8 @@ pub struct Full {
     pub ram: u64,
     /// Physical memory of the PC, for the RAM bar; 0 if not known.
     pub ram_total: u64,
+    /// System virtual memory (commit used, commit limit), or None if unavailable.
+    pub virtual_memory: Option<(u64, u64)>,
     pub vram: Option<Vram>,
     /// The PC's memory shared with the card: used and budget.
     pub shared: Option<(u64, u64)>,
@@ -225,11 +227,26 @@ mod tests {
                     pools: vec![Pool { name: long.clone(), bytes: u64::MAX }; 3],
                 }),
                 shared: Some((u64::MAX, 0)),
+                virtual_memory: Some((u64::MAX, 0)),
                 frame_warp: Some(FrameWarp::Note { text: long, problem: true }),
                 pipelines: Pipelines { ready: u64::MAX, making: u64::MAX, queued: u64::MAX },
                 ..Full::default()
             })),
         };
         check_size(&v, 1.0);
+    }
+
+    #[test]
+    fn virtual_memory_row_renders_when_present() {
+        let mut v = PerfView::default();
+        v.full = Some(Box::new(Full {
+            virtual_memory: Some((8 * 1024 * 1024 * 1024, 32 * 1024 * 1024 * 1024)),
+            ..Full::default()
+        }));
+        let layout = Layout::new(&v);
+        assert!(layout.blocks.iter().any(|(_, b)| matches!(
+            b,
+            Block::Meter { label, fraction: Some(f), .. } if *label == "Virtual mem" && *f > 0.24 && *f < 0.26
+        )));
     }
 }

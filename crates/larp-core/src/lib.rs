@@ -6,11 +6,14 @@
 //! * [`logging`]: one tracing setup for all binaries.
 
 pub mod config;
+pub mod cpu;
 pub mod flight;
+pub mod large_pages;
 pub mod logging;
 pub mod pad;
 pub mod phase;
 pub mod policy;
+pub mod ram_hooks;
 pub mod switch;
 pub mod thread_policy;
 

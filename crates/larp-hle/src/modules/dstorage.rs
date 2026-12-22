@@ -37,6 +37,8 @@ use windows_sys::Win32::System::Threading::{
 
 mod inflate_cache;
 mod io;
+mod prefetch;
+mod retry;
 mod scratch;
 mod stats;
 mod store;
@@ -308,6 +310,7 @@ struct File {
     #[cfg(test)]
     readers: Mutex<Vec<std::fs::File>>,
     no_readers: AtomicBool,
+    mapping: prefetch::Mapping,
     /// What the decoded-result store knows it by (`None`: its size and
     /// time could not be read; nothing of it is stored).
     id: Option<store::FileId>,
@@ -324,6 +327,7 @@ impl File {
             #[cfg(test)]
             readers: Mutex::new(Vec::new()),
             no_readers: AtomicBool::new(false),
+            mapping: prefetch::Mapping::default(),
             id,
         }
     }
@@ -1066,6 +1070,8 @@ fn work(scheduler: &'static Scheduler, burst: bool, reader: usize, guard: bool) 
     };
     let adaptive = auto && (burst || reader < 2);
     let allow_above_normal = crate::modules::placement::effective_frame_threads() > 16;
+    let prefetch = !std::env::var("LARP_DSTORAGE_PREFETCH")
+        .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false"));
     let protect_aged = scheduling().land_protect && guard && reader == 0 && adaptive;
     let mut current = base;
     let _ = set_worker_priority(base, burst);
@@ -1110,13 +1116,26 @@ fn work(scheduler: &'static Scheduler, burst: bool, reader: usize, guard: bool) 
                 }
             }
         };
+        let next = if prefetch {
+            lanes
+                .lanes
+                .get(&job.lane)
+                .and_then(|l| l.reads.front())
+                .map(|r| r.1.request)
+        } else {
+            None
+        };
         drop(lanes);
         let priority = active_priority(base, burst, adaptive, job.boost, allow_above_normal, reader);
         if priority != current && set_worker_priority(priority, burst) {
             current = priority;
         }
         stats::started(job.queued);
-        let result = execute(&job.request, job.into.as_ref());
+        let result = execute_with_prefetch(
+            &job.request,
+            job.into.as_ref(),
+            next.as_ref().map(|next| (&job.request, next)),
+        );
         // Larger hosts keep their existing boosts. On shared cores protect
         // only an actual promotion. Track failed OS changes for the retry
         // before sleeping above. Landing still precedes status publication:
@@ -1627,6 +1646,29 @@ impl QueuedRequest {
             release(file);
         }
     }
+
+    fn prefetch_next(&self, next: &Request) {
+        let Some(file) = self.file_source() else {
+            return;
+        };
+        if next.file_source() != Some(file)
+            || next.destination.is_null()
+            || (next.options == 0 && next.source_size > next.destination_size)
+        {
+            return;
+        }
+        // SAFETY: this queued request holds the file reference until release_file.
+        let entry = &unsafe { &*file }.state;
+        let Some(size) = entry.length else {
+            return;
+        };
+        if inflate_cache::under_pressure() || store::wanted(next, entry.id.as_ref()).is_some_and(|w| w.may_be_cached()) {
+            return;
+        }
+        entry
+            .mapping
+            .hint(&entry.file, size, next.offset, next.source_size);
+    }
 }
 
 impl Drop for QueuedRequest {
@@ -1914,6 +1956,14 @@ fn fail_with_read(request: &Request, hr: HRESULT, why: &str, read: Option<usize>
 /// Reads, inflates and/or unpacks, and writes one request; how it was
 /// served.
 fn execute(request: &Request, into: Option<&Destination>) -> Result<Served, HRESULT> {
+    execute_with_prefetch(request, into, None)
+}
+
+fn execute_with_prefetch(
+    request: &Request,
+    into: Option<&Destination>,
+    prefetch: Option<(&QueuedRequest, &Request)>,
+) -> Result<Served, HRESULT> {
     let _zone = larp_tracy::zone!("dstorage: request", "{} B", request.destination_size);
     let options = request.options;
     let fail = |hr: HRESULT, why: &str| fail(request, hr, why);
@@ -2020,6 +2070,9 @@ fn execute(request: &Request, into: Option<&Destination>) -> Result<Served, HRES
         return Ok(Served::Stored);
     }
     let source = unpacked_source(request, bc)?;
+    if let Some((running, next)) = prefetch {
+        running.prefetch_next(next);
+    }
     if let Some(miss) = miss {
         let entry = miss.serve(request, source)?;
         if let inflate_cache::Entry::Decoded(bytes) = &entry {
@@ -2120,8 +2173,16 @@ fn unpack(request: &Request, bc: u8, tables: Option<&Tables>, source: &[u8], out
             .map_err(|e| fail(request, INVALID_DATA, &e.to_string())),
         None => inflate(source, out).or_else(|hr| {
             // A failed recovery must not replace the original decoder HRESULT.
-            inflate_cache::recover(request, source, out)
-                .map_err(|why| fail_with_read(request, hr, &format!("zlib ({why})"), Some(source.len())))
+            inflate_cache::recover(request, source, out).or_else(|why| {
+                retry::recover(request, source, out).map_err(|retry_why| {
+                    fail_with_read(
+                        request,
+                        hr,
+                        &format!("zlib ({why}; unbuffered retry: {retry_why})"),
+                        Some(source.len()),
+                    )
+                })
+            })
         }),
     }
 }

@@ -431,6 +431,12 @@ pub fn run(
     if parachute_enabled && larp_loader::enable_parachute_guard(&hash, image.base()) {
         tracing::debug!("parachute guard active for Series X 1.0.2.1");
     }
+    // SAFETY: `image` is mapped for `hash` and no title thread is running yet.
+    unsafe { crate::batch_contexts::install(&hash, image.base()) };
+    // SAFETY: `image` is mapped for `hash` and no title thread is running yet.
+    unsafe { gi_ultra::full_reflections(&hash, image.base()) };
+    // SAFETY: `image` is mapped for `hash` and no title thread is running yet.
+    unsafe { larp_hle::water_order::install(&hash, image.base(), image.info().size_of_image as usize) };
     crate::weather::install(&hash, image.base());
     crate::rain::install(&hash, image.base(), image.info().size_of_image as usize, crate::weather::installed());
     crate::copyback::install(&hash, image.base()).map_err(anyhow::Error::msg)?;

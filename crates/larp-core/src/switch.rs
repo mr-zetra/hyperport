@@ -30,6 +30,16 @@ fn value_on(name: &str, value: Option<&OsStr>) -> bool {
     }
 }
 
+/// Parses an explicit boolean switch word (`1`/`on`/`true`/`yes` -> `Some(true)`,
+/// `0`/`off`/`false`/`no`/empty -> `Some(false)`, anything else -> `None`).
+pub fn on_off(word: &str) -> Option<bool> {
+    match said(Some(OsStr::new(word))) {
+        Said::On => Some(true),
+        Said::Off => Some(false),
+        Said::Unset | Said::Unknown(_) => None,
+    }
+}
+
 /// Read the word variable `name` from the environment: the one of `words`
 /// it is set to, `None` when unset or empty, and `None` with a warning for
 /// any other value (the caller decides what `None` means). Each call reads the variable again and warns again, so

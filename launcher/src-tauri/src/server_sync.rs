@@ -41,12 +41,8 @@ pub struct ReportReceipt {
     pub message: String,
 }
 
-pub fn normalize_server_env(raw: &str) -> &'static str {
-    if raw.trim().eq_ignore_ascii_case("testing") {
-        "testing"
-    } else {
-        "main"
-    }
+pub fn normalize_server_env(_raw: &str) -> &'static str {
+    "main"
 }
 
 pub fn resolve_server_bases(custom: &str) -> Vec<String> {

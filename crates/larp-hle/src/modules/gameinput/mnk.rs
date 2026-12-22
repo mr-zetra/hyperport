@@ -1271,6 +1271,36 @@ fn decode_bindings(file: &str) -> Result<(Bindings, bool, bool), String> {
     Ok((b, has_actions, explicit_layout))
 }
 
+/// Startup has no earlier map to keep, so one unreadable line must not turn
+/// keyboard and mouse off. Leave those lines out, but keep the readable keys of
+/// a list. An unreadable `Enabled` still counts as off.
+fn parse_at_startup(file: &str) -> Result<Bindings, String> {
+    let error = match parse(file) {
+        Ok(b) => return Ok(b),
+        Err(error) => error,
+    };
+    let mut kept = String::new();
+    for (i, line) in file.trim_start_matches('\u{FEFF}').lines().enumerate() {
+        if decode_bindings(line).is_ok() {
+            kept.push_str(line);
+        } else {
+            let (out, input) = line.split('#').next().and_then(|l| l.split_once('=')).unwrap_or((line, ""));
+            if out.trim().eq_ignore_ascii_case("Enabled") {
+                return Err(error);
+            }
+            let keys: Vec<_> = input.split(',').filter(|k| key(k).is_some()).collect();
+            let readable = format!("{out}={}", keys.join(","));
+            // Only actions take key lists. Never shorten another setting's value.
+            if !keys.is_empty() && matches!(decode_bindings(&readable), Ok((_, true, _))) {
+                kept.push_str(&readable);
+            }
+            tracing::warn!(line = i + 1, text = line.trim(), "bindings.ini: ignoring what does not read on this line");
+        }
+        kept.push('\n');
+    }
+    parse(&kept)
+}
+
 struct LiveStore {
     path: PathBuf,
     // Serialize writers separately. Polls refreshing their snapshot never wait on file I/O.
@@ -1387,7 +1417,7 @@ fn store() -> Option<&'static LiveStore> {
                 }
                 DEFAULT_BINDINGS_INI.to_owned()
             };
-            match parse(&raw_text) {
+            match parse_at_startup(&raw_text) {
                 Ok(b) if !b.enabled => {
                     tracing::info!(file = %path.display(), "mouse and keyboard: off (Enabled = 0 in bindings.ini)");
                     None

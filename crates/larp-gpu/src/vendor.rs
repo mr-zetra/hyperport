@@ -1680,6 +1680,8 @@ mod tests {
             ),
             ("shader/emit/shader/nonuniform.rs", "lower::host_is_amd(),"),
             ("shader/emit/shader/nonuniform.rs", "lower::host_is_rdna2(),"),
+            ("shader/emit/shader/nonuniform.rs", "lower::host_is_amd(),"),
+            ("shader/emit/shader/nonuniform.rs", "lower::host_is_rdna2(),"),
             ("shader/emit/shader.rs", "pub fn set_view_heap_limit(null_slot: u32) {"),
             ("shader/emit/shader.rs", "pub fn set_view_title_limit(null_slot: u32) {"),
             ("shader_replace.rs", "larp_shader::emit::host_is_amd(),"),
@@ -1707,6 +1709,30 @@ mod tests {
             (
                 "sharpen/replay/telemetry.rs",
                 "if crate::vendor::Vendor::from(desc.VendorId) == crate::vendor::Vendor::Nvidia {",
+            ),
+            (
+                "amd_nr.rs",
+                "if crate::vendor::Vendor::from(vendor) != crate::vendor::Vendor::Amd {",
+            ),
+            (
+                "amd_nr.rs",
+                "if larp_shader::emit::rdna2_device(device) {",
+            ),
+            (
+                "arc.rs",
+                "const INTEL: u32 = 0x8086;",
+            ),
+            (
+                "arc.rs",
+                "Some((INTEL, device)) if native => Card { intel: true, alchemist: alchemist_device(device) },",
+            ),
+            (
+                "copyheaps.rs",
+                "_ => crate::cardmem::share_pool() && crate::vendor::policy().vendor == crate::vendor::Vendor::Amd,",
+            ),
+            (
+                "host.rs",
+                "crate::arc::set_host(Some((host.2.VendorId, host.2.DeviceId)), !on_wine(), &host.0);",
             ),
         ];
         let base = Path::new(env!("CARGO_MANIFEST_DIR"));

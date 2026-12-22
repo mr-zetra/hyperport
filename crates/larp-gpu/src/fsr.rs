@@ -88,6 +88,7 @@ const _: () = {
     assert!(std::mem::size_of::<DispatchUpscale>() == 0x1B0);
 };
 
+const EXPOSURE: usize = 3;
 const OUTPUT: usize = 6;
 /// The inputs the dispatch cannot do without: colour, depth, motion
 /// vectors.
@@ -445,6 +446,33 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
                     // Write the real UAV before with_dispatch_resources restores its layout.
                     if result.0 == ffx::OK && let Some((src, strength, mode)) = external {
                         crate::sharpen::record_from(list, state, &src, output, hdr, strength, mode);
+                    }
+                    if result.0 == ffx::OK {
+                        let raw = |i: usize| host[i].map_or(std::ptr::null_mut(), |r| r.as_raw());
+                        let stands = |i: usize| crate::amd_nr::Named {
+                            resource: named[i],
+                            state: ffx::legacy_state(stated[i]),
+                        };
+                        crate::amd_nr::after_upscaler(
+                            list,
+                            stands(OUTPUT),
+                            stands(EXPOSURE),
+                            crate::amd_nr::Inputs {
+                                output: raw(OUTPUT),
+                                depth: raw(1),
+                                vectors: raw(2),
+                                exposure: raw(EXPOSURE),
+                                render: title.render,
+                                upscale: title.upscale,
+                                vectors_scale: title.vectors_scale,
+                                pre_exposure: title.pre_exposure,
+                                reset: result.1,
+                                hdr,
+                                auto_exposure: host[EXPOSURE].is_none(),
+                                depth_inverted: ctx_flags & DEPTH_INVERTED != 0,
+                                vectors_at_output: ctx_flags & DISPLAY_RESOLUTION_MV != 0,
+                            },
+                        );
                     }
                     Some(result)
                 } else {

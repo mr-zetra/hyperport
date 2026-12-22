@@ -17,7 +17,9 @@
 
 pub mod adapter;
 mod amdgen;
+pub mod amd_nr;
 pub mod antilag;
+pub mod arc;
 pub mod vrr;
 mod cacheprune;
 mod fgcadence;
@@ -34,6 +36,9 @@ mod barriers;
 mod byteviews;
 mod lowram;
 mod cullfirst;
+mod copyheaps;
+mod heappass;
+mod memory_saver;
 pub mod nvprofile;
 mod pix;
 mod made;
@@ -133,6 +138,7 @@ pub mod rootsize;
 mod renderopt;
 mod rt;
 mod sampler;
+pub use sampler::{ask_aniso16, ask_texture_sharpness, parse_texture_sharpness, with_asked_samplers};
 pub mod shader_cache;
 pub mod shader_replace;
 pub mod sharpen;

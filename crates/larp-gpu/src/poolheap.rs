@@ -907,8 +907,9 @@ fn try_layout(
             let conflict = if tiled {
                 incompatible_tiled_2d_pair((&a.desc, a.bytes), (&b.desc, b.bytes), || common_bytes(a, b))
             } else {
-                is_shoreline_float_pair(&a.desc, &b.desc)
-                    && incompatible_float_alias((&a.desc, a.bytes), (&b.desc, b.bytes), common_bytes(a, b))
+                (is_shoreline_float_pair(&a.desc, &b.desc)
+                    && incompatible_float_alias((&a.desc, a.bytes), (&b.desc, b.bytes), common_bytes(a, b)))
+                    || incompatible_tiled_2d_pair((&a.desc, a.bytes), (&b.desc, b.bytes), || common_bytes(a, b))
             };
             if !conflict {
                 continue;
@@ -1059,7 +1060,12 @@ fn try_layout(
     } else {
         [D3D12_HEAP_FLAG_ALLOW_ONLY_RT_DS_TEXTURES, D3D12_HEAP_FLAG_ALLOW_ONLY_NON_RT_DS_TEXTURES, D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS]
     };
-    let protected_bytes = policy.protected_bytes(ones.iter().map(|o| (o.desc.Format.0, o.size)));
+    let protected_bytes = policy.protected_bytes(
+        ones.iter()
+            .zip(&pages_of)
+            .filter(|(_, pages)| pages.iter().any(|p| by_page.get(p).is_some_and(|v| v.len() > 1)))
+            .map(|(o, _)| (o.desc.Format.0, o.size)),
+    );
     if protected_bytes != 0 && policy.automatic {
         let memory = crate::cardmem::fresh_figures();
         if !policy.fits(memory, protected_bytes) {
@@ -1581,9 +1587,6 @@ fn incompatible_tiled_2d_pair(
     if a.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || b.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D {
         return false;
     }
-    if a.Format == b.Format {
-        return false;
-    }
     let rw = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
     let is_hdr_float_rw = |d: &D3D12_RESOURCE_DESC| {
         (d.Flags & rw).0 != 0
@@ -1594,7 +1597,13 @@ fn incompatible_tiled_2d_pair(
                     | DXGI_FORMAT_R32G32B32A32_FLOAT
             )
     };
-    is_hdr_float_rw(a) && is_hdr_float_rw(b) && (bytes_a != bytes_b || common() < bytes_a)
+    let is_rw_2d = |d: &D3D12_RESOURCE_DESC| (d.Flags & rw).0 != 0;
+    // Keep any HDR RT/UAV (e.g. R11G11B10_FLOAT Focus Mode / scene color / DoF targets)
+    // disjoint from partially overlapping HDR or cross-size 2D RT/UAV textures, while allowing
+    // exact full-extent overlaps and equal-size HDR+non-HDR UNORM packing tests.
+    let pair = (is_hdr_float_rw(a) && is_hdr_float_rw(b))
+        || (bytes_a != bytes_b && ((is_hdr_float_rw(a) && is_rw_2d(b)) || (is_hdr_float_rw(b) && is_rw_2d(a))));
+    pair && a.Format != b.Format && (bytes_a != bytes_b || common() < bytes_a)
 }
 
 /// Resolves incompatible tiled HDR pairs by detaching the smaller partner

@@ -32,6 +32,8 @@ pub(crate) struct GraphicsState {
     blend: D3D12_BLEND_DESC,
     sample_mask: u32,
     rasterizer: D3D12_RASTERIZER_DESC,
+    /// Unscaled `DepthBias` as passed by the title in subobject 10.
+    title_depth_bias: i32,
     depth: D3D12_DEPTH_STENCIL_DESC,
     depth_bounds: bool,
     /// Input elements, their names pointing into `names`.
@@ -41,6 +43,9 @@ pub(crate) struct GraphicsState {
     pub(crate) topology: D3D12_PRIMITIVE_TOPOLOGY_TYPE,
     pub(crate) targets: D3D12_RT_FORMAT_ARRAY,
     depth_format: DXGI_FORMAT,
+    /// Whether subobject 16 asked for console format 118 (`D16_UNORM_S8_UINT`),
+    /// which `pc_format` promotes to `D24_UNORM_S8_UINT` (45).
+    promoted_d16_s8: bool,
     samples: DXGI_SAMPLE_DESC,
     described: OnceLock<Box<str>>,
 }
@@ -76,6 +81,7 @@ impl Default for GraphicsState {
                 DepthClipEnable: true.into(),
                 ..Default::default()
             },
+            title_depth_bias: 0,
             depth: D3D12_DEPTH_STENCIL_DESC {
                 DepthEnable: true.into(),
                 DepthWriteMask: D3D12_DEPTH_WRITE_MASK_ALL,
@@ -93,6 +99,7 @@ impl Default for GraphicsState {
             topology: D3D12_PRIMITIVE_TOPOLOGY_TYPE_UNDEFINED,
             targets: D3D12_RT_FORMAT_ARRAY::default(),
             depth_format: DXGI_FORMAT_UNKNOWN,
+            promoted_d16_s8: false,
             samples: DXGI_SAMPLE_DESC {
                 Count: 1,
                 Quality: 0,
@@ -196,6 +203,18 @@ fn host_blend(blend: &D3D12_BLEND_DESC, targets: &D3D12_RT_FORMAT_ARRAY) -> D3D1
 }
 
 impl GraphicsState {
+    /// Console format 118 (`D16_UNORM_S8_UINT`) has no PC equivalent and is
+    /// promoted to `D24_UNORM_S8_UINT` (45). Rescale `DepthBias` by 256 regardless
+    /// of subobject stream order.
+    fn apply_d16_s8_depth_bias(&mut self) {
+        const D16_TO_D24_BIAS_SCALE: i32 = 256;
+        self.rasterizer.DepthBias = if self.promoted_d16_s8 {
+            self.title_depth_bias.saturating_mul(D16_TO_D24_BIAS_SCALE)
+        } else {
+            self.title_depth_bias
+        };
+    }
+
     /// Takes in one subobject of a stream: its type, then its data at +4
     /// (+8 for those holding pointers). Whether it took anything from it.
     ///
@@ -211,7 +230,11 @@ impl GraphicsState {
             match kind {
                 8 => self.blend = data.cast::<D3D12_BLEND_DESC>().read_unaligned(),
                 9 => self.sample_mask = data.cast::<u32>().read_unaligned(),
-                10 => self.rasterizer = data.cast::<D3D12_RASTERIZER_DESC>().read_unaligned(),
+                10 => {
+                    self.rasterizer = data.cast::<D3D12_RASTERIZER_DESC>().read_unaligned();
+                    self.title_depth_bias = self.rasterizer.DepthBias;
+                    self.apply_d16_s8_depth_bias();
+                }
                 11 => {
                     self.depth = data.cast::<D3D12_DEPTH_STENCIL_DESC>().read_unaligned();
                     self.depth_bounds = false;
@@ -272,8 +295,11 @@ impl GraphicsState {
                     }
                 }
                 16 => {
+                    const XBOX_D16_UNORM_S8_UINT: u32 = 118;
                     let f = data.cast::<u32>().read_unaligned();
+                    self.promoted_d16_s8 = f == XBOX_D16_UNORM_S8_UINT;
                     self.depth_format = DXGI_FORMAT(crate::resource::pc_format(f) as i32);
+                    self.apply_d16_s8_depth_bias();
                 }
                 17 => self.samples = data.cast::<DXGI_SAMPLE_DESC>().read_unaligned(),
                 _ => return false,
@@ -2020,8 +2046,9 @@ impl HostPipeline {
                     ShaderVisibility: visibility,
                 });
             }
-            places.extend(super::samplers::places(&host.device, &t.static_samplers));
-            for (n, s) in t.static_samplers.iter().enumerate() {
+            let own_samplers = super::samplers::asked(&t.static_samplers);
+            places.extend(super::samplers::places(&host.device, &own_samplers));
+            for (n, s) in own_samplers.iter().enumerate() {
                 samplers.push(D3D12_STATIC_SAMPLER_DESC {
                     Filter: D3D12_FILTER(s.filter as i32),
                     AddressU: D3D12_TEXTURE_ADDRESS_MODE(s.address[0] as i32),

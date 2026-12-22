@@ -54,7 +54,11 @@ use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
+use larp_pipeline::Pack;
+use larp_pipeline::pack::Found as PackFound;
 use windows::Win32::Graphics::Direct3D12::*;
+
+static PACK: OnceLock<Option<Pack>> = OnceLock::new();
 
 /// The cache's folder for pipelines: the entries in `blobs/` under it, the
 /// lists of the title's creations (`super::created`) beside them.
@@ -463,9 +467,98 @@ fn disk_index(dir: &Path) -> &'static DiskIndex {
     DISK_INDEX.get_or_init(|| DiskIndex::scan(dir))
 }
 
+fn pack() -> Option<&'static Pack> {
+    PACK.get_or_init(|| {
+        if cfg!(test) || !crate::perf_flags::cache_pack() {
+            return None;
+        }
+        let dir = entries()?;
+        match Pack::open(dir, "blobs") {
+            Ok(pack) => {
+                tracing::info!(
+                    entries = pack.len(),
+                    writable = pack.writable(),
+                    dead_mb = pack.dead_bytes() >> 20,
+                    "pipeline blobs: cache-v06 pack opened (read-only while another process writes it; LARP_CACHE_PACK=0 keeps a file per blob)"
+                );
+                if pack.writable() && !pack.imported() {
+                    let spawned = std::thread::Builder::new().name("larp-blob-import".into()).spawn(import_loose);
+                    if let Err(e) = spawned {
+                        tracing::warn!(error = %e, "pipeline blobs: the import thread did not start; loose blobs are read as they are asked for");
+                    }
+                }
+                Some(pack)
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "pipeline blobs: cache-v06 pack cannot be opened; blobs are kept as loose files");
+                None
+            }
+        }
+    })
+    .as_ref()
+}
+
+fn import_loose() {
+    let (Some(pack), Some(dir)) = (pack(), entries()) else { return };
+    let began = Instant::now();
+    let key_of = |prefix: &str, rest: &str| blob_key(&format!("{prefix}{rest}"));
+    match pack.import_loose(dir, key_of, |bytes| validated_payload(&bytes).map(<[u8]>::to_vec)) {
+        Ok(r) => tracing::info!(
+            taken = r.taken,
+            mb = r.bytes >> 20,
+            present = r.present,
+            left_out = r.left_out,
+            ms = began.elapsed().as_millis() as u64,
+            "pipeline blobs: earlier loose blobs taken into the cache-v06 pack"
+        ),
+        Err(e) => tracing::warn!(error = %e, "pipeline blobs: earlier loose blobs not taken in; they are read as they are asked for"),
+    }
+}
+
+fn blob_key(name: &str) -> Option<larp_pipeline::pack::Key> {
+    let short: [u8; 16] = parse_hex(name)?;
+    let mut key = [0u8; 32];
+    key[..16].copy_from_slice(&short);
+    Some(key)
+}
+
+fn flush_pack() {
+    if let Some(Some(pack)) = PACK.get()
+        && let Err(e) = pack.flush()
+    {
+        tracing::warn!(error = %e, "pipeline blobs: the last blobs were not made durable");
+    }
+}
+
+fn write_pack(pack: &Pack, name: &str, blob: &[u8], replace: bool) {
+    let _zone = larp_tracy::zone!("pipeline blob: write");
+    let Some(key) = blob_key(name) else { return };
+    if !replace && pack.contains(&key) {
+        return;
+    }
+    let began = Instant::now();
+    let put = pack.put(&key, blob);
+    COUNTS.write.add(began.elapsed());
+    match put {
+        Ok(true) => {
+            COUNTS.written.fetch_add(1, Relaxed);
+            COUNTS.written_bytes.fetch_add(blob.len() as u64, Relaxed);
+        }
+        Ok(false) => {}
+        Err(e) => {
+            if COUNTS.write_failed.fetch_add(1, Relaxed) == 0 {
+                tracing::warn!(error = %e, name, "pipeline blobs: an entry was not kept in the pack");
+            }
+        }
+    }
+}
+
 fn invalidate_indexed(name: &str) {
-    if let (Some(dir), Some(key)) = (entries(), parse_hex(name)) {
-        disk_index(dir).remove(&key);
+    if let (Some(pack), Some(key)) = (pack(), blob_key(name)) {
+        let _ = pack.remove(&key);
+    }
+    if let (Some(index), Some(key)) = (DISK_INDEX.get(), parse_hex(name)) {
+        index.remove(&key);
     }
 }
 
@@ -530,6 +623,14 @@ pub(crate) fn on_disk(name: &str) -> bool {
         return true;
     }
     let Some(dir) = entries() else { return false };
+    if let (Some(pack), Some(key)) = (pack(), blob_key(name)) {
+        if pack.contains(&key) {
+            return true;
+        }
+        if pack.imported() {
+            return false;
+        }
+    }
     if let Some(key) = parse_hex(name) {
         return disk_index(dir).contains(&key);
     }
@@ -569,12 +670,31 @@ fn read(name: &str) -> Found {
     let Some(dir) = entries() else { return Found::Absent };
     let _zone = larp_tracy::zone!("pipeline blob: read");
     let began = Instant::now();
+    if let Some((pack, key)) = pack().zip(blob_key(name)) {
+        let found = match pack.get(&key) {
+            PackFound::Entry(blob) => Some(Found::Blob(Arc::from(blob), BlobSource::Disk)),
+            PackFound::Damaged => Some(Found::Damaged),
+            PackFound::Absent if pack.imported() => Some(Found::Absent),
+            PackFound::Absent => None,
+        };
+        if let Some(found) = found {
+            COUNTS.read.add(began.elapsed());
+            return found;
+        }
+    }
     let bytes = std::fs::read(path_of(dir, name));
     let found = match bytes {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Found::Absent,
         Err(_) => Found::Damaged,
-        Ok(bytes) => validated_payload(&bytes)
-            .map_or(Found::Damaged, |payload| Found::Blob(Arc::from(payload), BlobSource::Disk)),
+        Ok(bytes) => validated_payload(&bytes).map_or(Found::Damaged, |payload| {
+            let arc: Arc<[u8]> = Arc::from(payload);
+            if let (Some(pack), Some(key)) = (pack(), blob_key(name))
+                && pack.writable()
+            {
+                let _ = pack.put(&key, &arc);
+            }
+            Found::Blob(arc, BlobSource::Disk)
+        }),
     };
     COUNTS.read.add(began.elapsed());
     found
@@ -1098,13 +1218,21 @@ fn send(job: Job) -> bool {
                     &CREATED_WANTED,
                     |name, blob, replace| {
                         super::make::sync_worker_priority(super::make::bulk_building(), &mut current_bulk);
-                        if let Some(dir) = entries() {
+                        if let Some(pack) = pack() {
+                            write_pack(pack, &name, &blob, replace);
+                            if pack.flush_due() {
+                                flush_pack();
+                            }
+                        } else if let Some(dir) = entries() {
                             write(dir, disk_index(dir), &name, &blob, replace);
                         }
                         forget(&name, &blob);
                     },
                     || {
                         save_created();
+                        if pack().is_some_and(Pack::flush_due) {
+                            flush_pack();
+                        }
                         say("a save of the list");
                     },
                 );
@@ -1317,6 +1445,8 @@ pub(crate) fn end() {
         })
         .unwrap_or_else(|e| e.into_inner()),
     );
+    crate::shader_cache::flush();
+    flush_pack();
     say("the end");
 }
 

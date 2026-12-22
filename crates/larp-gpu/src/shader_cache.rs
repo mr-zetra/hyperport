@@ -12,12 +12,15 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::sync::{Once, OnceLock};
 
-use larp_pipeline::{Cache, CacheKey};
+use larp_pipeline::pack::Found;
+use larp_pipeline::{Cache, CacheKey, Pack};
 use larp_shader::emit::{HostShader, StaticSampler, Strips, UserData};
 use larp_shader::resource::RootIndexedView;
 use larp_shader::{HwStage, RootType};
 
 static CACHE: ShaderCache = ShaderCache::new();
+/// cache-v06: packed translations in `shaders.data` and `shaders.index`.
+static PACK: OnceLock<Pack> = OnceLock::new();
 
 struct ShaderCache {
     disk: OnceLock<Opened>,
@@ -47,9 +50,61 @@ impl ShaderCache {
             Ok(cache) => {
                 let _ = self.disk.set(Opened {
                     cache,
-                    root: dir,
+                    root: dir.clone(),
                     trusts: Mutex::new(Vec::new()),
                 });
+                if cfg!(test) || !crate::perf_flags::cache_pack() {
+                    return;
+                }
+                match Pack::open(&dir, "shaders") {
+                    Ok(pack) => {
+                        tracing::info!(
+                            entries = pack.len(),
+                            writable = pack.writable(),
+                            dead_mb = pack.dead_bytes() >> 20,
+                            "shader cache: cache-v06 pack opened (read-only while another process writes it; LARP_CACHE_PACK=0 keeps a file per translation)"
+                        );
+                        let writable = pack.writable();
+                        let import = writable && !pack.imported();
+                        if PACK.set(pack).is_ok() && writable {
+                            let flusher = std::thread::Builder::new().name("larp-shader-flush".into()).spawn(|| {
+                                let Some(pack) = PACK.get() else { return };
+                                loop {
+                                    std::thread::sleep(std::time::Duration::from_millis(500));
+                                    if pack.flush_due() {
+                                        flush();
+                                    }
+                                }
+                            });
+                            if let Err(e) = flusher {
+                                tracing::warn!(error = %e, "shader cache: the flush thread did not start; translations are made durable at the end");
+                            }
+                        }
+                        if import {
+                            let spawned = std::thread::Builder::new().name("larp-shader-import".into()).spawn(move || {
+                                let Some(pack) = PACK.get() else { return };
+                                let began = std::time::Instant::now();
+                                match pack.import_loose(&dir, loose_key, |bytes| {
+                                    (bytes.starts_with(MAGIC) && bytes.len() > MAGIC.len() + blake3::OUT_LEN).then_some(bytes)
+                                }) {
+                                    Ok(r) => tracing::info!(
+                                        taken = r.taken,
+                                        mb = r.bytes >> 20,
+                                        present = r.present,
+                                        left_out = r.left_out,
+                                        ms = began.elapsed().as_millis() as u64,
+                                        "shader cache: earlier loose translations taken into the cache-v06 pack"
+                                    ),
+                                    Err(e) => tracing::warn!(error = %e, "shader cache: earlier loose translations not taken in; they are read as needed"),
+                                }
+                            });
+                            if let Err(e) = spawned {
+                                tracing::warn!(error = %e, "shader cache: the import thread did not start; loose translations are read as needed");
+                            }
+                        }
+                    }
+                    Err(e) => tracing::warn!(error = %e, "shader cache: cache-v06 pack cannot be opened; keeping loose files"),
+                }
             }
             Err(e) => self.warn_open.call_once(|| {
                 self.store_failures.fetch_add(1, Ordering::Relaxed);
@@ -65,6 +120,29 @@ impl ShaderCache {
 /// Keeps translated shaders in `dir` from now on.
 pub fn use_shader_cache(dir: PathBuf) {
     CACHE.open(dir);
+}
+
+/// Flushes newly stored translations into the cache-v06 shader pack.
+pub fn flush() {
+    if let Some(pack) = PACK.get()
+        && let Err(e) = pack.flush()
+    {
+        tracing::warn!(error = %e, "shader cache: the last translations were not made durable");
+    }
+}
+
+fn loose_key(prefix: &str, rest: &str) -> Option<larp_pipeline::pack::Key> {
+    if prefix.len() != 2 || rest.len() != 62 {
+        return None;
+    }
+    let mut hex = [0u8; 64];
+    hex[..2].copy_from_slice(prefix.as_bytes());
+    hex[2..].copy_from_slice(rest.as_bytes());
+    let mut key = [0u8; 32];
+    for (byte, pair) in key.iter_mut().zip(hex.chunks_exact(2)) {
+        *byte = u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?;
+    }
+    Some(key)
 }
 
 /// Shaders found in the cache and translated since the start.
@@ -838,16 +916,44 @@ impl Trust {
     }
 }
 
-fn read_shader(path: &Path, lookup: &Lookup) -> Option<HostShader> {
-    let _zone = larp_tracy::zone!("shader cache: read");
-    let bytes = std::fs::read(path).ok()?;
-    let shader = decode(&lookup.key, &bytes)?;
+fn verify_shader_bytes(bytes: &[u8], lookup: &Lookup) -> Option<HostShader> {
+    let shader = decode(&lookup.key, bytes)?;
     if let KeyBasis::Output { digest, .. } = lookup.basis
         && digest_body_bytes(&bytes[..bytes.len() - blake3::OUT_LEN]) != digest
     {
         return None;
     }
     lookup.allowed().then_some(shader)
+}
+
+fn read_shader(path: &Path, lookup: &Lookup) -> Option<HostShader> {
+    let _zone = larp_tracy::zone!("shader cache: read");
+    if let Some(pack) = PACK.get() {
+        let key = lookup.key.as_bytes();
+        match pack.get(key) {
+            Found::Entry(bytes) => {
+                if let Some(shader) = verify_shader_bytes(&bytes, lookup) {
+                    return Some(shader);
+                }
+                let _ = pack.remove(key);
+                return None;
+            }
+            Found::Damaged => {
+                let _ = pack.remove(key);
+                return None;
+            }
+            Found::Absent if pack.imported() => return None,
+            Found::Absent => {}
+        }
+        let bytes = std::fs::read(path).ok()?;
+        let shader = verify_shader_bytes(&bytes, lookup)?;
+        if pack.writable() {
+            let _ = pack.put(key, &bytes);
+        }
+        return Some(shader);
+    }
+    let bytes = std::fs::read(path).ok()?;
+    verify_shader_bytes(&bytes, lookup)
 }
 
 impl ShaderCache {
@@ -911,7 +1017,17 @@ impl ShaderCache {
             }
             if lookup.allowed() { lookup.key } else { lookup.source }
         };
-        if let Err(error) = disk.cache.store(&key, &bind_body(&key, body)) {
+        let bound = bind_body(&key, body);
+        let stored = if let Some(pack) = PACK.get() {
+            if pack.writable() {
+                pack.put(key.as_bytes(), &bound).map(|_| ()).map_err(|e| std::io::Error::other(e))
+            } else {
+                Ok(())
+            }
+        } else {
+            disk.cache.store(&key, &bound).map_err(std::io::Error::other)
+        };
+        if let Err(error) = stored {
             self.store_failures.fetch_add(1, Ordering::Relaxed);
             self.warn_write
                 .call_once(|| tracing::warn!(%error,"shader cache: write failed, using the translation in memory"));

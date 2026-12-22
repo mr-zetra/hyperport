@@ -2247,20 +2247,24 @@ mod host_ram_tests {
 /// Effective idle timeout (in milliseconds) for system-RAM caches (loose
 /// shadows), scaled down
 /// when free physical RAM is low. Never returns less than 2,000 ms.
+/// With the memory saver on (`crate::memory_saver`) the normal and moderate timeouts are shorter.
 pub(crate) fn ram_idle_ms(avail_phys: Option<u64>) -> u64 {
+    ram_idle_ms_for(avail_phys, crate::memory_saver::enabled())
+}
+
+fn ram_idle_ms_for(avail_phys: Option<u64>, saver: bool) -> u64 {
     const GIB: u64 = 1024 * 1024 * 1024;
-    const NORMAL_MS: u64 = 10_000;
-    const MODERATE_MS: u64 = 5_000;
+    let (normal_ms, moderate_ms) = if saver { (5_000, 3_000) } else { (10_000, 5_000) };
     const HIGH_MS: u64 = 2_000;
     let Some(avail) = avail_phys else {
-        return NORMAL_MS;
+        return normal_ms;
     };
     if avail < 2 * GIB {
         HIGH_MS
     } else if avail < 4 * GIB {
-        MODERATE_MS
+        moderate_ms
     } else {
-        NORMAL_MS
+        normal_ms
     }
 }
 
@@ -3856,6 +3860,10 @@ pub(crate) fn host() -> Option<&'static Host> {
     host_for(HostUse::Gameplay).ok()
 }
 
+pub(crate) fn host_if_initialized() -> Option<&'static Host> {
+    HOST.get().and_then(|h| h.as_ref().ok())
+}
+
 fn parse_bg_mode(value: &str) -> Option<D3D12_BACKGROUND_PROCESSING_MODE> {
     match value.trim() {
         "" | "default" => None,
@@ -4076,9 +4084,11 @@ fn select_device(usage: HostUse) -> Result<SelectedDevice, DeviceFailure> {
             }
         }
     });
-    prefer_discrete(usable).ok_or_else(|| {
+    let host = prefer_discrete(usable).ok_or_else(|| {
         last_error.unwrap_or_else(|| windows::core::Error::new(DXGI_ERROR_UNSUPPORTED, "no D3D12 hardware adapter").into())
-    })
+    })?;
+    crate::arc::set_host(Some((host.2.VendorId, host.2.DeviceId)), !on_wine(), &host.0);
+    Ok(host)
 }
 
 /// Keep the first usable integrated GPU only if no discrete one works.
@@ -21879,6 +21889,17 @@ fn hitch_copy_samples_straddle_the_second_counter_reset() {
     assert_eq!(copies.sample([5, 6]), [5, 6]);
 }
 
+// The app supplies the loader callback. Only sample it on a hitch, so
+// these are totals since the previous hitch, across all waiting threads.
+static FRAME_BATCH_STATS: OnceLock<fn() -> (u64, u64)> = OnceLock::new();
+
+impl crate::device::Device {
+    /// Register the process-wide frame batch recovery count and wait (us).
+    pub fn on_frame_batch_stats(take: fn() -> (u64, u64)) {
+        let _ = FRAME_BATCH_STATS.set(take);
+    }
+}
+
 /// The frame rate, shown in the window's caption every second and logged
 /// every few seconds.
 struct Meter {
@@ -22003,6 +22024,7 @@ impl Meter {
                 paced_us,
             });
             if thresh > 0 && u64::from(dt_us) >= thresh && !crate::pipeline::startup_active() {
+                let (recovers, wait_us) = FRAME_BATCH_STATS.get().map_or((0, 0), |take| take());
                 // Samples overlap across workers and nested waits. They
                 // cannot be summed or subtracted from wall-clock time.
                 tracing::warn!(
@@ -22027,6 +22049,8 @@ impl Meter {
                     card_copies = frame_card_copies,
                     card_barriers = frame_card_barriers,
                     making = crate::pipeline::making(),
+                    batch_recovers = (recovers != 0).then_some(recovers),
+                    batch_wait_ms = (wait_us != 0).then_some(wait_us as f64 / 1e3),
                     "hitch: frame interval exceeded threshold"
                 );
                 if let Some(sample) = detail {

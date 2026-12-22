@@ -11771,6 +11771,7 @@ impl Module {
                 repl[id] = Some(arg);
                 any_repl = true;
             } else if short == "createHandleFromHeap"
+                && !self.keep_non_uniform
                 && !keep_nu[id]
                 && let Some(&idx) = args.get(1)
                 && let Some(&nu) = args.get(3)

@@ -683,6 +683,34 @@ pub(crate) fn dispatch(
         state.after_foreign(list);
         list.hold(Box::new(runtime.clone()));
     }).map_err(|code| once_failed("executing", code))?;
+    if crate::amd_nr::after_upscaler(
+        list,
+        crate::amd_nr::Named {
+            resource: d.output,
+            state: crate::ffx::legacy_state(crate::ffx::STATE_UNORDERED_ACCESS),
+        },
+        crate::amd_nr::Named {
+            resource: d.exposure,
+            state: crate::ffx::legacy_state(crate::ffx::STATE_COMPUTE_READ),
+        },
+        crate::amd_nr::Inputs {
+            output: output.as_raw(),
+            depth: depth.as_raw(),
+            vectors: vectors.as_raw(),
+            exposure: exposure.map_or(std::ptr::null_mut(), Interface::as_raw),
+            render: d.render,
+            upscale: d.upscale,
+            vectors_scale: scale,
+            pre_exposure: d.pre_exposure,
+            reset,
+            hdr: ctx.flags & FFX_HDR != 0,
+            auto_exposure: ctx.flags & FFX_AUTO_EXPOSURE != 0,
+            depth_inverted: ctx.flags & FFX_DEPTH_INVERTED != 0,
+            vectors_at_output: ctx.flags & FFX_DISPLAY_RESOLUTION_MV != 0,
+        },
+    ) {
+        state.after_foreign(list);
+    }
     EVALUATED.fetch_add(1, Relaxed);
     Ok(recorded)
 }

@@ -213,6 +213,13 @@ options! {
         "texture_detail" => row("Texture quality",
             "Lower this first if you run out of VRAM. Each step down halves the resolution of streamed textures.")
             .reverse(),
+        "texture_sharpness" => row("Texture sharpness",
+            "Keeps fine upscaled detail sharp, or softens shimmering grates and fabrics.")
+            .reverse(),
+        "anisotropic_filtering" => row("16x anisotropic filtering",
+            "Keeps roads, floors, and walls crisp at low viewing angles from startup."),
+        "full_reflections" => row("Full-detail reflections",
+            "Traces ray-traced reflections at full Ultra detail across quality presets."),
         "draw_scale" => row("Draw distance",
             "How far away objects and grass keep their detail. Below 100%, the game also hides more small objects.")
             .slider(),
@@ -477,6 +484,8 @@ pub(super) fn choice(key: &str, text: &'static str) -> Cow<'static, str> {
         (_, "nis") => "NIS",
         (_, "off") => "Off",
         (_, "on") => "On",
+        (_, "sharp") => "Sharp",
+        (_, "soft") => "Soft",
         (_, "boost") => "Boost",
         (_, "full") => "Full",
         (_, "native") => "Native",

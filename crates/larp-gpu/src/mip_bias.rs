@@ -93,8 +93,8 @@ pub(crate) fn render_ratio() -> Option<f32> {
 fn describe(mode: Mode) -> String {
     match mode {
         Mode::Off => "off, the title's own bias".into(),
-        Mode::Auto => "auto, log2(render/display) - 1 with upscaler on, else 0".into(),
-        Mode::AutoSoft => "auto-soft, log2(render/display) with upscaler on, else 0".into(),
+        Mode::Auto => "auto, log2(render/display) - 1 with upscaler on, else 0; nothing where the title's own upscaler bias is used".into(),
+        Mode::AutoSoft => "auto-soft, log2(render/display) with upscaler on, else 0; nothing where the title's own upscaler bias is used".into(),
         Mode::Offset(v) => format!("offset {v:+.3}"),
     }
 }
@@ -113,6 +113,13 @@ pub(crate) fn offset(mode: Mode, ratio: Option<f32>) -> f32 {
         v.clamp(-MAX_OFFSET, MAX_OFFSET)
     } else {
         0.0
+    }
+}
+
+fn offset_beside(mode: Mode, ratio: Option<f32>, biased: bool) -> f32 {
+    match mode {
+        Mode::Auto | Mode::AutoSoft if biased => 0.0,
+        _ => offset(mode, ratio),
     }
 }
 
@@ -209,18 +216,24 @@ fn stats() -> &'static Mutex<Stats> {
 }
 
 pub(crate) fn adjust_console(words: &[u32; 27]) -> D3D12_SAMPLER_DESC {
-    adjust(crate::sampler::console(words))
+    adjust_beside(crate::sampler::console(words), || crate::sampler::takes_upscaler_bias(words))
 }
 
-/// The sampler the title made, with the switch's offset on its bias. Off (the
-/// default): `desc` as it came, at the cost of one `OnceLock` read.
+/// The sampler the title made, with the anisotropic filtering asked for
+/// (`crate::sampler::filtered`) and the switch's offset on its bias, if it is
+/// on (it is not by default).
 pub(crate) fn adjust(desc: D3D12_SAMPLER_DESC) -> D3D12_SAMPLER_DESC {
+    adjust_beside(desc, || false)
+}
+
+fn adjust_beside(desc: D3D12_SAMPLER_DESC, biased: impl FnOnce() -> bool) -> D3D12_SAMPLER_DESC {
+    let desc = crate::sampler::filtered(desc);
     let mode = mode();
     if mode == Mode::Off {
         return desc;
     }
     let ratio = render_ratio();
-    let (out, verdict) = apply(desc, offset(mode, ratio));
+    let (out, verdict) = apply(desc, offset_beside(mode, ratio, biased()));
     if SUMMARISED.load(Relaxed) {
         return out;
     }

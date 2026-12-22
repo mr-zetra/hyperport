@@ -339,6 +339,9 @@ pub(crate) struct Module {
     allow_fmad_contract: bool,
     /// Pixel blocks where the lowerer proved the quad executes together.
     whole_quad: HashSet<usize>,
+    /// The clean-up leaves `nonUniformIndex` on heap handles as the lowering made it
+    /// ([`Self::set_keep_non_uniform`]).
+    keep_non_uniform: bool,
     /// A pixel program ([`Self::set_pixel_stage`]): what the passes of
     /// `LARP_GFX_REG_OPT` are for.
     pixel_stage: bool,
@@ -562,6 +565,12 @@ impl Module {
     /// strictly IEEE-exact (no LLVM `fast` flags and no `FMad` contraction).
     pub fn set_strict_outputs(&mut self, ids: Vec<u32>) {
         self.strict_outputs = ids;
+    }
+
+    /// The clean-up leaves `nonUniformIndex` on heap handles even where it
+    /// proves the index the same in every lane (`shader::nonuniform::protect_marks`).
+    pub fn set_keep_non_uniform(&mut self, keep: bool) {
+        self.keep_non_uniform = keep;
     }
 
     /// `select` is the select of an exact legacy product whose factors pass
