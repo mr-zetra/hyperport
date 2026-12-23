@@ -17081,7 +17081,15 @@ impl Host {
             let cleared = crate::descriptor::unmake_placed_in(&heaps);
             let purged = crate::descriptor::stage::purge_placed_in(&heaps);
             bury(finished());
-            crate::poolheap::replaced_looked(now_pools, &heaps, cleared + purged);
+            if crate::poolheap::replaced_looked(now_pools, &heaps, cleared + purged)
+                && crate::cardmem::shared_used() >= (512 << 20)
+            {
+                crate::poolheap::repromote_live_heaps("replaced alias pool freed");
+            }
+        }
+        if crate::poolheap::repromote_due(now_pools) {
+            self.settle(&mut submitted, WHY_SYNC);
+            crate::poolheap::repromote_live_heaps("sustained shared-memory GPU wait");
         }
         let behind = late && flying();
         // Before this submission counts as started: what the sweep lets go
@@ -22137,6 +22145,7 @@ impl Meter {
             let dt_us = (now - before).as_micros().min(u128::from(u32::MAX)) as u32;
             self.intervals.push(dt_us);
             self.adaptive_wait_us += h_us[HITCH_ADAPTIVE_WAIT];
+            crate::poolheap::note_gpu_wait(h_us[HITCH_GPU_WAIT]);
             crate::reflex::frame_load(crate::reflex::Load {
                 gpu_wait_us: h_us[HITCH_GPU_WAIT],
                 present_us: h_us[HITCH_PRESENT],

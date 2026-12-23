@@ -569,11 +569,12 @@ fn auto_category_target_for_pool(
         return (avail * 38 / 100).min(2048 << 20) & !0xFFFF;
     }
     // Series X (~6236 MB) allocates significantly larger non-streamed texture/RT/alias pools than
-    // Series S (~3977 MB); give streamed categories a tighter cap on <=8 GB GPUs to prevent shared spill.
+    // Series S (~3977 MB); give streamed categories a tighter cap on <=8 GB GPUs so upscaling,
+    // frame generation, and upscaler switches keep enough VRAM headroom without spilling.
     if own_pool > (4800 << 20) {
-        (avail * 34 / 100).min(2400 << 20) & !0xFFFF
+        (avail * 31 / 100).min(2176 << 20) & !0xFFFF
     } else {
-        (avail * 44 / 100).min(3072 << 20) & !0xFFFF
+        (avail * 39 / 100).min(2688 << 20) & !0xFFFF
     }
 }
 
@@ -2740,7 +2741,7 @@ mod tests {
     fn eight_gb_auto_target_reserves_small_categories_before_scaling() {
         const MIB: u64 = 1 << 20;
         let target = auto_category_target(0, 7200 * MIB, 8 << 30, false);
-        assert_eq!(target, 3072 * MIB);
+        assert_eq!(target, 2688 * MIB);
         // A 6000 MiB native pool leaves 5976 MiB after the small categories.
         with_map_pool(6000 * MIB, 1, |t, _| {
             let mut categories = [3984, 1992, 16, 8, 0, 0, 0, 0, 0, 0].map(|mb| mb * MIB);
@@ -2758,10 +2759,10 @@ mod tests {
     #[test]
     fn eight_gb_auto_target_scales_series_s_without_cutting_small_categories() {
         const MIB: u64 = 1 << 20;
-        // 44% of 6629 MiB rounded down to 64 KiB granularity; 7200 MiB hits the 3072 MiB cap.
+        // 39% of 6629 MiB rounded down to 64 KiB granularity; 7200 MiB hits the 2688 MiB cap.
         for (available, expected, pages) in [
-            (6629, (6629 * MIB * 44 / 100) & !0xFFFF, [12029, 1122, 1169, 935, 1169]),
-            (7200, 3072 * MIB, [12678, 1182, 1232, 985, 1232]),
+            (6629, (6629 * MIB * 39 / 100) & !0xFFFF, [10642, 992, 1034, 827, 1034]),
+            (7200, 2688 * MIB, [11072, 1032, 1076, 860, 1076]),
         ] {
             let target = auto_category_target(0, available * MIB, 8 << 30, false);
             assert_eq!(target, expected);
@@ -2953,9 +2954,9 @@ mod tests {
         assert_eq!(auto_category_target(2000 * MIB, 8 << 30, 8 << 30, false), 2000 * MIB);
         assert_eq!(auto_category_target(2000 * MIB, 16 << 30, 16 << 30, false), 2000 * MIB);
         assert_eq!(auto_category_target(4000 * MIB, 7200 * MIB, 8 << 30, false), 4000 * MIB);
-        assert_eq!(auto_category_target(0, 8 << 30, 8 << 30, false), 3072 * MIB);
-        assert_eq!(auto_category_target(0, 6000 * MIB, 8 << 30, false), (6000 * MIB * 44 / 100) & !0xFFFF);
-        assert_eq!(auto_category_target_for_pool(0, 6952 * MIB, 7895 * MIB, false, 6236 * MIB), (6952 * MIB * 34 / 100) & !0xFFFF);
+        assert_eq!(auto_category_target(0, 8 << 30, 8 << 30, false), 2688 * MIB);
+        assert_eq!(auto_category_target(0, 6000 * MIB, 8 << 30, false), (6000 * MIB * 39 / 100) & !0xFFFF);
+        assert_eq!(auto_category_target_for_pool(0, 6952 * MIB, 7895 * MIB, false, 6236 * MIB), (6952 * MIB * 31 / 100) & !0xFFFF);
         assert_eq!(auto_category_target(0, 5600 * MIB, 6 << 30, false), 2048 * MIB);
         assert_eq!(auto_category_target(0, 3600 * MIB, 4 << 30, false), 1200 * MIB);
         assert_eq!(auto_category_target(0, 0, 8 << 30, false), 0);

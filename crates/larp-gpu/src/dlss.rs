@@ -409,6 +409,9 @@ pub fn resetting() {
         // Only a DLSS dispatch would let them go, and none comes now.
         crate::rr::release_guides();
     }
+    if upscaler_of(asked) == OWN {
+        crate::sharpen::release_on_native();
+    }
     if was != asked {
         if was != NOT_TAKEN {
             sanitize::clear();

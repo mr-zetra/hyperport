@@ -129,6 +129,42 @@ pub(crate) fn retire_alias_heap(device: &ID3D12Device, heap: &ID3D12Heap) {
     let _ = unsafe { d1.SetResidencyPriority(1, &Some(pageable), &normal) };
 }
 
+/// Evicts and re-makes-resident idle `HIGH`-priority heaps after an over-budget
+/// recovery on a drained queue so WDDM migrates demoted pages out of shared PC
+/// memory back into dedicated VRAM.
+///
+/// # Safety contract for callers
+/// Callers must drain all GPU queues first so none of `heaps` is referenced by
+/// an in-flight command list.
+pub(crate) fn repromote_heaps(device: &ID3D12Device, heaps: &[ID3D12Heap]) -> usize {
+    if !on() || heaps.is_empty() {
+        return 0;
+    }
+    let Ok(d1) = device.cast::<ID3D12Device1>() else {
+        return 0;
+    };
+    let pageables: Vec<Option<ID3D12Pageable>> = heaps
+        .iter()
+        .filter_map(|h| h.cast::<ID3D12Pageable>().ok().map(Some))
+        .collect();
+    if pageables.is_empty() {
+        return 0;
+    }
+    let priorities = vec![HIGH; pageables.len()];
+    // SAFETY: live pageable heaps on `device` with GPU queues drained.
+    unsafe {
+        let _ = d1.SetResidencyPriority(pageables.len() as u32, pageables.as_ptr(), priorities.as_ptr());
+        let _ = device.Evict(&pageables);
+        match device.MakeResident(&pageables) {
+            Ok(()) => pageables.len(),
+            Err(error) => {
+                tracing::warn!(%error, heaps = pageables.len(), "residency recovery: MakeResident failed");
+                0
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

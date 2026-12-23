@@ -2993,7 +2993,13 @@ pub(crate) fn cold_dropped_bytes() -> u64 {
 }
 
 pub(crate) fn trim_cold(f: crate::cardmem::Figures) {
-    let floor = if f.used >= f.target() / 10 * 9 { 128 << 20 } else { 256 << 20 };
+    let floor = if f.over_budget() {
+        64 << 20
+    } else if f.used >= f.target() / 10 * 9 {
+        128 << 20
+    } else {
+        256 << 20
+    };
     if kept_bytes() <= floor || kept_cap().is_some() {
         return;
     }

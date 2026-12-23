@@ -128,7 +128,7 @@ pub(crate) fn wake() {
     }
 }
 
-/// Immediately releases empty GPU heaps and sweeps owned slab caches during an
+/// Immediately releases empty GPU heaps, spill caches, and cold mips during an
 /// upscaler or frame generator switch to keep transient VRAM spikes minimal.
 pub(crate) fn trim_now_for_switch() {
     if !on() {
@@ -136,7 +136,12 @@ pub(crate) fn trim_now_for_switch() {
     }
     let mut live = Live;
     live.release_empty_heaps(Tier::Over);
-    live.sweep();
+    crate::cardmem::trim_spill_caches();
+    if let Some(f) = figures_readonly(true)
+        && (f.used >= f.target() / 5 * 4 || crate::cardmem::shared_used() >= (512 << 20))
+    {
+        crate::mips::trim_cold(f);
+    }
 }
 
 fn since_start_ms() -> u64 {
@@ -192,6 +197,11 @@ fn cold_mips_due(f: super::Figures, tier: Tier, dedicated: impl FnOnce() -> u64)
         || (tier >= Tier::Critical && f.budget != 0 && f.budget == f.system && dedicated() > 12 << 30)
 }
 
+fn cold_mips_due_with_shared(f: super::Figures, tier: Tier, dedicated: impl FnOnce() -> u64, shared: u64) -> bool {
+    cold_mips_due(f, tier, dedicated)
+        || (f.budget != 0 && (tier >= Tier::Over || (tier >= Tier::Critical && shared >= (768 << 20))))
+}
+
 fn live_tick(at_once: bool, periodic: bool, tiered: bool, said: &mut Said) {
     let figures = figures_readonly(at_once);
     let load = figures.map(|f| Load { used: f.used, budget: f.budget });
@@ -201,7 +211,9 @@ fn live_tick(at_once: bool, periodic: bool, tiered: bool, said: &mut Said) {
     };
     let tier = tick.tier.unwrap_or(Tier::Calm);
     if tiered && periodic
-        && let Some(f) = figures.filter(|&f| cold_mips_due(f, tier, super::dedicated_bytes))
+        && let Some(f) = figures.filter(|&f| {
+            cold_mips_due_with_shared(f, tier, super::dedicated_bytes, super::shared_used())
+        })
     {
         crate::mips::trim_cold(f);
     }

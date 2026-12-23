@@ -546,11 +546,11 @@ pub(crate) fn replaced_due(now: u64) -> Option<Vec<usize>> {
     (!heaps.is_empty()).then_some(heaps)
 }
 
-pub(crate) fn replaced_looked(now: u64, heaps: &[usize], purged_slots: usize) {
+pub(crate) fn replaced_looked(now: u64, heaps: &[usize], purged_slots: usize) -> bool {
     let mut ended = Vec::new();
     {
         let mut g = state();
-        let Some(s) = g.as_mut() else { return };
+        let Some(s) = g.as_mut() else { return false };
         for r in &mut s.replaced {
             if r.heaps.iter().any(|own| heaps.contains(&heap_raw(own))) {
                 r.slots += purged_slots;
@@ -567,8 +567,69 @@ pub(crate) fn replaced_looked(now: u64, heaps: &[usize], purged_slots: usize) {
         }
         s.publish_replaced_due();
     }
+    let freed = ended.iter().any(|(_, left)| *left == 0);
     for (r, left) in ended {
         say_replaced_ended(r, left);
+    }
+    freed
+}
+
+static GPU_SPILL_STREAK: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static REPROMOTE_NEEDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static LAST_REPROMOTE_MS: AtomicU64 = AtomicU64::new(0);
+
+/// Observes per-frame GPU wait time to detect WDDM shared-memory residency
+/// starvation after transient VRAM spikes.
+pub(crate) fn note_gpu_wait(gpu_wait_us: u64) {
+    if gpu_wait_us >= 40_000 && crate::cardmem::shared_used() >= (768 << 20) {
+        if GPU_SPILL_STREAK.fetch_add(1, Relaxed) + 1 >= 12 {
+            GPU_SPILL_STREAK.store(0, Relaxed);
+            REPROMOTE_NEEDED.store(true, Release);
+        }
+    } else {
+        GPU_SPILL_STREAK.store(0, Relaxed);
+    }
+}
+
+/// Returns whether residency re-promotion should run now on a drained queue.
+pub(crate) fn repromote_due(now_ms: u64) -> bool {
+    if !REPROMOTE_NEEDED.load(Acquire) {
+        return false;
+    }
+    let last = LAST_REPROMOTE_MS.load(Relaxed);
+    if last != 0 && now_ms.saturating_sub(last) < 15_000 {
+        return false;
+    }
+    let Some(f) = crate::cardmem::fresh_figures() else {
+        return false;
+    };
+    if f.budget == 0 || f.used.saturating_add(256 << 20) > f.budget {
+        return false;
+    }
+    REPROMOTE_NEEDED.store(false, Release);
+    LAST_REPROMOTE_MS.store(now_ms, Relaxed);
+    true
+}
+
+/// Trims cold caches and re-pins live alias-pool heaps in dedicated VRAM.
+/// Caller must drain all GPU queues first.
+pub(crate) fn repromote_live_heaps(why: &'static str) {
+    crate::cardmem::trim::trim_now_for_switch();
+    let heaps: Vec<ID3D12Heap> = {
+        let mut g = state();
+        g.as_mut()
+            .map(|s| s.layouts.iter().flat_map(|l| l.heaps.iter().cloned()).collect())
+            .unwrap_or_default()
+    };
+    if heaps.is_empty() {
+        return;
+    }
+    let Some(host) = crate::host::host() else {
+        return;
+    };
+    let repromoted = crate::residency_priority::repromote_heaps(&host.device, &heaps);
+    if repromoted != 0 {
+        tracing::info!(why, heaps = repromoted, "alias pool: re-pinned live heaps to dedicated VRAM");
     }
 }
 
@@ -615,6 +676,7 @@ fn place(address: usize, desc: &D3D12_RESOURCE_DESC) -> Option<Where> {
     let mut retired = Vec::new();
     let mut g = state();
     let object = g.as_ref()?.members.get(&address)?.object;
+    let mut switch_trimmed = false;
     let s = loop {
         let s = g.as_mut()?;
         let member = s.members.get(&address)?;
@@ -641,13 +703,25 @@ fn place(address: usize, desc: &D3D12_RESOURCE_DESC) -> Option<Where> {
             // the reservation and owner after dropping and retaking STATE.
             drop(g);
             retired.clear();
+            if !switch_trimmed {
+                crate::cardmem::trim::trim_now_for_switch();
+                switch_trimmed = true;
+            }
+            g = state();
+            continue;
+        }
+        let replacing = !s.replaced.is_empty() || !s.layouts.is_empty();
+        if replacing && !switch_trimmed {
+            drop(g);
+            crate::cardmem::trim::trim_now_for_switch();
+            switch_trimmed = true;
             g = state();
             continue;
         }
         if s.refused.contains(&(range.0, range.1, placement)) {
             return None;
         }
-        let result = lay_out(&s.members, range, placement);
+        let result = lay_out_with(&s.members, range, placement, replacing);
         if crate::regions::pool_at(address) != Some((placement, range)) {
             retired.extend(result);
             return None;
@@ -928,9 +1002,25 @@ impl AliasPolicy {
         members.filter_map(|(format, size)| self.own.contains(&format).then_some(size)).sum()
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     fn fits(&self, memory: Option<crate::cardmem::Figures>, bytes: u64) -> bool {
+        self.fits_with_switch(memory, bytes, false, 0)
+    }
+
+    fn fits_with_switch(
+        &self,
+        memory: Option<crate::cardmem::Figures>,
+        bytes: u64,
+        replacing: bool,
+        shared_used: u64,
+    ) -> bool {
         !self.automatic || memory.is_some_and(|f| {
-            bytes <= f.target().saturating_sub(f.used).saturating_sub(f.reserve())
+            let transition_margin = if replacing && (f.budget < (10 << 30) || shared_used >= (640 << 20)) {
+                384 << 20
+            } else {
+                0
+            };
+            bytes.saturating_add(transition_margin) <= f.target().saturating_sub(f.used).saturating_sub(f.reserve())
         })
     }
 }
@@ -949,9 +1039,19 @@ fn kind(desc: &D3D12_RESOURCE_DESC) -> usize {
 
 /// The layout of reservation `range`, the pool's `placement`th, for
 /// `members` (module comment).
+#[allow(dead_code)]
 fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: u64) -> Result<Layout, Why> {
+    lay_out_with(members, range, placement, false)
+}
+
+fn lay_out_with(
+    members: &BTreeMap<usize, Member>,
+    range: (usize, usize),
+    placement: u64,
+    replacing: bool,
+) -> Result<Layout, Why> {
     let policy = AliasPolicy::current();
-    match try_layout(members, range, placement, policy) {
+    match try_layout(members, range, placement, policy, replacing) {
         Err(Why::NoHeap) if policy.automatic
             && members.range(range.0..range.1)
                 .any(|(_, m)| m.fits(placement, range.1) && policy.own.contains(&m.desc.Format.0)) =>
@@ -960,7 +1060,7 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
             // a committed allocation for *every* member on an 8 GiB card.
             tracing::warn!("alias pool: retrying without automatic R11G11B10 isolation");
             let fallback = AliasPolicy { own: Vec::new(), automatic: false, ..policy.clone() };
-            try_layout(members, range, placement, &fallback)
+            try_layout(members, range, placement, &fallback, replacing)
         }
         result => result,
     }
@@ -971,6 +1071,7 @@ fn try_layout(
     range: (usize, usize),
     placement: u64,
     policy: &AliasPolicy,
+    replacing: bool,
 ) -> Result<Layout, Why> {
     let host = crate::host::host().ok_or(Why::NoHeap)?;
     let pages = crate::regions::pool_pages(range.0, range.1).ok_or(Why::Busy)?;
@@ -1250,8 +1351,8 @@ fn try_layout(
     let protected_bytes = policy.protected_bytes(ones.iter().map(|o| (o.desc.Format.0, o.size)));
     if protected_bytes != 0 && policy.automatic {
         let memory = crate::cardmem::fresh_figures();
-        if !policy.fits(memory, protected_bytes) {
-            tracing::info!(protected_bytes, ?memory, "alias pool: isolated layout cannot confirm streaming headroom");
+        if !policy.fits_with_switch(memory, protected_bytes, replacing, crate::cardmem::shared_used()) {
+            tracing::info!(protected_bytes, ?memory, replacing, "alias pool: isolated layout cannot confirm streaming headroom");
             return Err(Why::NoHeap);
         }
     }

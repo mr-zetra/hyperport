@@ -4,6 +4,14 @@ All notable changes to **Hyperport** are documented below. Full per-version note
 
 ---
 
+## [v0.3.4](docs/releases/v0.3.4.md) — Upscaler Switch Residency Recovery & 8 GB VRAM Headroom (`v0.2.8 → v0.3.4`)
+
+- **Upscaler & Native Switch WDDM Recovery**: Added queue-drained `Evict` + `MakeResident` re-promotion (`residency_priority::repromote_heaps` + `poolheap::repromote_live_heaps`) when retired `AliasPool` heaps finish freeing or sustained shared-memory GPU waits occur, pre-layout switch cache & cold-mip trimming (`trim_now_for_switch`), switch-overlap margin checks inside `AliasPolicy::fits_with_switch`, and `sharpen::release_on_native` to drop the `61 MiB` sharpening scratch target when switching to Native TAAU.
+- **4–12 GB Cold Mip Trimming & Shared-Spill Guard**: Unlocked `mips::trim_cold` (`64 MiB` over-budget floor) under over-budget or `>= 768 MiB` shared-memory spill on `4–12 GB` GPUs, triggered spill cache trimming when shared memory exceeds `900 MiB` at `88%+` local use, blocked PC→VRAM copy promotions in `placeline` while shared memory is `>= 640 MiB`, and tuned `8 GB` `Series S` / `Series X` category streaming caps (`2688 MiB` / `2176 MiB`).
+- **Cumulative v0.2.8 → v0.3.4 Platform Improvements**: Bundles `MFGUnlocker 1.8.1` live `2×–6×` MFG and `XeSS-FG`, async `XeSS` context compilation, `Steadier Sound`, `Saved Draw Distance`, persistent `F9` overlay & custom hotkeys, cold-start Native Focus Mode fixes, `LARP_MESH_DRAIN`, and `3-in-1` Main Server optimizations.
+
+---
+
 ## [v0.3.3](docs/releases/v0.3.3.md) — MFG 1.8.1, Low-VRAM/RAM Stability, Mesh Drain & Server Speedup (`v0.2.8 → v0.3.3`)
 
 - **MFG / Frame Generation, Live Switching & XeSS-FG Fixes**: Upgraded verified `MFGUnlocker` runtime from `1.7.3` to `1.8.1`, pre-armed Streamline (`LARP_SL_PRELOAD`) and `MFGUnlocker` across `Off` and `FSR` startup profiles so switching `FSR ↔ DLSS` and `2×–6×` MFG live in `F10` works without restarting, eliminated synchronous `XeSS` pipeline build stalls during live switches, and enabled `XeSS-FG` multiplier routing up to `6×`.

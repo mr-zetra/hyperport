@@ -85,14 +85,25 @@ pub fn ask(strength: f64) {
     }
 }
 
+/// Requests release of the idle scratch texture when switching back to the
+/// title's own native path, keeping driver work on the presenter thread.
+pub(crate) fn release_on_native() {
+    TRIM_DISABLED.store(true, Release);
+}
+
 /// Retire the cache owner on present, keeping driver work out of settings
 /// callbacks. Recorded lists hold their own references (@NebulaeTUT, PR #3741).
 pub(crate) fn trim_disabled() {
     if TRIM_DISABLED.load(Relaxed)
         && TRIM_DISABLED.swap(false, AcqRel)
         && let Some(Some(pass)) = PASS.get()
+        && (ASKED.load(Acquire) == 0 || !crate::dlss::on())
     {
-        drop(take_disabled_copy(&ASKED, &pass.copy));
+        if !crate::dlss::on() {
+            drop(pass.copy.lock().unwrap_or_else(|e| e.into_inner()).take());
+        } else {
+            drop(take_disabled_copy(&ASKED, &pass.copy));
+        }
     }
 }
 

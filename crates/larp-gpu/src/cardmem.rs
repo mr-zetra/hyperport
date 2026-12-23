@@ -259,6 +259,11 @@ fn capped_budget(system: u64, asked: u64) -> u64 {
 
 static SHARED_USED: AtomicU64 = AtomicU64::new(0);
 
+/// Latest sampled non-local (Windows shared system memory) GPU usage in bytes.
+pub(crate) fn shared_used() -> u64 {
+    SHARED_USED.load(Relaxed)
+}
+
 /// Sample after a large allocation without resetting this frame's placement accounting.
 pub(crate) fn fresh_figures() -> Option<Figures> {
     crate::host::host().and_then(|h| h.video_memory_groups()).map(|[[system, used, ..], [_, shared, ..]]| {
@@ -320,7 +325,10 @@ impl WddmSpillGuard {
             self.over_streak = 0;
             return WddmSpillAction::default();
         }
-        if figures.system > 0 && figures.used > figures.system {
+        if figures.system > 0
+            && (figures.used > figures.system
+                || (SHARED_USED.load(Relaxed) >= (900 << 20) && figures.used >= figures.system / 100 * 88))
+        {
             self.over_streak = self.over_streak.saturating_add(1);
             let burst = self.over_streak >= SPILL_BURST_LOOKS && spill_burst(figures.system, figures.used);
             if burst || self.over_streak >= SPILL_SUSTAINED_LOOKS {

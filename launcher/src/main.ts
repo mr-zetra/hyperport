@@ -276,7 +276,7 @@ let modProgress: { id: string; message: string; bytes: number; total: number | n
 type ReleaseCategory = 'new' | 'improved' | 'changed' | 'fixed'
 type ReleaseFilter = 'all' | ReleaseCategory
 
-let selectedReleaseId = 'v0.3.3'
+let selectedReleaseId = 'v0.3.4'
 let releaseFilter: ReleaseFilter = 'all'
 let creditsSubTab: 'credits' | 'licenses' = 'credits'
 let githubStats: GithubCommunityStats | null = null
@@ -5509,18 +5509,18 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
  * ============================================================================ */
 
 const BUILTIN_WHATS_NEW = {
-  version: '0.3.3',
+  version: '0.3.4',
   launcherNotes: [
-    'Hyperport v0.3.3 Cumulative Release (v0.2.8 -> v0.3.3): Upgraded MFGUnlocker runtime to 1.8.1, armed Streamline + MFG for live Off/FSR -> DLSS 2x-6x F10 switching without restarting, added Steadier Sound, Saved Draw Distance, persistent Off/Simple/Full overlay state, and customizable Menu/Overlay/First-Person hotkeys',
-    'Unified 3-in-1 Portal Sync: Cached telemetry/summary aggregation, debounced session heartbeats, and instant health/status checks alongside F10 / Launcher 100% parity across Native TAAU, DLSS 5/4.5, FSR 3.1/4.0+, XeSS, and 2x-6x FG/MFG',
+    'Hyperport v0.3.4 Hotfix & VRAM Residency Update (v0.2.8 -> v0.3.4): Eliminated upscaler-switch 102-104% VRAM overshoots and permanent 5-6 FPS shared-memory GPU stalls when toggling between DLSS, FSR, XeSS, and Native TAAU on 8 GB GPUs',
+    'Unified 3-in-1 Main Server & Full F10 / Launcher Parity: Cached server telemetry, instant MFGUnlocker 1.8.1 2x-6x live switching, Steadier Sound, Saved Draw Distance, persistent Off/Simple/Full overlay, and customizable hotkeys',
   ],
   clientNotes: [
-    '8 GB VRAM & Upscaler-Switch Overhaul: Eliminated 2.4s synchronous XeSS freezes and 100%+ VRAM spikes via immediate switch heap/slab trimming, unlocked dlssfg drops, CARD_SHORT gating, CARDED pruning, pieces::ready compute alias safety, tightened 4/6/8 GB Series S/X budgets, NORMAL residency eviction, ResetViews backoff, and 2 ms LARP_RAM_TRIM',
-    'Audio, Draw Distance, Mesh Stability & HDR: Added Steadier Sound (150 ms buffer + MMCSS + 2s spatial fallback backoff + 16 ms idle SDL polling), saved Draw Distance world LOD restore (lod_init), LARP_MESH_DRAIN, and swap-chain HDR refusal SDR fallback',
+    'WDDM Residency Re-Promotion & Switch Headroom: Added queue-drained Evict + MakeResident re-promotion for live AliasPool heaps when shared-memory spills clear, pre-layout switch spill/cold-mip trimming, transition headroom checks for automatic R11G11B10 isolation, and 61 MiB sharpening scratch release on Native',
+    '8-12 GB Cold Mip & Shared-Spill Guard: Enabled cold kept-mip trimming during Critical+shared-spill / Over-budget states across 4-12 GB GPUs, blocked PC->VRAM shadow promotions while shared memory exceeds 640 MiB, and tuned 8 GB Series S/X category streaming caps',
   ],
   fixes: [
-    'Eliminated 8 GB Series X upscaler-switch VRAM collapse and 4 FPS Mip Thinning lockups by curbing shared-memory spill and evicting retired alias heaps cleanly',
-    'Fixed cold-start Native TAAU Focus Mode, phone selfie ReadbackRows, DLSS NaN/Inf sanitization, 8x8 local shadows, road moire, and DirectStorage priority scheduling across v0.3.0-v0.3.3',
+    'Fixed 5-6 FPS / 100%+ GPU lockups after switching between DLSS, FSR, XeSS, and Native TAAU caused by shared system memory demotion on 8 GB graphics cards',
+    'Includes all v0.3.0-v0.3.3 fixes: MFGUnlocker 1.8.1 live 2x-6x FG, XeSS async switch, Steadier Sound, cold-start Native Focus Mode, AliasPool cleanup, phone selfie ReadbackRows, and DirectStorage FIFO scheduling',
   ],
   contributors: ['Zetra (mr-zetra) — Creator, Architecture, Integration, Build & Verification'],
 }
@@ -5544,10 +5544,20 @@ interface ReleaseTimelineItem {
 
 const RELEASE_TIMELINE: ReleaseTimelineItem[] = [
   {
+    id: 'v0.3.4',
+    version: '0.3.4',
+    group: '0.3',
+    latest: true,
+    entries: [
+      { area: 'WDDM Residency Re-Promotion & Native/Upscaler Switch Fix', category: 'fixed', text: 'Fixed **5–6 FPS (`100–150 ms` GPU)** lockups after live `F10` transitions between **DLSS, FSR, XeSS, and Native TAAU**: added queue-drained `Evict` + `MakeResident` re-promotion for `HIGH`-priority `AliasPool` heaps (`poolheap::repromote_live_heaps`), pre-layout cache/cold-mip trimming, switch overlap checks before `R11G11B10` isolation, and automatic `61 MiB` sharpening scratch release on **Native**.' },
+      { area: '4–12 GB Cold Mip Trimming & Shared-Spill Protection', category: 'improved', text: 'Unlocked **`mips::trim_cold`** (`128 MiB` critical / `64 MiB` over-budget floor) under over-budget or `>= 768 MiB` shared-memory pressure across **`4 GB–12 GB` cards**, blocked PC->VRAM shadow promotions while shared spill exceeds `640 MiB`, and tuned **`8 GB` Series S (`2688 MiB`) / Series X (`2176 MiB`)** streaming budgets.' },
+      { area: 'Cumulative v0.3.0–v0.3.4 Platform Stack', category: 'new', text: 'Includes **`MFGUnlocker` `1.8.1`** live `2×–6×` MFG & `XeSS-FG`, **Steadier Sound**, **Saved Draw Distance**, persistent `F9` mode & custom hotkeys, cold-start Native Focus Mode fixes, `LARP_MESH_DRAIN`, and `3-in-1` Main Server optimizations.' },
+    ],
+  },
+  {
     id: 'v0.3.3',
     version: '0.3.3',
     group: '0.3',
-    latest: true,
     entries: [
       { area: 'MFG 1.8.1, 5×/6× Frame Generation & XeSS-FG Fix', category: 'fixed', text: 'Upgraded **`MFGUnlocker` to `1.8.1`**, enabled **`2×–6×` MFG** (including Blackwell `5×/6×`), armed **Streamline DLSS-G** at startup whenever `frame_generator = dlss` for seamless live `F10` toggling, and enabled **`XeSS-FG` multipliers up to `6×`**.' },
       { area: '4–8 GB VRAM Collapse, AliasPool Eviction & Bounded RAM Trim', category: 'improved', text: 'Added **`LARP_RAM_TRIM`** bounded `2 ms` background `VirtualUnlock` trimming for large driver-cache views, tightened **`auto_category_target_for_pool`** (`Series S` vs `Series X` pool-aware budgets), demoted retired `AliasPool` heaps to **`NORMAL`** residency priority, and added exponential `ResetViews` backoff (`3..96` frames) to stop shared-memory spills and Mip Thinning stalls.' },
