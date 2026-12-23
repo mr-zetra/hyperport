@@ -528,9 +528,9 @@ pub fn install(title: Title, in_flight: fn(usize, usize) -> bool, budget: Option
 }
 
 /// The target for scaling streaming categories. Use the explicit target when
-/// present. For an adapter under 10 GiB, use half the lesser of dedicated
-/// memory and the process budget, rounded down to 64 KiB. Cap at 3600 MiB
-/// so scaling stays active below the Series S native pool of 3977 MiB.
+/// present. For an adapter under 10 GiB, tighten streamed categories using
+/// card VRAM and the title's native pool (`Series S` vs `Series X`) rounded
+/// down to 64 KiB, keeping scaling active below the Series S native pool.
 ///
 /// `nvidia_wine` (a discrete NVIDIA card under Wine/Proton): keep one third
 /// on a card of any size, but at most [`NVIDIA_WINE_MOST`]. There the title's
@@ -539,6 +539,16 @@ pub fn install(title: Title, in_flight: fn(usize, usize) -> bool, budget: Option
 /// then the run dies, sometimes with the PC): on an RTX 3080 12 GB, driver
 /// 620.73, a budget of 5000 MB had three of five runs end so, 3000 MB none.
 fn auto_category_target(asked: u64, process_budget: u64, physical: u64, nvidia_wine: bool) -> u64 {
+    auto_category_target_for_pool(asked, process_budget, physical, nvidia_wine, 0)
+}
+
+fn auto_category_target_for_pool(
+    asked: u64,
+    process_budget: u64,
+    physical: u64,
+    nvidia_wine: bool,
+    own_pool: u64,
+) -> u64 {
     if asked != 0 {
         return asked;
     }
@@ -552,7 +562,19 @@ fn auto_category_target(asked: u64, process_budget: u64, physical: u64, nvidia_w
     if physical >= (10 << 30) {
         return 0;
     }
-    (avail / 2).min(3600 << 20) & !0xFFFF
+    if physical < (5 << 30) {
+        return (avail / 3).min(1280 << 20) & !0xFFFF;
+    }
+    if physical < (7 << 30) {
+        return (avail * 38 / 100).min(2048 << 20) & !0xFFFF;
+    }
+    // Series X (~6236 MB) allocates significantly larger non-streamed texture/RT/alias pools than
+    // Series S (~3977 MB); give streamed categories a tighter cap on <=8 GB GPUs to prevent shared spill.
+    if own_pool > (4800 << 20) {
+        (avail * 34 / 100).min(2400 << 20) & !0xFFFF
+    } else {
+        (avail * 44 / 100).min(3072 << 20) & !0xFFFF
+    }
 }
 
 /// Largest free page count `0x20CF700` may store (`i16::MAX`).
@@ -691,13 +713,13 @@ fn lower_categories() {
     let process = crate::cardmem::figures().map_or(0, |f| f.budget);
     let nvidia_wine = physical != 0 && crate::vendor::policy().limit_pager_budget;
     let effective_vram = if uma && process != 0 { process } else { physical };
-    let asked = auto_category_target(requested, process, effective_vram, nvidia_wine);
-    if asked == 0 {
-        return;
-    }
     let t = title();
     // SAFETY: init is paused and the title's native pool counter is live.
     let own = unsafe { (t.budget as *const u64).read_volatile() };
+    let asked = auto_category_target_for_pool(requested, process, effective_vram, nvidia_wine, own);
+    if asked == 0 {
+        return;
+    }
     if asked >= own {
         if requested > own {
             tracing::warn!(
@@ -2718,7 +2740,7 @@ mod tests {
     fn eight_gb_auto_target_reserves_small_categories_before_scaling() {
         const MIB: u64 = 1 << 20;
         let target = auto_category_target(0, 7200 * MIB, 8 << 30, false);
-        assert_eq!(target, 3600 * MIB);
+        assert_eq!(target, 3072 * MIB);
         // A 6000 MiB native pool leaves 5976 MiB after the small categories.
         with_map_pool(6000 * MIB, 1, |t, _| {
             let mut categories = [3984, 1992, 16, 8, 0, 0, 0, 0, 0, 0].map(|mb| mb * MIB);
@@ -2736,10 +2758,10 @@ mod tests {
     #[test]
     fn eight_gb_auto_target_scales_series_s_without_cutting_small_categories() {
         const MIB: u64 = 1 << 20;
-        // Half of 6629 MiB still includes the final half MiB at 64 KiB granularity.
+        // 44% of 6629 MiB rounded down to 64 KiB granularity; 7200 MiB hits the 3072 MiB cap.
         for (available, expected, pages) in [
-            (6629, 3314 * MIB + MIB / 2, [13692, 1277, 1330, 1064, 1330]),
-            (7200, 3600 * MIB, [14887, 1388, 1446, 1157, 1446]),
+            (6629, (6629 * MIB * 44 / 100) & !0xFFFF, [12029, 1122, 1169, 935, 1169]),
+            (7200, 3072 * MIB, [12678, 1182, 1232, 985, 1232]),
         ] {
             let target = auto_category_target(0, available * MIB, 8 << 30, false);
             assert_eq!(target, expected);
@@ -2931,9 +2953,11 @@ mod tests {
         assert_eq!(auto_category_target(2000 * MIB, 8 << 30, 8 << 30, false), 2000 * MIB);
         assert_eq!(auto_category_target(2000 * MIB, 16 << 30, 16 << 30, false), 2000 * MIB);
         assert_eq!(auto_category_target(4000 * MIB, 7200 * MIB, 8 << 30, false), 4000 * MIB);
-        assert_eq!(auto_category_target(0, 8 << 30, 8 << 30, false), 3600 * MIB);
-        assert_eq!(auto_category_target(0, 6000 * MIB, 8 << 30, false), 3000 * MIB);
-        assert_eq!(auto_category_target(0, (6 << 30) + 0x1FFFF, 8 << 30, false), 3 << 30);
+        assert_eq!(auto_category_target(0, 8 << 30, 8 << 30, false), 3072 * MIB);
+        assert_eq!(auto_category_target(0, 6000 * MIB, 8 << 30, false), (6000 * MIB * 44 / 100) & !0xFFFF);
+        assert_eq!(auto_category_target_for_pool(0, 6952 * MIB, 7895 * MIB, false, 6236 * MIB), (6952 * MIB * 34 / 100) & !0xFFFF);
+        assert_eq!(auto_category_target(0, 5600 * MIB, 6 << 30, false), 2048 * MIB);
+        assert_eq!(auto_category_target(0, 3600 * MIB, 4 << 30, false), 1200 * MIB);
         assert_eq!(auto_category_target(0, 0, 8 << 30, false), 0);
         assert_eq!(auto_category_target(0, 8 << 30, 16 << 30, false), 0);
         assert_eq!(auto_category_target(0, 4 << 30, 16 << 30, false), 0);

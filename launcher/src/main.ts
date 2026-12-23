@@ -276,7 +276,7 @@ let modProgress: { id: string; message: string; bytes: number; total: number | n
 type ReleaseCategory = 'new' | 'improved' | 'changed' | 'fixed'
 type ReleaseFilter = 'all' | ReleaseCategory
 
-let selectedReleaseId = 'v0.3.2'
+let selectedReleaseId = 'v0.3.3'
 let releaseFilter: ReleaseFilter = 'all'
 let creditsSubTab: 'credits' | 'licenses' = 'credits'
 let githubStats: GithubCommunityStats | null = null
@@ -5509,18 +5509,18 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
  * ============================================================================ */
 
 const BUILTIN_WHATS_NEW = {
-  version: '0.3.2',
+  version: '0.3.3',
   launcherNotes: [
-    'Hyperport v0.3.2 Cumulative Release (v0.2.8 -> v0.3.2): Added conditional MFGUnlocker runtime selection (avoiding dlss-int8, XeSS FG, and native Ada 2x conflicts), NVIDIA DXCache size estimation in PC Setup, and automatic 3-run DRED GPU diagnostics while preserving Forest Green & Black Clay/Glassmorphism',
-    'Overlay & Telemetry Sync: Kept unified Main Server sync, live Virtual Memory HUD telemetry, and full F10 / Launcher parity across Native TAAU, DLSS 5/4.5, FSR 3.1/4.0+, XeSS, and 2x-6x FG/MFG',
+    'Hyperport v0.3.3 Cumulative Release (v0.2.8 -> v0.3.3): Upgraded MFGUnlocker runtime to 1.8.1, unlocked 2x-6x MFG & live F10 DLSS-G / XeSS-FG activation, and eliminated Main/Testing Server lag while preserving Forest Green & Black Clay/Glassmorphism',
+    'Unified 3-in-1 Portal Sync: Cached telemetry/summary aggregation, debounced session heartbeats, and instant health/status checks alongside F10 / Launcher 100% parity across Native TAAU, DLSS 5/4.5, FSR 3.1/4.0+, XeSS, and 2x-6x FG/MFG',
   ],
   clientNotes: [
-    'VRAM & Low-Spec Memory Overhaul (4/6/8/12/16+ GB VRAM & 8/16+ GB RAM): Added <7 GiB 16 MiB texture heap pools (BLOCK_TINY), 4 MiB / 64 KiB-slot card_pool with high residency priority, UMA process_budget scaling, rt::trim_spare_slabs, low-RAM warm-cap backoff (on_low_ram), and tighter DirectStorage backlog awareness',
-    'Shader Compiler, DirectStorage & Performance Boosts: Added larp-shader value placement (LARP_PLACE_VALUES), RDNA 2 local irradiance lane masks, RDNA 3 helper-at-entry discard support (LARP_HELPER_AT_ENTRY), opt-in LARP_DEFER_LISTS, DirectStorage reader priority shield + class-3 FIFO ordering, and 8x8 local shadow / road moire replacement shaders',
+    '8 GB VRAM & System RAM Protection: Tightened 4/6/8 GB streamed category budgets (Series S vs Series X pool-aware capping), demoted retired AliasPool heaps to NORMAL residency priority, added exponential ResetViews backoff, and introduced bounded 2 ms background VirtualUnlock trimming (LARP_RAM_TRIM) for mapped driver caches',
+    'MFG, Frame Generation & Mesh Stability: Fixed deferred Streamline DLSS-G initialization when starting with Off + DLSS generator, enabled 5x/6x MFG & Blackwell 5x/6x paths, extended XeSS-FG multiplier routing to 6x, and added pre-dispatch LARP_MESH_DRAIN synchronization for mesh shaders',
   ],
   fixes: [
-    'Fixed phone selfie & photo readbacks (ReadbackRows / PlacedFootprint::host_rows), DLSS input NaN/Inf sanitization (dlss::sanitize), manual mip-bias preservation, and ultrawide FOV_ASPECT_CALL patching',
-    'Added bounded failure termination (host::ending), freeze stall telemetry (stall::freeze), recursion/script diagnostics (recguard / script_guard), plus all v0.3.1 cold-start Native Focus Mode and AliasPool leak fixes',
+    'Eliminated 8 GB Series X upscaler-switch VRAM collapse and 4 FPS Mip Thinning lockups by curbing shared-memory spill and evicting retired alias heaps cleanly',
+    'Fixed cold-start Native TAAU Focus Mode, phone selfie ReadbackRows, DLSS NaN/Inf sanitization, 8x8 local shadows, road moire, and DirectStorage priority scheduling across v0.3.0-v0.3.3',
   ],
   contributors: ['Zetra (mr-zetra) — Creator, Architecture, Integration, Build & Verification'],
 }
@@ -5544,10 +5544,20 @@ interface ReleaseTimelineItem {
 
 const RELEASE_TIMELINE: ReleaseTimelineItem[] = [
   {
+    id: 'v0.3.3',
+    version: '0.3.3',
+    group: '0.3',
+    latest: true,
+    entries: [
+      { area: 'MFG 1.8.1, 5×/6× Frame Generation & XeSS-FG Fix', category: 'fixed', text: 'Upgraded **`MFGUnlocker` to `1.8.1`**, enabled **`2×–6×` MFG** (including Blackwell `5×/6×`), armed **Streamline DLSS-G** at startup whenever `frame_generator = dlss` for seamless live `F10` toggling, and enabled **`XeSS-FG` multipliers up to `6×`**.' },
+      { area: '4–8 GB VRAM Collapse, AliasPool Eviction & Bounded RAM Trim', category: 'improved', text: 'Added **`LARP_RAM_TRIM`** bounded `2 ms` background `VirtualUnlock` trimming for large driver-cache views, tightened **`auto_category_target_for_pool`** (`Series S` vs `Series X` pool-aware budgets), demoted retired `AliasPool` heaps to **`NORMAL`** residency priority, and added exponential `ResetViews` backoff (`3..96` frames) to stop shared-memory spills and Mip Thinning stalls.' },
+      { area: 'Mesh Shader Drain & 3-in-1 Server Lag Elimination', category: 'new', text: 'Added **`LARP_MESH_DRAIN`** pre-dispatch mesh synchronization, removed per-checkout MySQL `COM_PING` overhead in **Hyperport Server**, added composite DB indexes, cached `StatsSnapshot` (`5s`) & releases (`60s`), `20s` heartbeat debouncing, slimmed summary payloads, and async Discord webhook delivery.' },
+    ],
+  },
+  {
     id: 'v0.3.2',
     version: '0.3.2',
     group: '0.3',
-    latest: true,
     entries: [
       { area: '4–16+ GB VRAM & 8–16+ GB RAM Memory Overhaul', category: 'improved', text: 'Added **16 MiB `< 7 GiB` texture heap pools**, a **`4 MiB` / `64 KiB`-slot `card_pool`**, **UMA `process_budget` scaling**, **`rt::trim_spare_slabs`**, **low-RAM warm-cap backoff (`on_low_ram`)**, and **DirectStorage backlog pressure tracking** so Series S/X profiles hold smooth `1%` and `0.1%` lows across `4 GB–16+ GB` GPUs.' },
       { area: 'Shader Compiler, Shadows, Road Moire & DirectStorage', category: 'fixed', text: 'Added **value placement (`LARP_PLACE_VALUES`)**, **RDNA 2 local lane masks**, **RDNA 3 `LARP_HELPER_AT_ENTRY`**, **`8×8` local shadow & road moire shaders (`ROADS`)**, **phone selfie `ReadbackRows`**, **DLSS NaN/Inf sanitizer (`dlss::sanitize`)**, **ultrawide `FOV_ASPECT_CALL`**, and **DirectStorage reader priority `shield` + FIFO ordering**.' },

@@ -115,6 +115,20 @@ pub(crate) fn counts() -> (u64, u64) {
     (SET.load(Relaxed), FAILED.load(Relaxed))
 }
 
+/// Demotes retired alias-pool heaps back to `NORMAL` residency priority so DXGI
+/// evicts old heaps ahead of live textures and render targets during upscaler switches.
+pub(crate) fn retire_alias_heap(device: &ID3D12Device, heap: &ID3D12Heap) {
+    if !on() {
+        return;
+    }
+    let (Ok(d1), Ok(pageable)) = (device.cast::<ID3D12Device1>(), heap.cast::<ID3D12Pageable>()) else {
+        return;
+    };
+    let normal = D3D12_RESIDENCY_PRIORITY_NORMAL;
+    // SAFETY: one live pageable heap belonging to `device`.
+    let _ = unsafe { d1.SetResidencyPriority(1, &Some(pageable), &normal) };
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

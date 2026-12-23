@@ -1065,6 +1065,7 @@ pub(crate) struct State {
     /// and restored on return to eliminate 6-core `Arc` refcount ping-pong per draw.
     indirect_args_pin: Option<IndirectPin>,
     indirect_count_pin: Option<IndirectPin>,
+    mesh_drained: (u64, u32),
 }
 
 /// Process-invariant runtime optimization flags cached directly on [`State`].
@@ -7208,6 +7209,7 @@ impl State {
             flags: _,
             indirect_args_pin,
             indirect_count_pin,
+            mesh_drained,
         } = self;
         for &(heap, first, n) in dynamic.iter() {
             crate::descriptor::release_dynamic(heap, first, n);
@@ -7283,6 +7285,7 @@ impl State {
         *last_list_view = (0, 0, 0);
         place_slab.clear();
         *last_staged_heap = (0, None);
+        *mesh_drained = (0, 0);
         *last_sig = (0, 0, None);
         *tables_gone = false;
         upload_blocks.reuse();
@@ -7484,6 +7487,7 @@ impl State {
             flags: _,
             indirect_args_pin: _,
             indirect_count_pin: _,
+            mesh_drained: _,
         } = self;
         // What the recording before may have left on the host list: what the
         // title set there, and what a pass of the layer's put in its place.
@@ -11273,6 +11277,13 @@ impl State {
             crate::mesh_rest::note_mesh_bind();
             if crate::mesh_rest::mode() != crate::mesh_rest::Mode::Off {
                 list.note_mesh();
+            }
+            if crate::meshdrain::on()
+                && let Some(p) = crate::pipeline::peek_host_pipeline(self.pipeline as This)
+            {
+                let hashes = p.stages.iter().map(|s| s.shader.hash.as_str());
+                list.flush_pending_barriers();
+                crate::meshdrain::before(list, &mut self.mesh_drained, hashes);
             }
             #[cfg(feature = "diagnostics")]
             list.note_op(|| self.op_text(format!("mesh {x}"), false));
@@ -16071,6 +16082,10 @@ impl State {
             self.clamp_run = run;
         }
         list.note_gpu_work();
+        if exec_kind == MESH && parts.is_none() && crate::meshdrain::on() {
+            let hashes = p.stages.iter().map(|s| s.shader.hash.as_str());
+            crate::meshdrain::before_indirect(list, &mut self.mesh_drained, hashes, max);
+        }
         #[cfg(feature = "diagnostics")]
         list.note_op(|| {
             self.op_text(format!("indirect kind {kind} max {max} at {arguments:#x}"), kind == DISPATCH)

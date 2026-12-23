@@ -153,7 +153,8 @@ static SETTINGS_SEEN: AtomicBool = AtomicBool::new(false);
 /// Settings are loaded before the gameplay device is created. Only Auto
 /// and DLSS can use Streamline for the initial frame generation request.
 pub(crate) fn dlss_asked_at_start() -> bool {
-    ASKED.load(Relaxed) != 0 && matches!(ASKED_GENERATOR.load(Relaxed), 0 | 1)
+    matches!(ASKED_GENERATOR.load(Relaxed), 0 | 1)
+        && (ASKED.load(Relaxed) != 0 || ASKED_GENERATOR.load(Relaxed) == 1)
 }
 
 /// [`prepare`]'s findings by generator: the most frames it generates to one

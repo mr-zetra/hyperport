@@ -28,7 +28,7 @@
 
 ## Supported Hardware & Features
 
-| Component | Support in Hyperport v0.3.2 |
+| Component | Support in Hyperport v0.3.3 |
 | --- | --- |
 | **CPUs** | **Intel** & **AMD** x64 (`SSE4.2`, `AVX`, `AVX2`, `FMA`, `BMI1`, `BMI2`, Hybrid P/Ring-E topology scheduling, `insertq` thunks, parachute guards, `Mode::Low` D3D12 background scheduling) |
 | **GPUs** | **NVIDIA** (GTX & RTX 20–50), **AMD Radeon** (RDNA 1–4 + Navi 48 DCC & `LARP_JOIN_EDGES`), & **Intel Arc / Xe** (`mesh_rest` + `Ubfe`) |
@@ -104,7 +104,7 @@ hyperport/
 
 ## Documentation
 
-- [Changelog & Release Archive](CHANGELOG.md) ([`v0.3.0` Notes](docs/releases/v0.3.0.md) · [`v0.2.8` Notes](docs/releases/v0.2.8.md) · [`v0.2.7` Notes](docs/releases/v0.2.7.md) · [`v0.2.6` Notes](docs/releases/v0.2.6.md) · [`v0.2.5` Notes](docs/releases/v0.2.5.md) · [`v0.2.0` Notes](docs/releases/v0.2.0.md))
+- [Changelog & Release Archive](CHANGELOG.md) ([`v0.3.3` Notes](docs/releases/v0.3.3.md) · [`v0.3.2` Notes](docs/releases/v0.3.2.md) · [`v0.3.1` Notes](docs/releases/v0.3.1.md) · [`v0.3.0` Notes](docs/releases/v0.3.0.md) · [`v0.2.8` Notes](docs/releases/v0.2.8.md) · [`v0.2.7` Notes](docs/releases/v0.2.7.md) · [`v0.2.6` Notes](docs/releases/v0.2.6.md) · [`v0.2.5` Notes](docs/releases/v0.2.5.md) · [`v0.2.0` Notes](docs/releases/v0.2.0.md))
 - [Architecture Overview](docs/ARCHITECTURE.md)
 - [Build & Test Report](docs/BUILD_AND_TEST.md)
 - [Read-Only Game Protection Policy](docs/READ_ONLY_GAME_PROTECTION.md)

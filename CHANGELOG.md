@@ -4,6 +4,14 @@ All notable changes to **Hyperport** are documented below. Full per-version note
 
 ---
 
+## [v0.3.3](docs/releases/v0.3.3.md) — MFG 1.8.1, Low-VRAM/RAM Stability, Mesh Drain & Server Speedup (`v0.2.8 → v0.3.3`)
+
+- **MFG / Frame Generation & XeSS-FG Fixes**: Upgraded verified `MFGUnlocker` runtime from `1.7.3` to `1.8.1`, enabled `2×–6×` MFG across supported GPUs including Blackwell `5×/6×`, armed Streamline DLSS-G when the `DLSS` frame generator is selected with startup mode `Off` for live `F10` switching, and fixed `XeSS-FG` multiplier environment encoding up to `6×`.
+- **8 GB VRAM & System RAM Protection**: Added `ramtrim.rs` (`LARP_RAM_TRIM`) bounded 2 ms background `VirtualUnlock` trimming for large mapped driver-cache views, tightened `pager::auto_category_target_for_pool` across `4 GB`, `6 GB`, and `8 GB` (`Series S` vs `Series X`) profiles to eliminate shared-memory spills and mip-thinning collapse, demoted retired `AliasPool` heaps from `HIGH` to `NORMAL` residency priority, and added exponential backoff (`3..96` frames) to `ResetViews` clears.
+- **Mesh Shader Hang Prevention & 3-in-1 Server Optimization**: Added `meshdrain.rs` (`LARP_MESH_DRAIN`) pre-dispatch synchronization for affected indirect/direct mesh pipelines, eliminated MySQL `test_before_acquire` per-checkout pings in `hyperport-server`, added composite DB indexes, batched release upserts, `StatsCache` (`5s` TTL) + `DbReleaseCache` (`60s` TTL), `20s` heartbeat debouncing, slimmed summary JSON responses, and backgrounded Discord report webhooks.
+
+---
+
 ## [v0.3.2](docs/releases/v0.3.2.md) — VRAM & Low-Spec Memory Overhaul, Shader & Readback Fixes (`v0.2.8 → v0.3.2`)
 
 - **4–16+ GB VRAM & 8–16+ GB RAM Overhaul**: Added `< 7 GiB` `16 MiB` `texheap` pools (`BLOCK_TINY`), `4 MiB` / `64 KiB`-slot `card_pool` with `D3D12_RESIDENCY_PRIORITY_HIGH`, UMA `process_budget` scaling, `rt::trim_spare_slabs`, low-RAM warm-cap backoff (`on_low_ram` / `drivercache`), `LARP_DEFER_LISTS` opt-in gating, and `StreamPressure` DirectStorage backlog awareness.

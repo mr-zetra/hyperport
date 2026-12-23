@@ -356,17 +356,17 @@ const PACKAGES: &[Package] = &[
     },
     Package {
         id: "mfg",
-        title: "Universal MFG-Unlocker 1.7.3",
-        detail: "Enables DLSS frame generation on RTX 20, 30 and 40 series cards.",
+        title: "Universal MFG-Unlocker 1.8.1",
+        detail: "Enables DLSS multi-frame generation (2x-6x) on RTX 20, 30, 40 and 50 series cards.",
         folder: "mfg",
         source: Source::Archive {
-            url: "https://github.com/dashdogy/MFG-Unlocker/releases/download/v1.7.3/MFGUnlocker-v1.7.3.zip",
-            pin: Some("004a22747fd00aa0ea906b5d9a6f2f7ef35578631b7f3849da73cba811cd1222"),
+            url: "https://github.com/dashdogy/MFG-Unlocker/releases/download/v1.8.1/MFGUnlocker-v1.8.1.zip",
+            pin: Some("76c935760981f9870f63d5d0295ae75d4eeb69c97ccc6bdfc32fcdfab414fd1a"),
         },
         members: &[Member::new(
             "MFGUnlocker.dll",
             "MFGUnlocker.dll",
-            "ae31d1d40ad47c017e7a61c94b40ee828475ebc544bf4a84711c70b7fa46db7c",
+            "9e2173a119684b0352f3390cd762905239ffcc23ad52b1011949700c5d1e8fa7",
         )],
     },
 ];
@@ -832,7 +832,7 @@ const PACKAGE_UPSTREAMS: &[PackageUpstream] = &[
     },
     PackageUpstream {
         id: "mfg",
-        pinned_version: "1.7.3",
+        pinned_version: "1.8.1",
         spec: UpstreamSpec::GitHubRelease {
             repo: "dashdogy/MFG-Unlocker",
             asset_prefix: "MFGUnlocker-",

@@ -189,12 +189,20 @@ fn dlss_fg_runtime(
     }
     let generator = saved.get("frame_generator").map(String::as_str).unwrap_or(DEFAULT);
     let multiplier = saved.get("frame_generation").map(String::as_str).unwrap_or("off");
-    let starts_dlss = matches!(multiplier, "2x" | "3x" | "4x") && matches!(generator, DEFAULT | "dlss");
+    let wants_dlss =
+        matches!(multiplier, "2x" | "3x" | "4x" | "5x" | "6x") && matches!(generator, DEFAULT | "dlss");
+    let dlss_candidate = wants_dlss || (generator == "dlss" && multiplier == "off");
     match nvidia_arch {
         Some("turing" | "ampere") if int8 => DlssFg::Int8,
-        Some("turing" | "ampere") if launch.use_mfg_unlocker && starts_dlss => DlssFg::Unlocker,
-        // Ada runs 2x natively through Streamline without loading the plugin.
-        Some("ada") if launch.use_mfg_unlocker && starts_dlss && multiplier != "2x" => DlssFg::Unlocker,
+        Some("turing" | "ampere") if launch.use_mfg_unlocker && dlss_candidate => DlssFg::Unlocker,
+        // Ada runs 2x natively through Streamline without loading the plugin; 3x-6x or deferred Off->MFG loads Unlocker.
+        Some("ada") if launch.use_mfg_unlocker && dlss_candidate && multiplier != "2x" => DlssFg::Unlocker,
+        // Blackwell runs 2x-4x natively through Streamline; 5x-6x requires Unlocker.
+        Some("blackwell")
+            if launch.use_mfg_unlocker && wants_dlss && matches!(multiplier, "5x" | "6x") =>
+        {
+            DlssFg::Unlocker
+        }
         _ => DlssFg::NoPlugin,
     }
 }
@@ -503,7 +511,9 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
         match saved_settings.get("frame_generation").map(String::as_str) {
             Some("2x") => Some("2"),
             Some("3x") => Some("3"),
-            Some("4x" | "5x" | "6x") => Some("4"),
+            Some("4x") => Some("4"),
+            Some("5x") => Some("5"),
+            Some("6x") => Some("6"),
             _ => None,
         }
     } else {
@@ -1682,6 +1692,17 @@ mod tests {
             resolve_mfg_unlocker(&root, &game, &launch, DlssFg::Unlocker).unwrap(),
             Some(mfg)
         );
+
+        let mut saved = Values::new();
+        saved.insert("frame_generator".into(), "dlss".into());
+        saved.insert("frame_generation".into(), "off".into());
+        assert_eq!(dlss_fg_runtime(&launch, true, &saved, None, Some("ada")), DlssFg::NoPlugin);
+        launch.use_mfg_unlocker = true;
+        assert_eq!(dlss_fg_runtime(&launch, true, &saved, None, Some("ada")), DlssFg::Unlocker);
+        saved.insert("frame_generation".into(), "5x".into());
+        assert_eq!(dlss_fg_runtime(&launch, true, &saved, None, Some("blackwell")), DlssFg::Unlocker);
+        saved.insert("frame_generation".into(), "2x".into());
+        assert_eq!(dlss_fg_runtime(&launch, true, &saved, None, Some("blackwell")), DlssFg::NoPlugin);
     }
 
     /// Every `"LARP_*"` key literal in `prepare_command`'s source, so a key added there later

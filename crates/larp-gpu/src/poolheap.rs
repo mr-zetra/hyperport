@@ -145,6 +145,16 @@ struct Layout {
     released: HashSet<u64>,
 }
 
+impl Drop for Layout {
+    fn drop(&mut self) {
+        if !self.heaps.is_empty() && let Some(host) = crate::host::host() {
+            for heap in &self.heaps {
+                crate::residency_priority::retire_alias_heap(&host.device, heap);
+            }
+        }
+    }
+}
+
 struct Replaced {
     placement: u64,
     heaps: Vec<ID3D12Heap>,
@@ -258,6 +268,11 @@ impl State {
                 // SAFETY: plain GetDesc query on live ID3D12Heap handles.
                 let heap_bytes = layout.heaps.iter().map(|h| unsafe { h.GetDesc() }.SizeInBytes).sum();
                 let heaps = std::mem::take(&mut layout.heaps);
+                if let Some(host) = crate::host::host() {
+                    for heap in &heaps {
+                        crate::residency_priority::retire_alias_heap(&host.device, heap);
+                    }
+                }
                 self.replaced.push(Replaced {
                     placement: layout.placement,
                     heaps,
@@ -274,30 +289,74 @@ impl State {
 }
 
 /// Keys from retired layouts only. As in slotfree, allow three submit
-/// frames for lists recorded before a reset to reach the queues. The host
-/// must still drain those queues before changing any shader-visible slot.
+/// frames for lists recorded before a reset to reach the queues. Exponential
+/// drain backoff and a fruitless-drain cap prevent upscaler switches from
+/// stalling repeated submissions.
 #[derive(Default)]
 struct ResetViews {
     after: u64,
     keys: HashSet<u64>,
+    last_drain: Option<u64>,
+    interval: u64,
+    without_clear: u8,
 }
 
 impl ResetViews {
     fn enqueue(&mut self, keys: impl IntoIterator<Item = u64>, frame: u64) {
         let mut keys = keys.into_iter();
         if let Some(first) = keys.next() {
+            let before = self.keys.len();
             self.keys.insert(first);
             self.keys.extend(keys);
-            // Even a duplicate arrival needs its full recording grace period.
-            self.after = self.after.max(frame.saturating_add(3));
+            if self.keys.len() > before {
+                self.without_clear = 0;
+            }
+            self.schedule(frame);
         }
     }
 
+    fn schedule(&mut self, frame: u64) {
+        if self.without_clear >= 8 {
+            self.after = 0;
+            return;
+        }
+        let earliest = self.last_drain.map_or(0, |last| last.saturating_add(self.interval));
+        // Even a duplicate arrival needs its full recording grace period.
+        self.after = self.after.max(frame.saturating_add(3)).max(earliest);
+    }
+
+    fn retry(&mut self, keys: HashSet<u64>, frame: u64, cleared: u32) {
+        if cleared != 0 {
+            self.without_clear = 0;
+        }
+        let retry = !keys.is_empty();
+        self.keys.extend(keys);
+        if retry || (self.after == 0 && !self.keys.is_empty()) {
+            self.schedule(frame);
+        }
+    }
+
+    fn drained(&mut self, frame: u64, submissions: (u64, u64)) -> Option<HashSet<u64>> {
+        const MAX_WAIT: u64 = 96;
+        self.interval = match self.last_drain {
+            Some(last) if frame.saturating_sub(last) <= 2 * MAX_WAIT => (self.interval * 2).min(MAX_WAIT),
+            _ => 3,
+        };
+        self.last_drain = Some(frame);
+        self.without_clear = self.without_clear.saturating_add(1);
+        let batch = self.take(frame, submissions);
+        if !self.keys.is_empty() {
+            self.schedule(frame);
+        }
+        batch
+    }
+
     fn take(&mut self, frame: u64, (started, finished): (u64, u64)) -> Option<HashSet<u64>> {
-        if self.keys.is_empty() || frame < self.after || started != finished {
+        if self.after == 0 || self.keys.is_empty() || frame < self.after || started != finished {
             return None;
         }
-        Some(std::mem::take(self).keys)
+        self.after = 0;
+        Some(std::mem::take(&mut self.keys))
     }
 }
 
@@ -313,19 +372,20 @@ pub(crate) fn reset_due() -> bool {
 /// extended the wait since reset_due, so recheck while taking the keys.
 pub(crate) fn reset_views() -> Option<HashSet<u64>> {
     let mut g = state();
-    let keys = g.as_mut()?.reset.take(crate::frame::current(), crate::host::submissions())?;
-    RESET_AFTER.store(0, Release);
-    Some(keys)
+    let reset = &mut g.as_mut()?.reset;
+    let keys = reset.drained(crate::frame::current(), crate::host::submissions());
+    RESET_AFTER.store(reset.after, Release);
+    keys
 }
 
 /// Called only after releasing every heap's slot locks.
-pub(crate) fn retry_views(keys: HashSet<u64>) {
-    if keys.is_empty() {
+pub(crate) fn retry_views(keys: HashSet<u64>, cleared: u32) {
+    if keys.is_empty() && cleared == 0 {
         return;
     }
     let mut g = state();
     let s = g.get_or_insert_with(State::default);
-    s.reset.enqueue(keys, crate::frame::current());
+    s.reset.retry(keys, crate::frame::current(), cleared);
     RESET_AFTER.store(s.reset.after, Release);
 }
 
