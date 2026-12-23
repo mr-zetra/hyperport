@@ -120,6 +120,8 @@ pub(crate) enum Kind {
 /// How many [`Kind`]s there are.
 const KINDS: usize = 6;
 const CARD_KINDS: [Kind; 3] = [Kind::Card, Kind::CardTilesFixed, Kind::CardGeometryTiles];
+const IDLE_PC_KINDS: [Kind; 2] = [Kind::ReadBack, Kind::Shared];
+const PC_KINDS: [Kind; 3] = [Kind::Upload, Kind::ReadBack, Kind::Shared];
 
 /// A heap's size on a card with under [`SMALL_CARD`] of its own memory. A
 /// heap goes back only when every piece of it is free, and the buffers a
@@ -351,6 +353,7 @@ const UPLOAD_IDLE_MS: u64 = 10_000;
 // Publish the entire reserve policy at once to growth and return paths.
 static UPLOAD_SPARES: AtomicUsize = AtomicUsize::new(UPLOAD_LIMIT);
 static LOW_RAM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static CARD_SHORT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 static ON_RAM_PRESSURE: std::sync::OnceLock<fn(bool)> = std::sync::OnceLock::new();
 
@@ -364,15 +367,17 @@ pub(crate) fn low_ram() -> bool {
     LOW_RAM.load(Ordering::Relaxed)
 }
 
-// Adapted from JamesCicada's #1675. The arena and upload reserve share
-// one sample and stay lean until both commit and physical RAM recover.
 fn ram_pressure(previous: bool, headroom: Option<(u64, u64)>) -> bool {
     let Some((commit, physical)) = headroom else { return previous };
     commit.min(physical) < if previous { 3 << 30 } else { 2 << 30 }
 }
 
+fn card_short(video: Option<[u64; 4]>) -> bool {
+    video.is_some_and(|[_, _, budget, used]| budget > 0 && used > budget / 4 * 3)
+}
+
 fn upload_spares(ram: bool, headroom: Option<(u64, u64)>, video: Option<[u64; 4]>, previous: usize) -> usize {
-    if video.is_some_and(|[_, _, budget, used]| budget > 0 && used > budget / 4 * 3) {
+    if card_short(video) {
         return 0; // Preserve the shared video memory budget guard.
     }
     if !ram {
@@ -384,7 +389,11 @@ fn upload_spares(ram: bool, headroom: Option<(u64, u64)>, video: Option<[u64; 4]
 }
 
 fn upload_growth_allowed() -> bool {
-    UPLOAD_SPARES.load(Ordering::Relaxed) == UPLOAD_LIMIT
+    growth_ahead(UPLOAD_SPARES.load(Ordering::Relaxed), low_ram())
+}
+
+fn growth_ahead(spares: usize, ram: bool) -> bool {
+    spares == UPLOAD_LIMIT && !ram
 }
 
 fn needs_room(pool: &Pool) -> bool {
@@ -440,28 +449,39 @@ fn trim_upload(empty: usize, since: Option<u64>, now: u64, limit: usize, newest:
     }
 }
 
-/// Trim one cold spare per tick. Under moderate RAM pressure only the
-/// newest warm spare survives, and under critical pressure none do.
-/// Freeing a heap can enter the driver, so release after unlocking the table.
+/// Trim cold spares once per tick. Short of host RAM, each spare is offered to
+/// the background reaper (uploads first), and refused ones stay usable and are
+/// re-offered on subsequent ticks.
 pub(crate) fn second() {
     let headroom = crate::pipeline::avail_memory_headroom();
     let ram = ram_pressure(low_ram(), headroom);
     LOW_RAM.store(ram, Ordering::Relaxed);
+    let give = crate::ram::second(ram, headroom);
     if let Some(report) = ON_RAM_PRESSURE.get() {
-        report(ram);
+        report(give);
     }
-    if ram {
+    if give {
         crate::pager::reclaim_kept();
+        crate::mips::trim_read_pool();
     }
     let video = crate::host::host().and_then(|h| h.video_memory());
-    let limit = upload_spares(ram, headroom, video, UPLOAD_SPARES.load(Ordering::Relaxed));
+    let limit = upload_spares(give, headroom, video, UPLOAD_SPARES.load(Ordering::Relaxed));
     UPLOAD_SPARES.store(limit, Ordering::Relaxed);
+    CARD_SHORT.store(card_short(video), Ordering::Relaxed);
     crate::detile_gpu::trim_idle();
     let pressure = limit < UPLOAD_LIMIT;
-    if !pressure && !crate::perf_flags::upload_heap_retain() {
-        return;
+    if pressure || crate::perf_flags::upload_heap_retain() {
+        trim_upload_spares(ram, limit);
     }
+    offer_refused(limit);
+    if give && reaper().is_some() {
+        offer_idle_pc_spares();
+    }
+}
+
+fn trim_upload_spares(ram: bool, limit: usize) {
     let now = crate::host::now_ms();
+    let defer = ram && reaper().is_some();
     let mut retired = Vec::new();
     {
         let mut pool = pool(Kind::Upload);
@@ -469,13 +489,18 @@ pub(crate) fn second() {
             h.as_ref().filter(|h| h.empty()).map(|h| (i, h.empty_since))
         });
         let empty = empties.clone().count();
+        let mut left = empty;
         let newest = empties.max_by_key(|&(_, since)| since).map(|(i, _)| i);
         for (i, slot) in pool.heaps.iter_mut().enumerate() {
             if slot.as_ref().is_some_and(|h| h.empty() && trim_upload(empty, h.empty_since, now, limit, newest == Some(i))) {
-                if let Some(heap) = slot.take() {
+                if defer {
+                    let relief = let_go_for_ram(Kind::Upload, left);
+                    *slot = slot.take().and_then(|heap| defer_heap(Kind::Upload, heap, relief));
+                    left -= usize::from(slot.is_none());
+                } else if let Some(heap) = slot.take() {
                     retired.push((Kind::Upload, heap));
                 }
-                if !pressure {
+                if limit == UPLOAD_LIMIT {
                     break;
                 }
             }
@@ -519,32 +544,29 @@ impl Drop for DeferredBytes<'_> {
 struct ReleaseBatch {
     heaps: Vec<(Kind, Heap)>,
     reservation: Option<DeferredBytes<'static>>,
+    relief: bool,
 }
 
 impl Drop for ReleaseBatch {
     fn drop(&mut self) {
         for (kind, heap) in self.heaps.drain(..) {
+            let bytes = heap.size;
             release(kind, Some(heap));
+            if self.relief {
+                crate::ram::gave(crate::ram::Source::Heaps, bytes);
+            }
         }
-        // The reservation drops after every driver release, including on
-        // worker startup failure, queue overflow or disconnection.
     }
 }
 
-/// WDDM destruction can block a translator for tens of milliseconds. Defer
-/// only while there is headroom. Every fallback drops the batch off-lock.
-fn retire_heaps(heaps: Vec<(Kind, Heap)>) {
+static PENDING_RELEASE: AtomicU64 = AtomicU64::new(0);
+static REFUSED: [std::sync::atomic::AtomicBool; KINDS] = [const { std::sync::atomic::AtomicBool::new(false) }; KINDS];
+
+fn reaper() -> Option<&'static std::sync::mpsc::SyncSender<ReleaseBatch>> {
     use std::sync::{OnceLock, mpsc};
     const REAPER_QUEUE: usize = 8;
     static REAPER: OnceLock<Option<mpsc::SyncSender<ReleaseBatch>>> = OnceLock::new();
-    static PENDING: AtomicU64 = AtomicU64::new(0);
-    let bytes = heaps.iter().map(|(_, heap)| heap.size).sum();
-    let reservation = reserve_release(&PENDING, bytes, UPLOAD_SPARES.load(Ordering::Relaxed), crate::cardmem::figures());
-    let batch = ReleaseBatch { heaps, reservation };
-    if batch.reservation.is_none() {
-        return;
-    }
-    let worker = REAPER.get_or_init(|| {
+    REAPER.get_or_init(|| {
         let (tx, rx) = mpsc::sync_channel(REAPER_QUEUE);
         std::thread::Builder::new().name("larp-heap-release".into()).spawn(move || {
             // SAFETY: lowers only this background reaper thread's priority so
@@ -557,9 +579,91 @@ fn retire_heaps(heaps: Vec<(Kind, Heap)>) {
             }
             rx.into_iter().for_each(drop);
         }).ok().map(|_| tx)
-    });
-    if let Some(tx) = worker {
+    }).as_ref()
+}
+
+/// WDDM destruction can block a translator for tens of milliseconds. Defer
+/// only while there is headroom. Every fallback drops the batch off-lock.
+fn retire_heaps(heaps: Vec<(Kind, Heap)>) {
+    let bytes = heaps.iter().map(|(_, heap)| heap.size).sum();
+    let reservation = reserve_release(&PENDING_RELEASE, bytes, UPLOAD_SPARES.load(Ordering::Relaxed), crate::cardmem::figures());
+    let deferred = reservation.is_some();
+    let batch = ReleaseBatch { heaps, reservation, relief: false };
+    if deferred && let Some(tx) = reaper() {
         let _ = tx.try_send(batch);
+    }
+}
+
+fn defer_heap(kind: Kind, heap: Heap, relief: bool) -> Option<Heap> {
+    debug_assert!(!kind.on_card());
+    let Some(tx) = reaper() else { return Some(heap) };
+    let refused = |heap| {
+        REFUSED[kind as usize].store(true, Ordering::Relaxed);
+        Some(heap)
+    };
+    let Some(reservation) = reserve_release(&PENDING_RELEASE, heap.size, UPLOAD_LIMIT, None) else { return refused(heap) };
+    let batch = ReleaseBatch { heaps: vec![(kind, heap)], reservation: Some(reservation), relief };
+    use std::sync::mpsc::TrySendError::{Disconnected, Full};
+    match tx.try_send(batch) {
+        Ok(()) => None,
+        Err(Full(mut back) | Disconnected(mut back)) => back.heaps.pop().and_then(|(_, heap)| refused(heap)),
+    }
+}
+
+fn spares_kept(kind: Kind, limit: usize, retain: bool) -> usize {
+    if kind == Kind::Upload && (retain || limit < UPLOAD_LIMIT) { limit } else { 1 }
+}
+
+fn let_go_for_ram(kind: Kind, empties: usize) -> bool {
+    crate::ram::giving()
+        && !CARD_SHORT.load(Ordering::Relaxed)
+        && empties <= spares_kept(kind, UPLOAD_LIMIT, crate::perf_flags::upload_heap_retain())
+}
+
+fn offer_refused(limit: usize) {
+    for kind in PC_KINDS {
+        let refused = &REFUSED[kind as usize];
+        if !refused.load(Ordering::Relaxed) {
+            continue;
+        }
+        let Ok(mut pool) = POOLS[kind as usize].try_lock() else { continue };
+        let keep = spares_kept(kind, limit, kind == Kind::Upload && crate::perf_flags::upload_heap_retain());
+        let done = offer_excess(&mut pool.heaps, keep, |heap, empties| {
+            defer_heap(kind, heap, let_go_for_ram(kind, empties))
+        });
+        if done {
+            refused.store(false, Ordering::Relaxed);
+        }
+    }
+}
+
+fn offer_excess<H>(
+    heaps: &mut [Option<Heap<H>>],
+    keep: usize,
+    mut offer: impl FnMut(Heap<H>, usize) -> Option<Heap<H>>,
+) -> bool {
+    loop {
+        let empties = heaps.iter().enumerate().filter_map(|(i, h)| {
+            h.as_ref().filter(|h| h.empty()).map(|h| (i, h.empty_since))
+        });
+        let count = empties.clone().count();
+        if count <= keep {
+            return true;
+        }
+        let Some((i, _)) = empties.min_by_key(|&(_, since)| since) else { return true };
+        heaps[i] = heaps[i].take().and_then(|heap| offer(heap, count));
+        if heaps[i].is_some() {
+            return false;
+        }
+    }
+}
+
+fn offer_idle_pc_spares() {
+    let now = crate::host::now_ms();
+    for kind in IDLE_PC_KINDS {
+        let Ok(mut pool) = POOLS[kind as usize].try_lock() else { continue };
+        let growth = pool.growth;
+        offer_idle_card_spare(&mut pool.heaps, growth, now, UPLOAD_IDLE_MS, |heap| defer_heap(kind, heap, true));
     }
 }
 
@@ -793,7 +897,7 @@ pub(crate) fn trim_idle_card_spare() {
             let bytes = heap.size;
             // Keep hostmem charged through destruction. On refusal remove
             // the heap before ReleaseBatch::drop can uncharge or destroy it.
-            let batch = ReleaseBatch { heaps: vec![(kind, heap)], reservation: None };
+            let batch = ReleaseBatch { heaps: vec![(kind, heap)], reservation: None, relief: false };
             queue.offer(batch, bytes).map(|mut back| back.heaps.pop().unwrap().1)
         });
     }

@@ -30,6 +30,10 @@ static LAST_MAPPED_MB: AtomicU64 = AtomicU64::new(0);
 // RAM ran out during a bulk build ([`pressure_now`]), and a pass is running.
 static CRITICAL: AtomicBool = AtomicBool::new(false);
 static RUNNING: AtomicBool = AtomicBool::new(false);
+const LOW_RAM_RETRIM_BYTES: u64 = 2 << 30;
+const PRESSURE_RETRIM_COOLDOWN_MS: u64 = 60_000;
+static LAST_PRESSURE_RETRIM_MS: AtomicU64 = AtomicU64::new(0);
+static RESTED_MS: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) fn adaptive() -> bool {
     WORKER.get().is_some()
@@ -86,6 +90,55 @@ fn request_retrim(preloading: bool) -> bool {
     RETRIM.store(true, Ordering::Relaxed);
     PENDING.store(true, Ordering::Release);
     true
+}
+
+fn try_request_pressure_retrim(
+    preloading: bool,
+    headroom: Option<(u64, u64)>,
+    now_ms: u64,
+    last_ms: &AtomicU64,
+) -> bool {
+    if preloading {
+        return false;
+    }
+    let Some((_, physical)) = headroom else {
+        return false;
+    };
+    if physical >= LOW_RAM_RETRIM_BYTES {
+        return false;
+    }
+    let stamp = now_ms.max(1);
+    loop {
+        let prev = last_ms.load(Ordering::Acquire);
+        if prev != 0 && now_ms.saturating_sub(prev) < PRESSURE_RETRIM_COOLDOWN_MS {
+            return false;
+        }
+        if last_ms
+            .compare_exchange_weak(prev, stamp, Ordering::AcqRel, Ordering::Relaxed)
+            .is_ok()
+        {
+            return true;
+        }
+    }
+}
+
+/// Wakes the idle DXCache trimmer after startup when physical RAM drops
+/// under [`LOW_RAM_RETRIM_BYTES`], rate-limited to once per cooldown.
+pub(crate) fn on_low_ram(headroom: Option<(u64, u64)>) -> bool {
+    if let Some(worker) = WORKER.get()
+        && last_mapped_mb() != 0
+        && try_request_pressure_retrim(
+            crate::pipeline::recovering_preloads(),
+            headroom,
+            crate::host::now_ms(),
+            &LAST_PRESSURE_RETRIM_MS,
+        )
+        && request_retrim(false)
+    {
+        worker.unpark();
+        return crate::host::now_ms() >= RESTED_MS.load(Ordering::Relaxed);
+    }
+    false
 }
 
 fn take_retrim(look: Option<u32>) -> bool {
@@ -149,6 +202,8 @@ impl BurstTimer {
         let allowed = now + Self::COOLDOWN;
         self.allowed = Some(allowed);
         self.due = self.due.map(|due| due.max(allowed));
+        let rested = crate::host::now_ms().saturating_add(Self::COOLDOWN.as_millis() as u64);
+        RESTED_MS.store(rested, Ordering::Relaxed);
     }
 
     /// After a scheduled look. One that RAM pressure pulled forward wants the
@@ -295,6 +350,58 @@ fn cache_inventory(dir: &std::path::Path) -> Option<Vec<(String, u64)>> {
 
 fn cache_bytes(dir: &std::path::Path) -> Option<u64> {
     cache_inventory(dir)?.into_iter().try_fold(0u64, |sum, (_, size)| sum.checked_add(size))
+}
+
+const OWN_FILES: &str = "driver-cache-files.txt";
+static LIST: OnceLock<std::path::PathBuf> = OnceLock::new();
+
+/// Records mapped driver shader cache files inside `dir` for diagnostics estimation.
+pub(crate) fn list_files_in(dir: &std::path::Path) {
+    let _ = LIST.set(dir.join(OWN_FILES));
+}
+
+#[cfg(windows)]
+fn remember_files(dir: &std::path::Path, list: &std::path::Path, views: &[CacheView]) -> std::io::Result<()> {
+    use std::os::windows::fs::MetadataExt;
+    let made = |name: &str| {
+        let plain = name.to_ascii_lowercase().strip_suffix(".nvph")
+            .is_some_and(|stem| !stem.is_empty() && stem.bytes().all(|b| b.is_ascii_alphanumeric()));
+        let file = plain.then(|| std::fs::symlink_metadata(dir.join(name)).ok()).flatten()?;
+        file.is_file().then(|| file.creation_time())
+    };
+    let old = std::fs::read_to_string(list).unwrap_or_default();
+    let kept = old.lines().filter_map(|line| {
+        let (time, name) = line.split_once(' ')?;
+        (made(name)?.to_string() == time).then(|| (name.to_owned(), time.to_owned()))
+    });
+    let mapped = views.iter().filter_map(|view| {
+        let name = view.path.rsplit('\\').next()?.to_ascii_lowercase();
+        Some((name.clone(), made(&name)?.to_string()))
+    });
+    let files: std::collections::BTreeMap<_, _> = kept.chain(mapped).collect();
+    let new: String = files.iter().map(|(name, time)| format!("{time} {name}\n")).collect();
+    if new == old {
+        return Ok(());
+    }
+    if let Some(parent) = list.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let part = list.with_extension("tmp");
+    std::fs::write(&part, new)?;
+    std::fs::rename(&part, list)
+}
+
+#[cfg(not(windows))]
+fn remember_files(_dir: &std::path::Path, _list: &std::path::Path, _views: &[CacheView]) -> std::io::Result<()> {
+    Ok(())
+}
+
+fn note_files(views: &[CacheView]) {
+    if let (Some(dir), Some(list)) = (cache_dir(), LIST.get())
+        && let Err(error) = remember_files(&dir, list, views)
+    {
+        tracing::debug!(%error, "driver shader cache: file inventory update skipped");
+    }
 }
 
 // A junction changes the NT path prefix (#3816). Match each disk file
@@ -714,6 +821,7 @@ fn warm_views(
     let fresh: Vec<_> = views.iter().filter(|v| !done.contains(v)).collect();
     let skipped = trim_views(done, &fresh, false, trim);
     let mapped = state.publish_warm();
+    note_files(&views);
     tracing::info!(
         probe = run_probe, unmapped_mb = unmapped.map(|n| n >> 20), status,
         views = views.len(), mapped_mb = last_mapped_mb(), warm_mapped = mapped,
@@ -807,6 +915,7 @@ fn run(schedule: Schedule, mut adaptive: bool) {
         let skipped = if trim { trim_views(done, &fresh, retrim, take_out) } else { 0 };
         // A fresh cache may first reach full size after the startup probe.
         state.publish_warm();
+        note_files(&views);
         let trimmed = trim && (!fresh.is_empty() || retrim && earlier != 0);
         if trial && early {
             tracing::info!(

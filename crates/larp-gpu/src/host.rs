@@ -25,6 +25,8 @@ use crate::heapfeed::heap_scatter_enabled as heap_scatter_on;
 use crate::hostmem::Pool;
 
 mod cardwait;
+mod ending;
+mod fedscatter;
 mod hitch_detail;
 mod sweepfree;
 mod vblanks;
@@ -3590,6 +3592,21 @@ pub(crate) fn fail_without_device(what: &str) -> ! {
     finish_failure(None, Failure { text: what.into(), reason: None, runs: &[] })
 }
 
+/// For the stall watchdog: if no frame has begun for `s` seconds and the
+/// device is removed, report the device removal before the title watchdog exits.
+pub(crate) fn fail_if_removed_in_stall(s: u64, frame: u64) {
+    let Some(host) = HOST.get().and_then(|h| h.as_ref().ok()) else { return };
+    // SAFETY: plain status query on published device.
+    if let Err(reason) = unsafe { host.device.GetDeviceRemovedReason() } {
+        let text = format!(
+            "host GPU device removed while no frame began for {s} s (frame {frame}), submissions started {}, finished {}",
+            started(),
+            finished(),
+        );
+        finish_failure(Some(host), failure_details(text, Some(reason), &[]));
+    }
+}
+
 /// A failed operation or a fence reading UINT64_MAX can report removal
 /// before the device query does. Prefer the device's more specific reason.
 #[cold]
@@ -3710,9 +3727,11 @@ fn removal_text(mut text: String, data: &str, notes: &str, reason: &str) -> Stri
 
 fn finish_failure(host: Option<&Host>, Failure { text, reason, runs }: Failure<'_>) -> ! {
     static DRED: DredGate = DredGate::new();
+    let claim = ending::claim(&text);
     // The run ends here: nothing is released into the failed device from
     // now on ([`release_later`]).
     HOST_FAILING.store(true, Ordering::Release);
+    let _ = claim.bounded;
     if let (Some(host), Some(reason)) = (host, reason) {
         DRED.report(DRED_WAIT, || host.removal_data(runs), |data| {
             let text = removal_text(text, &data, &last_notes(runs), &reason);
@@ -3722,6 +3741,12 @@ fn finish_failure(host: Option<&Host>, Failure { text, reason, runs }: Failure<'
     } else {
         report_failure(host, text, false)
     }
+}
+
+const VKD3D_REPORT: std::time::Duration = std::time::Duration::from_secs(6);
+
+fn save_failure(what: &str) {
+    tracing::error!("{what}");
 }
 
 fn report_failure(host: Option<&Host>, mut text: String, removed: bool) -> ! {
@@ -3748,8 +3773,8 @@ fn report_failure(host: Option<&Host>, mut text: String, removed: bool) -> ! {
     // `device.c`, `d3d12_device_report_fault`); ending the process at once
     // would cut the report off.
     if removed && let Some(config) = vkd3d_reports_faults() {
-        tracing::error!("device removal: the process ends in 6 s, after vkd3d-proton's fault report (VKD3D_CONFIG={config})");
-        std::thread::sleep(std::time::Duration::from_secs(6));
+        tracing::error!("device removal: the process ends in {} s, after vkd3d-proton's fault report (VKD3D_CONFIG={config})", VKD3D_REPORT.as_secs());
+        std::thread::sleep(VKD3D_REPORT);
     }
     match ON_FAILURE.get() {
         Some(report) => report(&text),
@@ -3920,6 +3945,7 @@ pub fn require_gameplay_device() -> Result<(), &'static str> {
         if heap_scatter_on() {
             let _ = HEAP_SCATTER.get_or_init(|| HeapScatter::init(host));
         }
+        fedscatter::prewarm(host);
     });
     Ok(())
 }
@@ -3958,9 +3984,14 @@ impl DeviceFailure {
 fn host_for(usage: HostUse) -> Result<&'static Host, &'static str> {
     initialize_once(&HOST, || {
         crate::ownedslab::log_mode();
+        if usage == HostUse::Gameplay {
+            crate::stall::start_writer();
+            ending::prepare();
+        }
         let host = create(usage, select_device)?;
         if usage == HostUse::Gameplay {
             sample_shadow_ram(false);
+            crate::ram::start();
         }
         Ok(host)
     })
@@ -6700,6 +6731,7 @@ struct FedSnapshots {
     zeros: Option<&'static ID3D12Resource>,
     // One reference per destination, acquired only at submission.
     destinations: Vec<ID3D12Resource>,
+    table: Option<fedscatter::Table>,
 }
 
 #[derive(Clone, Copy)]
@@ -6715,6 +6747,10 @@ struct FedSnapshot {
 impl FedSnapshots {
     fn record(&self, list: &ID3D12GraphicsCommandList7) {
         crate::barriers::fed_snapshots(list, self.sources.iter().map(|s| &s.buffer), &self.destinations, || {
+            if let Some(table) = &self.table {
+                table.record(list, self);
+                return;
+            }
             for copy in &self.copies {
                 let dst = &self.destinations[copy.slab_idx as usize];
                 let at = u64::from(copy.dst_offset);
@@ -9439,9 +9475,8 @@ struct Deferred {
     writes: Vec<(usize, crate::queue::Written, usize)>,
     /// Textures read back (texture to buffer copies), done once the list
     /// has run: the host buffer the list copies the texels into, the title
-    /// memory they go to, the bytes of a row, the rows, the title's row
-    /// pitch.
-    backs: Vec<(ID3D12Resource, usize, [usize; 3])>,
+    /// memory they go to, and the exact row/slice byte ranges to copy back.
+    backs: Vec<(ID3D12Resource, usize, crate::resource::ReadbackRows)>,
     /// For `crate::copyback`: the textures the list moved into a write
     /// state, by resource, with their host copies.
     wrote: FastMap<usize, std::sync::Arc<crate::resource::HostTexture>>,
@@ -11960,10 +11995,9 @@ pub(crate) fn coalesce_blocked<'a>(
             for &(at, _, bytes) in &deferred.writes {
                 ranges.push((at, at.saturating_add(bytes)));
             }
-            for &(_, at, [row, rows, pitch]) in &deferred.backs {
-                if row > 0 && rows > 0 {
-                    let span = (rows - 1).saturating_mul(pitch).saturating_add(row);
-                    ranges.push((at, at.saturating_add(span)));
+            for &(_, at, rows) in &deferred.backs {
+                if rows.row > 0 {
+                    ranges.push((at, at.saturating_add(rows.span())));
                 }
             }
             for rb in &deferred.readbacks {
@@ -12846,7 +12880,7 @@ fn read_backs(list: &HostList) {
     if !readback_backs.is_empty() {
         crate::copyback::readbacks::land(readback_backs);
     }
-    for (buffer, at, [row, rows, pitch]) in &list.deferred().backs {
+    for (buffer, at, rows) in &list.deferred().backs {
         let mut data = std::ptr::null_mut();
         // SAFETY: a read-back buffer of ours, written by the list that has
         // run; the title's destination holds every row (checked when the
@@ -12854,8 +12888,8 @@ fn read_backs(list: &HostList) {
         unsafe {
             if buffer.Map(0, None, Some(&mut data)).is_ok() && !data.is_null() {
                 let from = data.cast::<u8>().cast_const();
-                for line in 0..*rows {
-                    std::ptr::copy_nonoverlapping(from.add(line * row.next_multiple_of(256)), (*at as *mut u8).add(line * pitch), *row);
+                for (src, dst) in rows.offsets() {
+                    std::ptr::copy_nonoverlapping(from.add(src), (*at as *mut u8).add(dst), rows.row);
                 }
                 buffer.Unmap(0, None);
             }
@@ -17582,12 +17616,11 @@ impl Host {
                     }
                 }
                 let deferred = list.deferred();
-                backs.extend(deferred.backs.iter().filter_map(|&(_, at, [row, rows, pitch])| {
-                    if row == 0 || rows == 0 {
+                backs.extend(deferred.backs.iter().filter_map(|&(_, at, rows)| {
+                    if rows.row == 0 {
                         return None;
                     }
-                    let span = rows.saturating_sub(1).saturating_mul(pitch).saturating_add(row);
-                    Some((at, at.saturating_add(span)))
+                    Some((at, at.saturating_add(rows.span())))
                 }));
                 // Each write counts from the signal behind its list's group.
                 let mark = marks.get(group).copied().unwrap_or(fence);
@@ -19201,7 +19234,7 @@ impl HostList {
         if !self.has_dirty(DIRTY_CARD_FILLS) {
             return None;
         }
-        let (batch, slots) = self.record.session().prelude_constants(|c| {
+        let (mut batch, slots) = self.record.session().prelude_constants(|c| {
             if c.pending.copies.is_empty() {
                 return None;
             }
@@ -19214,6 +19247,7 @@ impl HostList {
         for source in &batch.sources {
             self.hold_copy(source);
         }
+        batch.table = fedscatter::table(self, &batch.copies);
         for (shadow, address, len, _) in slots.into_keys() {
             if len != 0 {
                 let from = address as usize;
@@ -19719,12 +19753,11 @@ impl HostList {
             && touches(&self.deferred().gpu_writes, address, address.saturating_add(len))
     }
 
-    /// A read back: once the list has run, `rows` rows of `row` bytes go
+    /// A read back: once the list has run, copies the exact row/slice ranges
     /// from `buffer` (rows 256-byte pitched, see `PlacedFootprint::host_rows`)
-    /// to title memory at `dst`, pitched `pitch`. The buffer lives until
-    /// the list is reset.
-    pub(crate) fn defer_read_back(&self, buffer: ID3D12Resource, dst: *mut u8, [row, rows, pitch]: [usize; 3]) {
-        self.deferred().backs.push((buffer, dst as usize, [row, rows, pitch]));
+    /// to title memory at `dst`. The buffer lives until the list is reset.
+    pub(crate) fn defer_read_back(&self, buffer: ID3D12Resource, dst: *mut u8, rows: crate::resource::ReadbackRows) {
+        self.deferred().backs.push((buffer, dst as usize, rows));
     }
 
     /// For `crate::copyback`: the textures the list moved into a write
@@ -23391,6 +23424,9 @@ impl Host {
         // and make the swap chain once, at the start.)
         static LAST: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
         let now = [own.Budget, own.CurrentUsage, shared.CurrentUsage];
+        for i in 0..3 {
+            CARD_MEMORY[i].store(now[i], Ordering::Relaxed);
+        }
         let last = [0, 1, 2].map(|i| LAST[i].swap(now[i], Ordering::Relaxed));
         if last[0] != 0 && last[0].abs_diff(own.Budget) >= (256u64 << 20) {
             tracing::debug!(
@@ -23417,6 +23453,20 @@ impl Host {
                 .and_then(|a| unsafe { a.GetDesc1() }.ok())
                 .map_or(0, |d| d.DedicatedVideoMemory as u64)
         })
+    }
+
+    pub(crate) fn uma_classification(&self) -> Option<bool> {
+        let mut arch = D3D12_FEATURE_DATA_ARCHITECTURE1::default();
+        // SAFETY: plain feature query on live D3D12 device.
+        unsafe {
+            self.device.CheckFeatureSupport(
+                D3D12_FEATURE_ARCHITECTURE1,
+                (&raw mut arch).cast(),
+                size_of_val(&arch) as u32,
+            )
+        }
+        .ok()
+        .map(|()| arch.UMA.as_bool())
     }
 
     /// Both of the system's memory groups for this process, in bytes: for
@@ -23905,6 +23955,15 @@ impl Host {
             }
         }
     }
+}
+
+static CARD_MEMORY: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
+/// Last observed device memory `[budget, used]` without querying the driver.
+pub(crate) fn card_memory_seen() -> Option<[u64; 2]> {
+    let budget = CARD_MEMORY[0].load(Ordering::Relaxed);
+    let used = CARD_MEMORY[1].load(Ordering::Relaxed);
+    (budget != 0).then_some([budget, used])
 }
 
 #[cfg(test)]

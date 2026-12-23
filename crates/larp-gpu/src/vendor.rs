@@ -445,6 +445,7 @@ fn publish_translator_facts(policy: &HostPolicy, wave: Option<u32>, null_slot: O
     } = policy.translator;
     emit::set_translator_facts(emit::TranslatorFacts {
         wine,
+        rdna3: policy.family == GpuFamily::Rdna3 || amd_gen == Some(crate::amdgen::AmdGen::Gen7000),
         join_edges,
         loop_exit,
         uniform_first_lane,
@@ -1513,7 +1514,15 @@ mod tests {
                 ".unwrap_or_else(|| (wave_uniform_opt(), crate::emit::lower::host_nvidia()))",
             ),
             ("shader/emit/bitcode/opt.rs", "crate::emit::host_is_amd(),"),
+            (
+                "shader/emit/bitcode/opt/values.rs",
+                "let local_masks = crate::emit::host_is_rdna2() && hash != ACTIVATE_RAYS;",
+            ),
             ("shader/emit/by_hash.rs", "asked.unwrap_or_else(super::host_is_amd)"),
+            (
+                "shader/emit/by_hash.rs",
+                "local_lane_masks_for(current_hash(), super::host_is_amd(), super::host_is_rdna2())",
+            ),
             (
                 "shader/emit/key.rs",
                 "pub fn set_translator_facts(facts: TranslatorFacts) {",
@@ -1655,7 +1664,7 @@ mod tests {
             ),
             (
                 "shader/emit/mod.rs",
-                "if kills_go_on_takes(kills_go_on(), lower::host_is_amd(), kills_go_on_default(), by_hash::hash(c))",
+                "if kills_go_on_takes(kills_go_on(), lower::host_is_amd(), kills_go_on_default(), hash)",
             ),
             ("shader/emit/mod.rs", "_ => lower::host_is_amd(),"),
             (
@@ -1685,6 +1694,7 @@ mod tests {
             ("shader/emit/shader/nonuniform.rs", "lower::host_is_rdna2(),"),
             ("shader/emit/shader.rs", "pub fn set_view_heap_limit(null_slot: u32) {"),
             ("shader/emit/shader.rs", "pub fn set_view_title_limit(null_slot: u32) {"),
+            ("shader/emit/shader.rs", "&& super::host_is_amd()"),
             ("shader_replace.rs", "larp_shader::emit::host_is_amd(),"),
             // Guest adapter identity, candidate selection and device setup.
             ("dxgi.rs", "vendor: crate::vendor::AMD,"),

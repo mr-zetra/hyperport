@@ -502,31 +502,31 @@ const GLOBALS: &[(&str, &str, &str, Class)] = &[
     ("emit/bitcode/opt.rs", "current", "TABLE", EnvCache("LARP_ADA_FEEDBACK")),
     (
         "emit/bitcode/opt.rs",
-        "optimise_with_profile_and_branches",
+        "optimise_with_limits",
         "EXEC",
         EnvCache("LARP_EXEC_CLEANUP"),
     ),
     (
         "emit/bitcode/opt.rs",
-        "optimise_with_profile_and_branches",
+        "optimise_with_limits",
         "TEXTURES",
         EnvCache("LARP_MATERIAL_READS"),
     ),
     (
         "emit/bitcode/opt.rs",
-        "optimise_with_profile_and_branches",
+        "optimise_with_limits",
         "FORWARD",
         EnvCache("LARP_FORWARD_RAW_LANES"),
     ),
     (
         "emit/bitcode/opt.rs",
-        "optimise_with_profile_and_branches",
+        "optimise_with_limits",
         "OPTIONS",
         EnvCache("LARP_REMATERIALIZE"),
     ),
     (
         "emit/bitcode/opt.rs",
-        "optimise_with_profile_and_branches",
+        "optimise_with_limits",
         "INPUTS",
         EnvCache("LARP_LOCAL_INPUTS"),
     ),
@@ -608,6 +608,12 @@ const GLOBALS: &[(&str, &str, &str, Class)] = &[
     ("emit/lower.rs", "tls", "ABI_SHRINK", ThreadScope),
     (
         "emit/lower.rs",
+        "place_values",
+        "ON",
+        EnvCache("LARP_PLACE_VALUES"),
+    ),
+    (
+        "emit/lower.rs",
         "global_promote_bindings_enabled",
         "ON",
         EnvCache("LARP_PROMOTE_BINDINGS"),
@@ -639,6 +645,7 @@ const GLOBALS: &[(&str, &str, &str, Class)] = &[
     ("emit/lower.rs", "tls", "LANE_PAIRS", ThreadScope),
     ("emit/lower.rs", "tls", "QUAD_MASK", ThreadScope),
     ("emit/lower.rs", "tls", "KILLS_GO_ON", ThreadScope),
+    ("emit/lower.rs", "tls", "HELPER_AT_ENTRY", ThreadScope),
     ("emit/lower.rs", "tls", "FORCED_WAVE32", ThreadScope),
     (
         "emit/lower.rs",
@@ -714,6 +721,8 @@ const GLOBALS: &[(&str, &str, &str, Class)] = &[
     ("emit/mod.rs", "shader_opt", "PASSES", EnvCache("LARP_SHADER_OPT")),
     ("emit/mod.rs", "kills_go_on_read", "ASKED", EnvCache("LARP_KILLS_GO_ON")),
     ("emit/mod.rs", "tls", "FELL_BACK", ThreadScope),
+    ("emit/mod.rs", "tls", "PLACEMENT_SKIP", ThreadScope),
+    ("emit/mod.rs", "tls", "PLACEMENT_AUDIT", ThreadScope),
     ("emit/mod.rs", "kept_text", "KEPT", Memo),
     (
         "emit/mod.rs",

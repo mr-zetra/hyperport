@@ -881,12 +881,13 @@ fn translate_built(c: &Container, native: &NativeProgram, p: &ir::Program) -> Re
         return structure::without_live_quads(|| translate_structured(c, native, p));
     }
     if no_live_quads() {
-        if kills_go_on_takes(kills_go_on(), lower::host_is_amd(), kills_go_on_default(), by_hash::hash(c))
+        let hash = by_hash::hash(c);
+        if kills_go_on_takes(kills_go_on(), lower::host_is_amd(), kills_go_on_default(), hash)
             && !structure::live_quad_sources(p).is_empty()
         {
             // Every lane goes on past the kills; a program that does not translate so leaves
             // at them, as one that does not translate in the first form does.
-            return match lower::with_kills_going_on(|| translate_structured(c, native, p)) {
+            return match with_discard_helpers(hash, || translate_structured(c, native, p)) {
                 Err(e) => {
                     FELL_BACK.with(|f| f.set(Some(e)));
                     structure::without_live_quads(|| translate_structured(c, native, p))
@@ -942,6 +943,39 @@ enum KillsGoOn {
     All,
     /// A list of program hashes (16 hex digits each, `0x` before them allowed, by commas), in order.
     Named(Vec<u64>),
+}
+
+/// `LARP_HELPER_AT_ENTRY`: programs translated with every lane going on past
+/// the kill that query `isHelperLane` once at entry ([`lower::with_helper_at_entry`]).
+/// Unset: [`RDNA_DISCARD_PROGRAMS`] on native RDNA 3. `0`/`off`: none; `all`: all;
+/// or comma-separated 16-digit hex hashes.
+fn with_discard_helpers<R>(hash: u64, run: impl FnOnce() -> R) -> R {
+    let setting = std::env::var("LARP_HELPER_AT_ENTRY").ok();
+    lower::with_kills_going_on(|| {
+        if helper_at_entry_reads(setting.as_deref(), hash) {
+            lower::with_helper_at_entry(run)
+        } else {
+            run()
+        }
+    })
+}
+
+fn helper_at_entry_reads(value: Option<&str>, hash: u64) -> bool {
+    let Some(value) = value.map(str::trim) else {
+        let facts = translator_facts();
+        return facts.rdna3 && !facts.wine && RDNA_DISCARD_PROGRAMS.contains(&hash);
+    };
+    let value = value.to_ascii_lowercase();
+    if KILLS_GO_ON_NONE.contains(&value.as_str()) {
+        return false;
+    }
+    if KILLS_GO_ON_ALL.contains(&value.as_str()) {
+        return true;
+    }
+    value.split(',').any(|h| {
+        let h = h.trim();
+        u64::from_str_radix(h.strip_prefix("0x").unwrap_or(h), 16).is_ok_and(|v| v == hash)
+    })
 }
 
 /// The words for every program and for none, as `LARP_KILLS_GO_ON` takes them (case aside).
@@ -1142,6 +1176,31 @@ thread_local! {
     /// Why the last [`translate_built`] on this thread left its killed lanes leaving at the
     /// kill, if it did ([`live_quads_fell_back`]).
     static FELL_BACK: std::cell::Cell<Option<ShaderError>> = const { std::cell::Cell::new(None) };
+    static PLACEMENT_SKIP: std::cell::Cell<Option<(u64, PlacementSkip)>> = const { std::cell::Cell::new(None) };
+    static PLACEMENT_AUDIT: std::cell::RefCell<Option<Vec<Result<(), String>>>> = const { std::cell::RefCell::new(None) };
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlacementSkip {
+    LoopLimit,
+    Pressure { before: usize, after: usize },
+}
+
+/// Check all placements retained during this offline translation, including retries.
+pub fn audit_placement<R>(run: impl FnOnce() -> R) -> (R, Vec<Result<(), String>>) {
+    struct Restore(Option<Vec<Result<(), String>>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            PLACEMENT_AUDIT.replace(self.0.take());
+        }
+    }
+    let _restore = Restore(PLACEMENT_AUDIT.replace(Some(Vec::new())));
+    (run(), PLACEMENT_AUDIT.take().unwrap())
+}
+
+/// Take the most recent skip for the offline translator's report.
+pub fn take_placement_skip() -> Option<(u64, PlacementSkip)> {
+    PLACEMENT_SKIP.take()
 }
 
 /// Whether the last translation on this thread fell back to killed lanes leaving at the kill,

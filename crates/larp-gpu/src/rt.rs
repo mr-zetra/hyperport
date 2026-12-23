@@ -791,6 +791,31 @@ fn trim_transients() -> u64 {
     limit
 }
 
+/// Immediately releases all pooled transient RT UAV/scratch buffers under VRAM pressure.
+pub(crate) fn trim_spare_slabs() -> usize {
+    let drained = {
+        let mut pools = TRANSIENT_POOLS.lock().unwrap_or_else(|e| e.into_inner());
+        std::mem::replace(&mut *pools, [const { TransientSpares::new() }; 3])
+    };
+    let mut released = 0usize;
+    let mut released_bytes = 0u64;
+    for pool in drained {
+        if !pool.buffers.is_empty() {
+            released += pool.buffers.len();
+            released_bytes = released_bytes.saturating_add(pool.bytes);
+            crate::host::release_later(pool.buffers, pool.bytes);
+        }
+    }
+    if released > 0 {
+        tracing::debug!(
+            buffers = released,
+            mb = released_bytes >> 20,
+            "host ray tracing: transient spare buffers trimmed under pressure"
+        );
+    }
+    released
+}
+
 struct TransientUav {
     kind: TransientKind,
     /// Zero for one-shot buffers, including allocations made under pressure.

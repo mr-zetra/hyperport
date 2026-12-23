@@ -30,6 +30,7 @@ const BASE_ASPECT_GETTER: usize = 0x73C0D0;
 const CAMERA_ASPECT_CALLS: [usize; 5] = [0x417AB11, 0x4193A69, 0x418AAC9, 0x41798AA, 0x4163225];
 const STUB: usize = 0x5F409EE;
 const FOV_ASPECT_DISP: usize = 0x4163244;
+const FOV_ASPECT_CALL: usize = 0x416323B;
 
 fn f32b(v: f64) -> [u8; 4] {
     (v as f32).to_le_bytes()
@@ -399,6 +400,7 @@ fn resolution((rx, ry): (u32, u32), (uw, uh): (u32, u32), pool_px: Option<u64>, 
         p.push((c + 1, rel(BASE_ASPECT_GETTER, c + 5).to_vec(), rel(STUB, c + 5).to_vec()));
     }
     p.push((FOV_ASPECT_DISP, rel(0x615A1C0, FOV_ASPECT_DISP + 4).to_vec(), rel(entry, FOV_ASPECT_DISP + 4).to_vec()));
+    p.push((FOV_ASPECT_CALL, hex("e81091c7ff"), hex("9090909090")));
     Some(p)
 }
 

@@ -48,8 +48,10 @@ use std::time::{Duration, Instant};
 
 use crate::hostmem::Pool;
 
+pub(crate) mod commit;
 pub(crate) mod placeline;
 mod observed;
+pub(crate) mod trim;
 pub use observed::observe_settings;
 pub(crate) use observed::{observe_adapter, observed_vendor, vram_settings};
 
@@ -145,6 +147,11 @@ impl Figures {
     /// a menu temporarily stops generation. XeSS reports its SDK-clamped count.
     pub(crate) fn target(&self) -> u64 {
         target_for(self.budget, configured_fg_headroom())
+    }
+
+    /// Whether background cold-mip trimming may start above 80% of target on >12 GiB cards.
+    pub(crate) fn trim_cold(&self) -> bool {
+        self.budget > 12 << 30 && self.used >= self.target() / 5 * 4
     }
 
     /// Respect a lower launch budget. A zero DXGI budget gives no usable limit.
@@ -250,13 +257,149 @@ fn capped_budget(system: u64, asked: u64) -> u64 {
     if asked == 0 { system } else { system.min(asked) }
 }
 
+static SHARED_USED: AtomicU64 = AtomicU64::new(0);
+
 /// Sample after a large allocation without resetting this frame's placement accounting.
 pub(crate) fn fresh_figures() -> Option<Figures> {
-    crate::host::host().and_then(|h| h.video_memory()).map(|[system, used, ..]| Figures {
-        budget: effective_budget(system),
-        system,
-        used,
+    crate::host::host().and_then(|h| h.video_memory_groups()).map(|[[system, used, ..], [_, shared, ..]]| {
+        SHARED_USED.store(shared, Relaxed);
+        Figures { budget: effective_budget(system), system, used }
     })
+}
+
+pub(crate) fn dedicated_bytes() -> u64 {
+    static SIZE: OnceLock<u64> = OnceLock::new();
+    if let Some(&bytes) = SIZE.get() {
+        return bytes;
+    }
+    let bytes = crate::host::host().map_or(0, |h| h.adapter_memory());
+    if bytes != 0 {
+        let _ = SIZE.set(bytes);
+    }
+    bytes
+}
+
+const SPILL_GUARD_MIN_DEDICATED: u64 = 7 << 30;
+const SPILL_GUARD_MAX_DEDICATED: u64 = 17 << 30;
+const SPILL_SUSTAINED_LOOKS: u32 = 12;
+const SPILL_BURST_LOOKS: u32 = 2;
+const SPILL_BURST_LEAST: u64 = 96 << 20;
+const SPILL_TRIM_COOLDOWN_LOOKS: u32 = 30;
+const SPILL_CARD_POOL_KEEP_EMPTY: usize = 2;
+
+const fn spill_burst(system: u64, used: u64) -> bool {
+    let least = if system / 64 > SPILL_BURST_LEAST { system / 64 } else { SPILL_BURST_LEAST };
+    used.saturating_sub(system) >= least
+}
+
+const fn spill_guard_eligible(dedicated: u64) -> bool {
+    dedicated >= SPILL_GUARD_MIN_DEDICATED && dedicated <= SPILL_GUARD_MAX_DEDICATED
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct WddmSpillAction {
+    warn: bool,
+    trim: bool,
+    sustained: u32,
+}
+
+#[derive(Debug, Default)]
+struct WddmSpillGuard {
+    over_streak: u32,
+    cooldown: u32,
+    warned: bool,
+}
+
+impl WddmSpillGuard {
+    const fn new() -> Self {
+        Self { over_streak: 0, cooldown: 0, warned: false }
+    }
+
+    fn observe(&mut self, dedicated: u64, figures: Figures) -> WddmSpillAction {
+        if !spill_guard_eligible(dedicated) {
+            self.over_streak = 0;
+            return WddmSpillAction::default();
+        }
+        if figures.system > 0 && figures.used > figures.system {
+            self.over_streak = self.over_streak.saturating_add(1);
+            let burst = self.over_streak >= SPILL_BURST_LOOKS && spill_burst(figures.system, figures.used);
+            if burst || self.over_streak >= SPILL_SUSTAINED_LOOKS {
+                let warn = !self.warned;
+                self.warned = true;
+                let trim = self.cooldown == 0;
+                if trim {
+                    self.cooldown = SPILL_TRIM_COOLDOWN_LOOKS;
+                } else {
+                    self.cooldown -= 1;
+                }
+                return WddmSpillAction { warn, trim, sustained: self.over_streak };
+            }
+        } else {
+            self.over_streak = 0;
+            self.cooldown = self.cooldown.saturating_sub(1);
+        }
+        WddmSpillAction { warn: false, trim: false, sustained: self.over_streak }
+    }
+}
+
+static WDDM_SPILL_GUARD: Mutex<WddmSpillGuard> = Mutex::new(WddmSpillGuard::new());
+static SPILL_TRIM_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static SPILL_TRIMS: AtomicU64 = AtomicU64::new(0);
+
+fn check_wddm_spill_guard(card: Option<Figures>) {
+    let Some(figures) = card else { return };
+    let dedicated = dedicated_bytes();
+    if !spill_guard_eligible(dedicated) {
+        return;
+    }
+    let action = WDDM_SPILL_GUARD.lock().unwrap_or_else(std::sync::PoisonError::into_inner).observe(dedicated, figures);
+    if action.warn {
+        tracing::warn!(
+            used_mb = figures.used >> 20,
+            budget_mb = figures.system >> 20,
+            dedicated_mb = dedicated >> 20,
+            sustained_looks = action.sustained,
+            pc_shared_mb = SHARED_USED.load(Relaxed) >> 20,
+            "card memory: over system budget for {} frames; trimming layer caches off-thread",
+            action.sustained
+        );
+    }
+    if action.trim && trim_spill_now() {
+        SPILL_TRIMS.fetch_add(1, Relaxed);
+    }
+}
+
+pub(crate) fn trim_spill_caches() {
+    crate::card_pool::trim(SPILL_CARD_POOL_KEEP_EMPTY);
+    crate::heaps::trim_idle_card_spare();
+    crate::ownedslab::sweep();
+    crate::mips::trim_read_pool();
+    crate::detile_gpu::trim_idle();
+    let _ = crate::rt::trim_spare_slabs();
+}
+
+struct SpillTrimRunning;
+
+impl Drop for SpillTrimRunning {
+    fn drop(&mut self) {
+        SPILL_TRIM_RUNNING.store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+
+fn trim_spill_now() -> bool {
+    if SPILL_TRIM_RUNNING.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        return false;
+    }
+    let running = SpillTrimRunning;
+    std::thread::Builder::new()
+        .name("larp-spill-trim".into())
+        .spawn(move || {
+            let _running = running;
+            let started = Instant::now();
+            trim_spill_caches();
+            tracing::info!("card memory: spill cache trim completed in {} ms", started.elapsed().as_millis());
+        })
+        .is_ok()
 }
 
 /// The figures with the id of the look that gave them, paired under
@@ -549,8 +692,10 @@ pub(crate) fn pressure_tick(frame: u64) {
     if last == frame || PRESSURE_FRAME.compare_exchange(last, frame, Relaxed, Relaxed).is_err() {
         return;
     }
+    trim::start();
     let sample = look();
     let card = sample.figures;
+    check_wddm_spill_guard(card);
     // Only this function accesses PRESSURE, always by try_lock. Serialize
     // the sample and elastic step so two ticks cannot consume the same event.
     let Ok(mut g) = PRESSURE.try_lock() else { return };
@@ -728,6 +873,11 @@ fn summary(level: u32, pool: u64, pool_budget: u64, refused: u64, f: Figures, in
         compacted_from_mb = mb(rt.compacted_from),
         compacted_to_mb = mb(rt.compacted_to),
         compactions_abandoned = rt.compactions_abandoned,
+        cold_mips_dropped_mb = mb(crate::mips::cold_dropped_bytes()),
+        spill_trims = SPILL_TRIMS.load(Relaxed),
+        pc_shared_mb = mb(SHARED_USED.load(Relaxed)),
+        commit_give_back = %commit::summary_line(),
+        vram_trim = %trim::summary_line(),
         "card memory summary"
     );
     // LARP_LOG_STREAM_PRESSURE=1 adds placement counters to the regular

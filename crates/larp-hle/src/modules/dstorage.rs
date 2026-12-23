@@ -40,6 +40,7 @@ mod io;
 mod prefetch;
 mod retry;
 mod scratch;
+mod shield;
 mod stats;
 mod store;
 
@@ -592,6 +593,7 @@ const BARRIER_TAIL: usize = 32;
 const MAX_BARRIER_OVERRIDES: u8 = 3;
 
 struct Scheduling {
+    shield: bool,
     barrier_prio: bool,
     land_protect: bool,
     topology_v2: bool,
@@ -617,6 +619,9 @@ impl Scheduling {
 
     fn from_env(get: impl Fn(&str) -> Option<String>) -> Self {
         Self {
+            shield: storage_default_on(get("LARP_DSTORAGE_SHIELD").as_deref())
+                && get("LARP_DSTORAGE_PRIORITY").is_none()
+                && !matches!(get("LARP_AUDIO_PRIORITY").as_deref().map(str::trim), Some("0" | "off")),
             barrier_prio: storage_default_on(get("LARP_DSTORAGE_BARRIER_PRIO").as_deref()),
             land_protect: storage_default_on(get("LARP_DSTORAGE_LAND_PROTECT").as_deref()),
             topology_v2: storage_opt_in(get("LARP_DSTORAGE_TOPOLOGY_V2").as_deref()),
@@ -1026,6 +1031,7 @@ fn land_read(
     job: &mut Job,
     shared_boost: bool,
     protect_aged: bool,
+    protection: &mut Option<shield::Guard>,
     mut set_boost: impl FnMut(bool),
     land: impl FnOnce(Destination),
 ) {
@@ -1037,7 +1043,7 @@ fn land_read(
     }
     // Let a queued read start while this one schedules GPU uploads.
     if release {
-        let mut lanes = scheduler.lock();
+        let mut lanes = shield::lock(&scheduler.lanes, protection);
         lanes.release_staging(job);
         scheduler.wake_staging(&mut lanes);
     }
@@ -1068,11 +1074,11 @@ fn work(scheduler: &'static Scheduler, burst: bool, reader: usize, guard: bool) 
     } else {
         primary
     };
-    let adaptive = auto && (burst || reader < 2);
+    let shield = scheduling().shield;
     let allow_above_normal = crate::modules::placement::effective_frame_threads() > 16;
     let prefetch = !std::env::var("LARP_DSTORAGE_PREFETCH")
         .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false"));
-    let protect_aged = scheduling().land_protect && guard && reader == 0 && adaptive;
+    let protect_aged = scheduling().land_protect && guard && reader == 0 && auto;
     let mut current = base;
     let _ = set_worker_priority(base, burst);
     let mut lanes = scheduler.lock();
@@ -1126,11 +1132,17 @@ fn work(scheduler: &'static Scheduler, burst: bool, reader: usize, guard: bool) 
             None
         };
         drop(lanes);
+        let shielded = shield && shield::eligible(burst, reader, job.boost, job.into.as_ref());
+        let adaptive = auto && !shielded && (burst || reader < 2);
         let priority = active_priority(base, burst, adaptive, job.boost, allow_above_normal, reader);
-        if priority != current && set_worker_priority(priority, burst) {
+        if !shielded && priority != current && set_worker_priority(priority, burst) {
             current = priority;
         }
         stats::started(job.queued);
+        let mut protection = shielded.then(|| {
+            current = base;
+            shield::raise()
+        });
         let result = execute_with_prefetch(
             &job.request,
             job.into.as_ref(),
@@ -1146,6 +1158,7 @@ fn work(scheduler: &'static Scheduler, burst: bool, reader: usize, guard: bool) 
             &mut job,
             shared_boost,
             protect_aged,
+            &mut protection,
             |boost| {
                 let target = if boost { priority } else { base };
                 if target != current && set_worker_priority(target, burst) {
@@ -1156,9 +1169,9 @@ fn work(scheduler: &'static Scheduler, burst: bool, reader: usize, guard: bool) 
         );
         stats::finished(&job.request, *result.as_ref().unwrap_or(&Served::Failed));
         // Release the file handle before taking the scheduler lock and before
-        // `Lanes::finish` publishes status completion (larp #5461).
+        // `Lanes::finish` publishes status completion.
         job.request.release_file();
-        lanes = scheduler.lock();
+        lanes = shield::lock(&scheduler.lanes, &mut protection);
         lanes.finish(&job, result.map(drop));
         scheduler.wake_staging(&mut lanes);
         if lanes.finished_waiters > 0 {
@@ -1238,7 +1251,10 @@ impl Lanes {
         let clock = self.clock;
         let staged = self.staged;
         let staging = self.staging;
-        let key = |l: &Lane, seq: u64| (clock[l.class], l.class, l.clock, seq);
+        let barrier_prio = self.barrier_prio;
+        let key = |l: &Lane, seq: u64| {
+            (clock[l.class], l.class, if barrier_prio && l.class == 3 { 0 } else { l.clock }, seq)
+        };
         let fits = |bytes: u64| staged == 0 || staged.saturating_add(bytes) <= staging;
 
         // A full worker probe must never transfer one request's wait to a
@@ -1500,13 +1516,21 @@ impl Lane {
 /// bounded scratch allowance. Larger bounce buffers still need admission
 /// control because Scratch's retention cap does not bound allocations.
 fn staging_bytes(request: &Request) -> u64 {
-    if request.options & MEMORY_SOURCE != 0
+    let source = if request.options & MEMORY_SOURCE != 0
         || (request.options & (ZLIB | BCPACK) == 0
             && request.source_size as usize <= scratch::RETAIN_CAP)
     {
         0
     } else {
         u64::from(request.source_size)
+    };
+    if request.options & ZLIB != 0
+        && request.options & BCPACK != 0
+        && request.intermediate_size as usize > scratch::RETAIN_CAP
+    {
+        source + u64::from(request.intermediate_size)
+    } else {
+        source
     }
 }
 
@@ -2429,14 +2453,14 @@ fn read_exact_at(file: &std::fs::File, out: &mut [u8], offset: u64) -> Result<()
     let mut reclaim = Some(inflate_cache::release_decoded as fn());
     let mut waited = 0;
     loop {
-        match io::read_exact_at_counted(file, out, offset) {
+        match shield::file_read(|| io::read_exact_at_counted(file, out, offset)) {
             Ok(()) => return Ok(()),
             Err((done, error)) if is_transient_resource_error(&error) => {
                 if let Some(release) = reclaim.take() {
                     release();
                 } else if waited < RETRY_WAITS_MS.len() {
                     note_transient_retry(&error);
-                    std::thread::sleep(Duration::from_millis(RETRY_WAITS_MS[waited]));
+                    shield::retry_wait(Duration::from_millis(RETRY_WAITS_MS[waited]));
                     waited += 1;
                 } else {
                     return Err((done, from_win32(&error)));
@@ -3138,7 +3162,7 @@ mod queue_tests {
             job.boost = boost;
             let scheduler = test_scheduler(lanes);
             let calls = RefCell::new(Vec::new());
-            land_read(&scheduler, &mut job, shared, protect, |up| {
+            land_read(&scheduler, &mut job, shared, protect, &mut None, |up| {
                 let lanes = scheduler.lanes.try_lock().expect("no priority change under lanes");
                 if staged && calls.borrow().is_empty() {
                     assert_eq!(lanes.staged, 8, "restore before taking the early staging lock");
@@ -3172,7 +3196,7 @@ mod queue_tests {
         job.into = Some(Destination::Title);
         let scheduler = test_scheduler(lanes);
         let restored = std::cell::Cell::new(false);
-        land_read(&scheduler, &mut job, true, true, |up| {
+        land_read(&scheduler, &mut job, true, true, &mut None, |up| {
             assert!(!up);
             restored.set(true);
         }, |_| assert!(restored.get()));

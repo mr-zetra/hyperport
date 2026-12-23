@@ -1209,8 +1209,10 @@ fn try_layout(
             Flags: flags[n],
         };
         let mut heap: Option<ID3D12Heap> = None;
-        // SAFETY: plain creation.
-        let made = unsafe { host.device.CreateHeap(&desc, &mut heap) };
+        // SAFETY: plain creation outside pool lock; OOM triggers one reclaim pass + retry.
+        let made = crate::cardmem::commit::retry_d3d12_oom("alias pool heap", desc.SizeInBytes, || unsafe {
+            host.device.CreateHeap(&desc, &mut heap)
+        });
         let Some(heap) = made.as_ref().ok().and(heap) else {
             tracing::warn!(
                 error = ?made.err(),

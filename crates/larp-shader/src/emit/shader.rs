@@ -1014,6 +1014,16 @@ impl Shader {
         self.op(block, "discard", Attr::NoUnwind, self.t.void, 82, &[kill]);
     }
 
+    fn should_place_shared(&self) -> bool {
+        self.threads.is_some()
+            && self.mesh.is_none()
+            && super::host_is_amd()
+            && super::lower::place_values()
+            // Otherwise sibling masks can move to the same block and merge there.
+            && !super::by_hash::local_lane_masks()
+            && super::by_hash::current_opt_profile() == super::by_hash::OptProfile::Auto
+    }
+
     /// The finished container.
     pub fn finish(mut self) -> Vec<u8> {
         let ud_size = (self.user_data * 4).next_multiple_of(16);
@@ -1054,6 +1064,7 @@ impl Shader {
         }
         let passes = super::shader_opt() & super::bitcode::opt::MODULE;
         if passes != 0 {
+            self.m.place_shared = self.should_place_shared();
             self.m.optimise(passes);
             if (self.threads.is_some() || self.pixel)
                 && self.mesh.is_none()

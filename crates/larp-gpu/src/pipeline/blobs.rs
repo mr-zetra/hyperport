@@ -67,6 +67,7 @@ static DIR: OnceLock<PathBuf> = OnceLock::new();
 /// Keeps compiled pipelines and the lists of the title's creations in
 /// `dir` from now on.
 pub fn use_pipeline_cache(dir: PathBuf) {
+    crate::drivercache::list_files_in(&dir);
     let _ = DIR.set(dir);
 }
 

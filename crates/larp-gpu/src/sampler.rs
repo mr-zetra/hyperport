@@ -188,6 +188,24 @@ fn upscaler_bias() -> UpscalerBias {
     })
 }
 
+/// Whether the title's `manual_mip_bias` was other than 0 at the start.
+static MANUAL_BIAS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Records the starting `manual_mip_bias` option (`None` equals 0).
+pub fn ask_manual_mip_bias(bias: Option<f64>) {
+    MANUAL_BIAS.store(bias.is_some_and(|b| b != 0.0), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether material samplers carry the full upscaler bias (Sharp mode with no
+/// manual LOD offset). Packaged road replacements rely on this invariant.
+pub fn upscaler_bias_is_whole() -> bool {
+    whole(upscaler_bias(), MANUAL_BIAS.load(std::sync::atomic::Ordering::Relaxed), crate::mip_bias::by_hand())
+}
+
+fn whole(mode: UpscalerBias, manual: bool, offset: bool) -> bool {
+    mode == UpscalerBias::Sharp && !manual && !offset
+}
+
 /// What [`ask_aniso16`] was given last.
 static ASKED_ANISO16: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 

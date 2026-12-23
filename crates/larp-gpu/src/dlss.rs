@@ -56,6 +56,7 @@ use crate::object::This;
 
 mod bias_mask;
 pub mod nr;
+mod sanitize;
 
 /// The title's upscaler is answered by DLSS or FSR where the host has one
 /// (checked when the title loads; with neither, the title keeps its own).
@@ -1287,6 +1288,7 @@ pub extern "system" fn destroy_context(context: *mut *mut c_void, _alloc: *const
     drop(unsafe { Box::from_raw(ctx.cast::<Context>()) });
     // SAFETY: the title's slot.
     unsafe { context.write(std::ptr::null_mut()) };
+    sanitize::clear();
     tracing::debug!("upscaler: the title destroyed its FidelityFX context");
     FFX_OK
 }
@@ -2274,6 +2276,10 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             }
             return;
         };
+        let vector_area = if ctx.flags & FFX_DISPLAY_RESOLUTION_MV != 0 { upscale } else { render };
+        let (clean_color, clean_vectors) = sanitize::record_pair(list, state, color, render, vectors, vector_area);
+        let color = clean_color.unwrap_or(color);
+        let vectors = clean_vectors.unwrap_or(vectors);
         let exposure = input(list, exposure);
         let mask_state = (bias_mask::use_title()
             && !title_mask.is_null()

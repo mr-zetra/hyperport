@@ -17,6 +17,9 @@ use crate::{
     settings::{self, DEFAULT, SETTINGS, Values},
 };
 
+#[path = "process/gpu_details.rs"]
+mod gpu_details;
+
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Kind {
@@ -108,9 +111,8 @@ pub(crate) fn run_nvprofile_elevated(_exe: &Path, _root: &Path) -> bool {
     false
 }
 
-/// Warns in the launcher console before Play / Prepare Shaders when foreign
-/// files (such as Victory/ReVictory or LarpCity shader packs) are mixed into
-/// VODKA's `shader-replace/` folder.
+/// Warns in the launcher console before Play / Prepare Shaders when external
+/// shader files are mixed into Hyperport's `shader-replace/` folder.
 fn warn_foreign_shaders(config: &Config, root: &Path, output: &mut Output) {
     let Some(dir) = crate::pcsetup::resolve_shader_replace_dir(config, root) else {
         return;
@@ -119,19 +121,14 @@ fn warn_foreign_shaders(config: &Config, root: &Path, output: &mut Output) {
     if audit.foreign_files.is_empty() {
         return;
     }
-    let marker = if audit.has_victory_marker {
-        " (Victory / ReVictory shader pack detected)"
-    } else {
-        ""
-    };
     output.note(&format!(
-        "Warning: found {} foreign file(s) in shader-replace{marker} — foreign shader packs can cause missing pipelines or a black 3D world. Open PC Setup -> Remove foreign shaders to clean it.",
+        "Warning: found {} foreign file(s) in shader-replace — external shader packs can cause missing pipelines or a black 3D world. Open PC Setup -> Remove foreign shaders to clean it.",
         audit.foreign_files.len(),
     ));
 }
 
 /// Silently ensures the NVIDIA driver shader-heap profile is registered for
-/// `vodka.exe` before launching Play; prompts UAC once only when exit code 2
+/// `Hyperport.exe` before launching Play; prompts UAC once only when exit code 2
 /// indicates the profile needs administrator privileges to be created/updated.
 fn ensure_nvprofile(exe: &Path, root: &Path, output: &mut Output) {
     let is_nvidia = crate::hardware::detect()
@@ -172,13 +169,43 @@ fn resolve_runtime_dir(root: &Path, game_dir: &Path, subdir: &str, marker: &str)
     .find(|dir| dir.join(marker).is_file())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DlssFg {
+    NoPlugin,
+    Int8,
+    Unlocker,
+}
+
+fn dlss_fg_runtime(
+    launch: &config::LaunchOptions,
+    streamline_present: bool,
+    saved: &Values,
+    xess_fg_mult: Option<&str>,
+    nvidia_arch: Option<&str>,
+) -> DlssFg {
+    let int8 = launch.dlss_int8 != "off";
+    if !streamline_present || xess_fg_mult.is_some() || !(int8 || launch.use_mfg_unlocker) {
+        return DlssFg::NoPlugin;
+    }
+    let generator = saved.get("frame_generator").map(String::as_str).unwrap_or(DEFAULT);
+    let multiplier = saved.get("frame_generation").map(String::as_str).unwrap_or("off");
+    let starts_dlss = matches!(multiplier, "2x" | "3x" | "4x") && matches!(generator, DEFAULT | "dlss");
+    match nvidia_arch {
+        Some("turing" | "ampere") if int8 => DlssFg::Int8,
+        Some("turing" | "ampere") if launch.use_mfg_unlocker && starts_dlss => DlssFg::Unlocker,
+        // Ada runs 2x natively through Streamline without loading the plugin.
+        Some("ada") if launch.use_mfg_unlocker && starts_dlss && multiplier != "2x" => DlssFg::Unlocker,
+        _ => DlssFg::NoPlugin,
+    }
+}
+
 fn resolve_mfg_unlocker(
     root: &Path,
     game_dir: &Path,
     launch: &config::LaunchOptions,
-    streamline_present: bool,
+    runtime: DlssFg,
 ) -> Result<Option<PathBuf>> {
-    if !launch.use_mfg_unlocker || !streamline_present {
+    if runtime != DlssFg::Unlocker {
         return Ok(None);
     }
     if !launch.mfg_unlocker.as_os_str().is_empty() {
@@ -265,6 +292,7 @@ const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_DLSS_PRESET",
     "LARP_DLSS_INT8",
     "LARP_DLSS_INT8_DIR",
+    "LARP_DLSS_INT8_FG",
     "LARP_OWNED",
     "LARP_RT",
     "LARP_SUBRENDER_WORKERS",
@@ -481,13 +509,20 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     } else {
         None
     };
+    let arch = crate::hardware::detect().arch;
+    let runtime = dlss_fg_runtime(
+        launch,
+        streamline_dir.is_some(),
+        &saved_settings,
+        xess_fg_mult,
+        Some(arch.as_str()),
+    );
+    let mut mfg_loaded = false;
     if let Some(mult) = xess_fg_mult {
         child.env("LARP_XESS_FG", mult);
-    } else if let Some(mfg) =
-        resolve_mfg_unlocker(root, &paths.game_dir, launch, streamline_dir.is_some())?
-    {
+    } else if let Some(mfg) = resolve_mfg_unlocker(root, &paths.game_dir, launch, runtime)? {
+        mfg_loaded = true;
         child.env("LARP_MFG_UNLOCKER", mfg);
-        // VODKA already configures the unlocker: keep its first-launch menu closed.
         let ini = root.join(MFG_UI_INI);
         let text = fs::read_to_string(&ini).unwrap_or_default();
         if let Some(seen) = mfg_menu_marked_seen(&text) {
@@ -495,6 +530,8 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
                 eprintln!("could not write {}: {error}", ini.display());
             }
         }
+    } else if runtime == DlssFg::Int8 {
+        child.env("LARP_DLSS_INT8_FG", "1");
     }
     let display = crate::hardware::primary_display();
     let output_res = if launch.resolution != DEFAULT {
@@ -512,13 +549,15 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     if launch.dlss_preset != DEFAULT {
         child.env("LARP_DLSS_PRESET", &launch.dlss_preset);
     }
-    if launch.dlss_int8 != "off" {
+    if launch.dlss_int8 != "off" && !mfg_loaded {
         let dir = resolve_runtime_dir(root, &paths.game_dir, "dlss-int8", "dlssg_sm86.dll")
             .unwrap_or_else(|| root.join("dlss-int8"));
         child
             .env("LARP_DLSS_INT8", &launch.dlss_int8)
             .env("LARP_DLSS_INT8_DIR", dir);
     }
+    let user_details = std::env::var_os(gpu_details::SWITCH);
+    gpu_details::apply_full(&mut child, launch, user_details.as_deref());
     let owned = [
         (launch.ultimate_edition, "9PN4LLBR8RCH"),
         (launch.vice_city_pack, "9PLVSSH8849X"),
@@ -768,7 +807,9 @@ impl Runner {
         }
         let root = runtime_dir(&config.paths.larp_exe)?;
         ensure_agility_runtime(&root, kind)?;
-        let first = prepare_command(&config, &root, kind)?;
+        let mut first = prepare_command(&config, &root, kind)?;
+        let user_details = std::env::var_os(gpu_details::SWITCH);
+        let auto_dred = gpu_details::apply(&mut first, kind, &config.launch, base, user_details.as_deref());
         let logs = base.join("logs");
         fs::create_dir_all(&logs)?;
         let current_log = logs.join("launcher.log");
@@ -806,9 +847,13 @@ impl Runner {
         drop(active);
         let runner = self.clone();
         output.message(format!("Starting {}", kind.label()));
+        if auto_dred {
+            output.note("Light GPU crash details are on for this run (LARP_D3D12_DRED=hw) because an earlier one ended in a graphics failure.");
+        }
         if kind == Kind::Play && config.launch.discord_rpc {
             crate::discord::sync(true, &config.launch.discord_app_id, true);
         }
+        let d3d_base = base.to_owned();
         thread::spawn(move || {
             let rebar_label = if matches!(
                 config.launch.resizable_bar.to_ascii_lowercase().as_str(),
@@ -853,6 +898,9 @@ impl Runner {
                     }
                     Ok(report) if report.exit.success() => {
                         output.status.repair_options.clear();
+                        if kind == Kind::Play {
+                            gpu_details::after_run(&d3d_base, &config.launch, user_details.as_deref(), false, true);
+                        }
                         format!("{} finished", kind.label())
                     }
                     Ok(report) if kind == Kind::Profile && report.exit.code() == Some(3) => {
@@ -864,7 +912,15 @@ impl Runner {
                         let diagnosed = if kind == Kind::Profile && report.exit.code() == Some(2) {
                             "NVIDIA shader profile requires administrator rights".into()
                         } else {
-                            diagnose_exit(kind, &report, &root, &config.paths.data_dir)
+                            let msg = diagnose_exit(kind, &report, &root, &config.paths.data_dir);
+                            if kind == Kind::Play {
+                                let lower = msg.to_ascii_lowercase();
+                                let gpu_fail = lower.contains("gpu failure")
+                                    || lower.contains("0x887a")
+                                    || lower.contains("device removed");
+                                gpu_details::after_run(&d3d_base, &config.launch, user_details.as_deref(), gpu_fail, false);
+                            }
+                            msg
                         };
                         output.status.repair_options = repair_options_for_error(&diagnosed);
                         diagnosed
@@ -1106,9 +1162,8 @@ fn diagnose_exit(kind: Kind, report: &RunReport, root: &Path, data_dir: &Path) -
     diagnose_run(kind, report.exit.code(), report.panic.as_deref(), &tail)
 }
 
-/// VODKA stopped on an internal error of its own (a Rust panic). Those also
-/// end with 0xC0000409 (a panic on a thread that cannot unwind) or exit code
-/// 101, which must not be reported as a VRAM, pagefile or GPU problem.
+/// Runtime stopped on an internal error (a Rust panic) rather than a game
+/// or GPU fault; do not report `0xC0000409`/exit 101 as VRAM or driver failure.
 fn diagnose_panic(kind: Kind, code: Option<i32>, panic: &str) -> String {
     let code = code.map(|raw| format!(" ({:#010x})", raw as u32)).unwrap_or_default();
     let mut at: String = panic.chars().take(160).collect();
@@ -1610,18 +1665,22 @@ mod tests {
         let mut launch = config::LaunchOptions::default();
         assert!(launch.use_mfg_unlocker);
         assert_eq!(
-            resolve_mfg_unlocker(&root, &game, &launch, false).unwrap(),
+            resolve_mfg_unlocker(&root, &game, &launch, DlssFg::NoPlugin).unwrap(),
             None
         );
         assert_eq!(
-            resolve_mfg_unlocker(&root, &game, &launch, true).unwrap(),
+            resolve_mfg_unlocker(&root, &game, &launch, DlssFg::Int8).unwrap(),
+            None
+        );
+        assert_eq!(
+            resolve_mfg_unlocker(&root, &game, &launch, DlssFg::Unlocker).unwrap(),
             Some(mfg.clone())
         );
 
         launch.use_mfg_unlocker = false;
         assert_eq!(
-            resolve_mfg_unlocker(&root, &game, &launch, true).unwrap(),
-            None
+            resolve_mfg_unlocker(&root, &game, &launch, DlssFg::Unlocker).unwrap(),
+            Some(mfg)
         );
     }
 

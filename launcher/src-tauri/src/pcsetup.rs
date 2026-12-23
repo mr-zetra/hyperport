@@ -1,11 +1,13 @@
 //! PC Setup: checks of the PC that the usual crashes and slowdowns come from
 //! (pagefile, NVIDIA shader heap profile, GPU choice, hardware scheduling,
 //! driver, game files, remappers and overlays, RAM and disk), each with its
-//! fix where one can be applied from here, and the import of saves from a
-//! LarpCity install.
+//! fix where one can be applied from here, and the import of saves.
 //!
 //! The graphics preset by VRAM is decided here ([`recommended_preset`]) but
 //! applied by the frontend, which owns the launcher config and settings.ini.
+
+#[path = "pcsetup/driver_cache.rs"]
+mod driver_cache;
 
 use std::{
     fs,
@@ -1215,6 +1217,7 @@ pub fn run_checks(config: &Config, root: &Path, console: &str, texture: &str) ->
     checks.push(check_controllers(&procs));
     checks.extend(check_overlays(&procs));
     checks.push(check_memory(&facts, &config.paths.cache_dir));
+    checks.extend(driver_cache::check(&facts, &config.paths.cache_dir));
     checks
 }
 

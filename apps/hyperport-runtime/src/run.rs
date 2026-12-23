@@ -374,6 +374,13 @@ pub fn run(
     larp_hle::settings::load(larp_hle::runtime::title().settings_file());
     larp_hle::settings::set_dof_change_hook(larp_gpu::dof::set_enabled);
     larp_loader::report_crashes();
+    if std::env::var("LARP_SCRIPT_GUARD").is_ok_and(|value| value.trim() == "0") {
+        tracing::info!("script guard off");
+    } else if larp_loader::enable_script_guard(&hash, image.base()) {
+        larp_hle::modules::d3d12x::notices_from(larp_loader::script_guard_notice);
+        tracing::info!("script guard on");
+    }
+    larp_loader::report_script_faults(&hash, image.base(), larp_gpu::list::dstorage_backlog);
     larp_loader::log_crashes_to(temp.with_file_name("crashes.log"));
     larp_hle::modules::kernel::report_host_aborts();
     larp_hle::modules::kernel::save_pipelines_on_console_close();
@@ -459,6 +466,9 @@ pub fn run(
     }));
     // SAFETY: image is mapped and no title threads run yet; MiniXS child-entity guard checks bytes before patching.
     unsafe { larp_hle::crashguard::install(&hash, image.base()) };
+    let known_build = larp_game::hooks::hooks(&hash).is_some();
+    // SAFETY: the mapped title image of that size; no title thread runs yet.
+    unsafe { larp_hle::recguard::install(image.base(), image.info().size_of_image as usize, known_build) };
     let _marker_guard = marker.map(crate::safe_mode::CrashMarker::arm_guard);
     // SAFETY: imports are bound; from here on we run title code.
     let main = unsafe { Arc::new(image).spawn_main(dlls, larp_hle::modules::placement::title_thread)? };

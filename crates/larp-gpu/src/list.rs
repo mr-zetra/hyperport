@@ -1992,6 +1992,21 @@ fn owned_footprint_source(
 /// Records a texture to buffer copy (a read back) of [`copy_texture_region`]
 /// into `list`, or says why not.
 #[allow(clippy::too_many_arguments)] // the method's own arguments
+/// A null box names the whole source subresource, which may cover only
+/// part of the destination. Empty boxes are no-ops.
+fn readback_extent(region: Option<[u32; 6]>, whole: impl FnOnce() -> [u32; 3]) -> Option<[u32; 3]> {
+    let Some([x, y, z, right, bottom, back]) = region else { return Some(whole()) };
+    (x < right && y < bottom && z < back).then(|| [right - x, bottom - y, back - z])
+}
+
+#[test]
+fn readback_extent_uses_source_mip_only_without_a_box() {
+    assert_eq!(readback_extent(None, || [16, 8, 1]), Some([16, 8, 1]));
+    assert_eq!(readback_extent(Some([9, 3, 1, 11, 5, 3]), || unreachable!()), Some([2, 2, 2]));
+    assert_eq!(readback_extent(Some([9, 3, 1, 8, 5, 3]), || unreachable!()), None);
+    assert_eq!(readback_extent(Some([9, 3, 1, 9, 5, 3]), || unreachable!()), None);
+}
+
 fn read_back(
     list: &crate::host::HostList,
     dst: CopyLocation,
@@ -2007,18 +2022,33 @@ fn read_back(
     if dst.kind != FOOTPRINT || src.kind == FOOTPRINT {
         return Err("not a texture subresource into a placed footprint");
     }
-    if (x, y, z) != (0, 0, 0) {
-        return Err("a destination corner other than the footprint's");
-    }
     let host = crate::host::host().ok_or("no host")?;
-    let (footprint, [size, row, rows, pitch]) = dst.footprint.host_rows().ok_or("an unknown format")?;
-    // The title's buffer holds every row at its own pitch.
-    let bytes = pitch * (rows - 1) + row;
+    let texture = crate::resource::host_resource(src.resource).ok_or("no host texture")?;
+    // SAFETY: the title passes a six-coordinate source box or null.
+    let region = unsafe { source_box.as_ref() }.copied();
+    let Some(extent) = readback_extent(region, || {
+        use windows::Win32::Graphics::Direct3D12::D3D12_PLACED_SUBRESOURCE_FOOTPRINT;
+        let mut layout = D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default();
+        // SAFETY: query one footprint for the same mip, array slice and
+        // plane passed to CopyTextureRegion. The output is stack storage.
+        unsafe {
+            host.device.GetCopyableFootprints(
+                &texture.GetDesc(), src.footprint.offset as u32, 1, 0, Some(&mut layout), None, None, None,
+            );
+        }
+        let f = layout.Footprint;
+        [f.Width, f.Height, f.Depth]
+    }) else {
+        return Ok(());
+    };
+    let (footprint, size, rows) = dst.footprint.host_rows([x, y, z], extent).ok_or("invalid read-back footprint or box")?;
+    // The direct GPU path binds the entire placed footprint. Keep its
+    // bounds and ownership checks independent of the smaller CPU write.
+    let bytes = dst.footprint.bytes().ok_or("an unknown format")?;
     let data = buffer_range(dst.resource, dst.footprint.offset, bytes).ok_or("a destination outside its buffer")?;
     // A buffer object of `crate::bufobj`'s class there leaves it: the texels
     // go to title memory.
     crate::bufobj::destination(data as usize, bytes as usize);
-    let texture = crate::resource::host_resource(src.resource).ok_or("no host texture")?;
     // Memory the GPU owns: straight into its host copy, on the card, where
     // the title's rows are pitched as the host's and the offset suits a
     // placed footprint; else not made (said once).
@@ -2061,7 +2091,7 @@ fn read_back(
         // title's.
         unsafe {
             list.list
-                .CopyTextureRegion((&raw const to).cast(), 0, 0, 0, (&raw const from).cast(), host_box)
+                .CopyTextureRegion((&raw const to).cast(), x, y, z, (&raw const from).cast(), host_box)
         };
         crate::barriers::wait_for_copy_dest(list, crate::barriers::Wait::CopyAfter, &buffer);
         return Ok(());
@@ -2081,7 +2111,7 @@ fn read_back(
     #[cfg(feature = "diagnostics")]
     list.note_op(|| {
         format!(
-            "read back of {:?} sub {} into buffer {:?}+{:#x}: {rows} rows of {row} bytes",
+            "read back of {:?} sub {} into buffer {:?}+{:#x} at ({x},{y},{z}): footprint {bytes} bytes box {region:?} extent {extent:?}",
             src.resource, src.footprint.offset as u32, dst.resource, dst.footprint.offset
         )
     });
@@ -2092,9 +2122,9 @@ fn read_back(
     // the list keeps until it is reset; the box is the title's.
     unsafe {
         list.list
-            .CopyTextureRegion((&raw const to).cast(), 0, 0, 0, (&raw const from).cast(), host_box)
+            .CopyTextureRegion((&raw const to).cast(), x, y, z, (&raw const from).cast(), host_box)
     };
-    list.defer_read_back(buffer, data, [row as usize, rows as usize, pitch as usize]);
+    list.defer_read_back(buffer, data, rows);
     Ok(())
 }
 
@@ -3571,10 +3601,16 @@ static NEWER_THIN_FUNCTIONS: Table<160> = Table(thin::table(true));
 
 mod thin;
 pub use thin::{
-    background_phase_requested, enable_background_phase, enter_recording_task, set_stream_topology,
-    update_dstorage_pressure,
+    background_phase_requested, dstorage_backlog, enable_background_phase, enter_recording_task,
+    set_stream_topology, update_dstorage_pressure,
 };
 pub(crate) use thin::{DetileQueued, WorkerSlot, inline_compile, pack_owner, unpack_owner};
+
+/// Storage requests not begun (counted to 16) and the age of the oldest in
+/// milliseconds, or `None` where the title's storage does not tell.
+pub(crate) fn storage_waiting() -> Option<(u64, u64)> {
+    thin::storage_waiting()
+}
 
 /// Configured Windows priority of the list translators, without starting them.
 pub fn translator_priority() -> i32 {

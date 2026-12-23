@@ -1261,7 +1261,57 @@ pub fn stream_pager(blake3_hex: &str, base: usize, budget: Option<u64>) -> Resul
                               half replaced", f.rva),
         }
     }
+    mip_job_clamp(&p, base);
     Ok(())
+}
+
+static MIP_JOB_ALLOC_ORIG: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn stream_pool_12g_requested(raw: Option<&str>) -> bool {
+    !raw.map(str::trim).is_some_and(|v| ["0", "off", "false", "no"].iter().any(|o| v.eq_ignore_ascii_case(o)))
+}
+
+extern "system" fn mip_job_alloc_clamped(free_bytes: u64, rdx: u64, r8: u64, r9: u64) -> usize {
+    let arg0 = if larp_gpu::pager::stream_pool_unlock_applied() {
+        larp_gpu::pager::clamp_mip_job_free_bytes(free_bytes as i64)
+    } else {
+        free_bytes
+    };
+    // SAFETY: trampoline stored before title execution begins.
+    let original: extern "system" fn(u64, u64, u64, u64) -> usize =
+        unsafe { std::mem::transmute(MIP_JOB_ALLOC_ORIG.load(Ordering::Acquire)) };
+    original(arg0, rdx, r8, r9)
+}
+
+fn mip_job_clamp(p: &larp_game::hooks::StreamPager, base: usize) {
+    if !stream_pool_12g_requested(std::env::var("LARP_STREAM_POOL_12G").ok().as_deref()) {
+        larp_gpu::pager::set_mip_clamp_installed(false);
+        return;
+    }
+    let f = p.mip_job_alloc;
+    // SAFETY: mapped title image; entry bytes checked before detouring.
+    let matches = unsafe { std::slice::from_raw_parts((base + f.rva) as *const u8, f.entry.len()) } == f.entry;
+    if !matches {
+        tracing::warn!(
+            "hook: mip_job_alloc at title+{:#x} does not match expected entry; 12 GiB pool unlock stays off",
+            f.rva
+        );
+        larp_gpu::pager::set_mip_clamp_installed(false);
+        return;
+    }
+    // SAFETY: image hash and entry bytes verified prior to title launch.
+    match unsafe {
+        larp_loader::detour(base + f.rva, f.entry, f.rip_relative, mip_job_alloc_clamped as *const () as usize, &MIP_JOB_ALLOC_ORIG)
+    } {
+        Ok(()) => {
+            larp_gpu::pager::set_mip_clamp_installed(true);
+            tracing::info!("hook: mip_job_alloc at title+{:#x} clamped for >2 GiB stream pools (LARP_STREAM_POOL_12G)", f.rva);
+        }
+        Err(e) => {
+            larp_gpu::pager::set_mip_clamp_installed(false);
+            tracing::warn!("hook: mip_job_alloc at title+{:#x} detour failed ({e}); 12 GiB pool unlock stays off", f.rva);
+        }
+    }
 }
 
 /// The title's function that calls a render phase, as it was; the offset

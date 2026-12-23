@@ -568,6 +568,14 @@ pub(crate) struct Parts<'a> {
     pub mesh_stride: u32,
 }
 
+/// `LARP_PLACE_VALUES` (default on; `0`, `off` or `false` turns it off): on a
+/// Radeon card, a compute program that repeats much of its arithmetic in
+/// sibling branches makes it once (`super::bitcode::opt::values`).
+pub(crate) fn place_values() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| env_switch_on("LARP_PLACE_VALUES"))
+}
+
 enum Stop {
     /// A phi whose incoming value has no DXIL form was read: redo with it missing.
     Retry(Value, Why),
@@ -1637,6 +1645,8 @@ struct Lower<'a> {
     /// Whether this shader explicitly classifies NaN/Inf (`v_cmp*_class_f32/f16`),
     /// requiring exact `0 * anything = 0` legacy multiplication semantics.
     has_class_check: bool,
+    /// Cached `isHelperLane` at the entry block ([`with_helper_at_entry`]).
+    helper_at_entry: Option<V>,
 }
 
 /// The round mode of 16-bit float results (MODE bits 3:2: 0 nearest even, 3 toward zero)
@@ -3481,6 +3491,14 @@ thread_local! {
     static QUAD_MASK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// See [`with_kills_going_on`].
     static KILLS_GO_ON: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// See [`with_helper_at_entry`].
+    static HELPER_AT_ENTRY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f` with a pixel program asking `isHelperLane` once at entry instead
+/// of inside each waterfall loop (`LARP_HELPER_AT_ENTRY`).
+pub(super) fn with_helper_at_entry<R>(f: impl FnOnce() -> R) -> R {
+    crate::with_translation_setting(&HELPER_AT_ENTRY, true, f)
 }
 
 /// [from larp #3535] Runs `f` with every lane of a pixel program going on past its kills
@@ -4345,6 +4363,7 @@ impl<'a> Lower<'a> {
             live_guards: HashMap::new(),
             round16: &shared.round16,
             mode16: Some(0),
+            helper_at_entry: None,
             ray_queries: HashMap::new(),
             user_zero: None,
             user_zero_loading: false,
@@ -8643,7 +8662,19 @@ impl<'a> Lower<'a> {
             return first;
         }
         let c = self.cur;
-        let helper = self.s.op(c, "isHelperLane.i1", Attr::ReadOnly, self.s.t.i1, 221, &[]);
+        let helper = if KILLS_GO_ON.get() && HELPER_AT_ENTRY.get() {
+            match self.helper_at_entry {
+                Some(h) => h,
+                None => {
+                    let e = self.s.entry;
+                    let h = self.s.op(e, "isHelperLane.i1", Attr::ReadOnly, self.s.t.i1, 221, &[]);
+                    self.helper_at_entry = Some(h);
+                    h
+                }
+            }
+        } else {
+            self.s.op(c, "isHelperLane.i1", Attr::ReadOnly, self.s.t.i1, 221, &[])
+        };
         self.s.m.select(c, helper, own, first)
     }
 

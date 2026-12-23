@@ -699,6 +699,12 @@ fn save_choice(
     unreachable!()
 }
 
+fn note_manual_mip_bias(o: &Opt) {
+    if o.def.key == "manual_mip_bias" {
+        larp_gpu::ask_manual_mip_bias(o.written());
+    }
+}
+
 /// Offline translation needs the same screen effects as gameplay before
 /// the first cache lookup. Do not create settings, initialize the F10 menu,
 /// or apply unrelated options when preparing shaders.
@@ -712,6 +718,7 @@ pub fn prepare_screen_effects(path: &Path) {
         if matches!(o.def.target, Target::ScreenEffect(_)) {
             ours(o.def, o.written());
         }
+        note_manual_mip_bias(&o);
     }
 }
 
@@ -809,6 +816,7 @@ pub fn load(path: PathBuf) {
             larp_gpu::frame::configure_fps(o.written().map(|v| v.round() as u32));
             note_frame_cap(o.written());
         }
+        note_manual_mip_bias(o);
     }
     larp_gpu::cardmem::observe_settings(&path, vram_choices);
     install(path, file, opts);

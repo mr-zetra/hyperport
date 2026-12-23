@@ -492,17 +492,28 @@ fn class_of(len: usize) -> Option<(usize, usize)> {
 /// Blocks given back, by class (their addresses), and their bytes.
 struct Pool {
     free: [Vec<usize>; POOL_CLASSES],
+    untouched: [usize; POOL_CLASSES],
+    idle: [usize; POOL_CLASSES],
+    ticks_left: u8,
     bytes: usize,
 }
 
 impl Pool {
     const fn new() -> Pool {
-        Pool { free: [const { Vec::new() }; POOL_CLASSES], bytes: 0 }
+        Pool {
+            free: [const { Vec::new() }; POOL_CLASSES],
+            untouched: [0; POOL_CLASSES],
+            idle: [0; POOL_CLASSES],
+            ticks_left: 0,
+            bytes: 0,
+        }
     }
 
     /// A block of `class` given back before.
     fn take(&mut self, class: usize, cap: usize) -> Option<usize> {
-        let at = self.free.get_mut(class)?.pop()?;
+        let free = self.free.get_mut(class)?;
+        let at = free.pop()?;
+        self.untouched[class] = self.untouched[class].min(free.len());
         self.bytes -= cap;
         Some(at)
     }
@@ -518,9 +529,65 @@ impl Pool {
         self.bytes += cap;
         true
     }
+
+    fn retire_idle(&mut self, retired: &mut [usize]) -> Option<(usize, usize)> {
+        if self.ticks_left == 0 {
+            self.idle = self.untouched;
+            self.untouched = self.free.each_ref().map(Vec::len);
+            self.ticks_left = 3;
+        }
+        self.ticks_left -= 1;
+        for i in (0..POOL_CLASSES).rev() {
+            let available = self.idle[i].min(self.untouched[i]);
+            if available == 0 {
+                continue;
+            }
+            let cap = 1usize << (POOL_MIN_SHIFT as usize + i);
+            let limit = ((16 << 20) / cap).max(1);
+            let count = available.min(retired.len()).min(limit);
+            retired[..count].copy_from_slice(&self.free[i][..count]);
+            self.free[i].drain(..count);
+            self.idle[i] -= count;
+            self.untouched[i] -= count;
+            self.bytes -= count * cap;
+            return Some((count, cap));
+        }
+        None
+    }
 }
 
 static POOL: Mutex<Pool> = Mutex::new(Pool::new());
+
+/// Under host RAM pressure, retires idle read blocks from the largest eligible class.
+pub(crate) fn trim_read_pool() {
+    let mut retired = [0; 64];
+    let (count, cap) = {
+        let mut pool = match POOL.try_lock() {
+            Ok(pool) => pool,
+            Err(std::sync::TryLockError::WouldBlock) => return,
+            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+        };
+        let Some(batch) = pool.retire_idle(&mut retired) else {
+            return;
+        };
+        batch
+    };
+    let layout = std::alloc::Layout::from_size_align(cap, MEMORY_ALIGN).expect("a class's layout");
+    for &at in &retired[..count] {
+        crate::ram::gave(crate::ram::Source::ReadBuffers, cap as u64);
+        // SAFETY: for_read allocated this class with this exact layout and it is removed from POOL.
+        unsafe { std::alloc::dealloc(at as *mut u8, layout) };
+    }
+}
+
+/// Bytes kept for later mip reads, None while the pool lock is busy.
+pub(crate) fn read_pool_bytes() -> Option<u64> {
+    match POOL.try_lock() {
+        Ok(pool) => Some(pool.bytes as u64),
+        Err(std::sync::TryLockError::Poisoned(e)) => Some(e.into_inner().bytes as u64),
+        Err(std::sync::TryLockError::WouldBlock) => None,
+    }
+}
 /// Buffers given a block from the pool, and given one of their own
 /// (diagnostics).
 static POOL_HITS: AtomicU64 = AtomicU64::new(0);
@@ -2649,6 +2716,7 @@ struct Stored {
     /// kept, at `since` in [`Store::kept`], of `bytes`.
     users: u32,
     since: u64,
+    kept_at: u64,
     bytes: u64,
     /// With [`kept_check`]: its pieces' hashes.
     hashes: Option<Arc<Hashes>>,
@@ -2670,6 +2738,8 @@ struct Store {
     looked: Option<(u64, u64)>,
     /// The kept-side ceiling at that look (zero without a budget).
     limit: u64,
+    /// Last frame a background cold trim took a batch.
+    cold_frame: Option<u64>,
 }
 
 #[test]
@@ -2748,7 +2818,7 @@ impl Store {
             self.kept_bytes = self.kept_bytes.saturating_sub(s.bytes);
             add(SUPERSEDED, 1);
         }
-        self.by_name.insert(name, Stored { hosted: hosted.clone(), key, users: 1, since: 0, bytes: 0, hashes });
+        self.by_name.insert(name, Stored { hosted: hosted.clone(), key, users: 1, since: 0, kept_at: 0, bytes: 0, hashes });
         true
     }
 
@@ -2766,7 +2836,7 @@ impl Store {
             return;
         };
         self.tick += 1;
-        (s.since, s.bytes) = (self.tick, bytes);
+        (s.since, s.kept_at, s.bytes) = (self.tick, crate::frame::current(), bytes);
         self.kept.insert(self.tick, name);
         self.kept_bytes += bytes;
         add(KEPT_ENTERED, 1);
@@ -2880,6 +2950,63 @@ impl Store {
         crate::cardmem::add(crate::cardmem::KEPT_DROPPED_BYTES, s.bytes);
         Some(s.bytes)
     }
+
+    fn take_cold(&mut self, frame: u64, floor: u64, idle: impl Fn(u64) -> bool, gone: &mut Vec<Stored>) -> u64 {
+        if self.cold_frame == Some(frame) {
+            return 0;
+        }
+        self.cold_frame = Some(frame);
+        let mut bytes = 0;
+        for _ in 0..COLD_TEXTURES {
+            let Some((&since, &name)) = self.kept.first_key_value() else { break };
+            let std::collections::hash_map::Entry::Occupied(entry) = self.by_name.entry(name) else { break };
+            let s = entry.get();
+            if s.users != 0
+                || s.since != since
+                || !idle(s.kept_at)
+                || self.kept_bytes.saturating_sub(s.bytes) < floor
+                || (bytes != 0 && bytes + s.bytes > COLD_BYTES)
+            {
+                break;
+            }
+            self.kept.remove(&since);
+            let removed = entry.remove();
+            self.kept_bytes = self.kept_bytes.saturating_sub(removed.bytes);
+            self.note_drop(crate::host::started(), frame, removed.bytes);
+            bytes = bytes.saturating_add(removed.bytes);
+            add(DROPPED, 1);
+            add(DROPPED_BYTES, removed.bytes);
+            crate::cardmem::add(crate::cardmem::KEPT_DROPPED, 1);
+            crate::cardmem::add(crate::cardmem::KEPT_DROPPED_BYTES, removed.bytes);
+            gone.push(removed);
+        }
+        bytes
+    }
+}
+
+const COLD_TEXTURES: usize = 16;
+const COLD_BYTES: u64 = 16 << 20;
+static COLD_DROPPED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub(crate) fn cold_dropped_bytes() -> u64 {
+    COLD_DROPPED.load(Relaxed)
+}
+
+pub(crate) fn trim_cold(f: crate::cardmem::Figures) {
+    let floor = if f.used >= f.target() / 10 * 9 { 128 << 20 } else { 256 << 20 };
+    if kept_bytes() <= floor || kept_cap().is_some() {
+        return;
+    }
+    let mut gone = Vec::with_capacity(COLD_TEXTURES);
+    let Ok(mut guard) = MIPS.try_write() else { return };
+    let Some(m) = guard.as_mut() else { return };
+    let bytes = m.store.take_cold(crate::frame::current(), floor, |at| crate::host::long_ago(at, 12_000, 180), &mut gone);
+    if bytes != 0 {
+        sync_kept_bytes(m);
+        COLD_DROPPED.fetch_add(bytes, Relaxed);
+    }
+    drop(guard);
+    drop(gone);
 }
 
 /// Keep legacy hole credit on by default on all cards; disabling it on 8 GB
@@ -5181,6 +5308,7 @@ mod kept_limit_tests {
             key: [0; 14],
             users: 0,
             since: tick,
+            kept_at: 0,
             bytes,
             hashes: None,
         });

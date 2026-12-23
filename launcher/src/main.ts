@@ -276,7 +276,7 @@ let modProgress: { id: string; message: string; bytes: number; total: number | n
 type ReleaseCategory = 'new' | 'improved' | 'changed' | 'fixed'
 type ReleaseFilter = 'all' | ReleaseCategory
 
-let selectedReleaseId = 'v0.3.1'
+let selectedReleaseId = 'v0.3.2'
 let releaseFilter: ReleaseFilter = 'all'
 let creditsSubTab: 'credits' | 'licenses' = 'credits'
 let githubStats: GithubCommunityStats | null = null
@@ -5509,18 +5509,18 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
  * ============================================================================ */
 
 const BUILTIN_WHATS_NEW = {
-  version: '0.3.1',
+  version: '0.3.2',
   launcherNotes: [
-    'Hyperport v0.3.1 Cumulative Release (v0.2.8 -> v0.3.1): Fixed Launcher header Fullscreen ACL permission denial, unified Main Server & multi-version Portal, added Texture Sharpness / 16x Anisotropic Filtering / Full-Detail Reflections controls, and kept clean Forest Green & Black Clay/Glassmorphism',
-    'Overlay & Telemetry Sync: Added live Virtual Memory consumption meter to the in-game F9 telemetry HUD and unified Settings / F10 Menu parity across Native TAAU, DLSS 5/4.5, FSR 3.1/4.0+, XeSS, and 2x-6x FG/MFG',
+    'Hyperport v0.3.2 Cumulative Release (v0.2.8 -> v0.3.2): Added conditional MFGUnlocker runtime selection (avoiding dlss-int8, XeSS FG, and native Ada 2x conflicts), NVIDIA DXCache size estimation in PC Setup, and automatic 3-run DRED GPU diagnostics while preserving Forest Green & Black Clay/Glassmorphism',
+    'Overlay & Telemetry Sync: Kept unified Main Server sync, live Virtual Memory HUD telemetry, and full F10 / Launcher parity across Native TAAU, DLSS 5/4.5, FSR 3.1/4.0+, XeSS, and 2x-6x FG/MFG',
   ],
   clientNotes: [
-    '1080p / 2K / 4K 60+ FPS Cross-GPU Engine Upgrades: Added Ray Reconstruction water surface guides (keep_water), RTX 20/30 non-FP8 Preset K protection, ReflectionTiles separation across GI transitions, drivercache junction probing, non-stacking mip_bias, HeapPassGate::pending_owner precision, adaptive frame pacing holding, cache-pack serialization, Intel Arc allocators, and Series S/X parity',
-    'VRAM Efficiency & Low-Spec Rescue: Eliminated the 761 -> 1518 MiB AliasPool upscaler-switch leak via active Replaced heap unpinning and lowered copy-heap residency priority so textures stay resident on 4-8 GB GPUs',
+    'VRAM & Low-Spec Memory Overhaul (4/6/8/12/16+ GB VRAM & 8/16+ GB RAM): Added <7 GiB 16 MiB texture heap pools (BLOCK_TINY), 4 MiB / 64 KiB-slot card_pool with high residency priority, UMA process_budget scaling, rt::trim_spare_slabs, low-RAM warm-cap backoff (on_low_ram), and tighter DirectStorage backlog awareness',
+    'Shader Compiler, DirectStorage & Performance Boosts: Added larp-shader value placement (LARP_PLACE_VALUES), RDNA 2 local irradiance lane masks, RDNA 3 helper-at-entry discard support (LARP_HELPER_AT_ENTRY), opt-in LARP_DEFER_LISTS, DirectStorage reader priority shield + class-3 FIFO ordering, and 8x8 local shadow / road moire replacement shaders',
   ],
   fixes: [
-    'Fixed cold-start Native TAAU Focus Mode (CapsLock) green/yellow block corruption via D3D12 discard-zeroing (zero_textures), PoolHeap ESRAM protected_bytes correction, and live settings.ini TAA switch queuing — without introducing daylight sun/shadow box artifacts',
-    'Fixed shadow::idle_sweep_tests RAM-aware CI assertions on <=24 GiB systems and eliminated runtime dead-code compiler warnings',
+    'Fixed phone selfie & photo readbacks (ReadbackRows / PlacedFootprint::host_rows), DLSS input NaN/Inf sanitization (dlss::sanitize), manual mip-bias preservation, and ultrawide FOV_ASPECT_CALL patching',
+    'Added bounded failure termination (host::ending), freeze stall telemetry (stall::freeze), recursion/script diagnostics (recguard / script_guard), plus all v0.3.1 cold-start Native Focus Mode and AliasPool leak fixes',
   ],
   contributors: ['Zetra (mr-zetra) — Creator, Architecture, Integration, Build & Verification'],
 }
@@ -5544,10 +5544,20 @@ interface ReleaseTimelineItem {
 
 const RELEASE_TIMELINE: ReleaseTimelineItem[] = [
   {
+    id: 'v0.3.2',
+    version: '0.3.2',
+    group: '0.3',
+    latest: true,
+    entries: [
+      { area: '4–16+ GB VRAM & 8–16+ GB RAM Memory Overhaul', category: 'improved', text: 'Added **16 MiB `< 7 GiB` texture heap pools**, a **`4 MiB` / `64 KiB`-slot `card_pool`**, **UMA `process_budget` scaling**, **`rt::trim_spare_slabs`**, **low-RAM warm-cap backoff (`on_low_ram`)**, and **DirectStorage backlog pressure tracking** so Series S/X profiles hold smooth `1%` and `0.1%` lows across `4 GB–16+ GB` GPUs.' },
+      { area: 'Shader Compiler, Shadows, Road Moire & DirectStorage', category: 'fixed', text: 'Added **value placement (`LARP_PLACE_VALUES`)**, **RDNA 2 local lane masks**, **RDNA 3 `LARP_HELPER_AT_ENTRY`**, **`8×8` local shadow & road moire shaders (`ROADS`)**, **phone selfie `ReadbackRows`**, **DLSS NaN/Inf sanitizer (`dlss::sanitize`)**, **ultrawide `FOV_ASPECT_CALL`**, and **DirectStorage reader priority `shield` + FIFO ordering**.' },
+      { area: 'Smart MFGUnlocker, Auto-DRED & DXCache Inspector', category: 'new', text: 'Added **conditional `MFGUnlocker` loading** (avoiding `dlss-int8`, XeSS FG, and native Ada `2×` conflicts), **NVIDIA DXCache estimation** in PC Setup, **3-run auto-DRED** GPU crash diagnostics, and **bounded freeze/recursion/script diagnostics (`ending` / `stall::freeze` / `recguard` / `script_guard`)**.' },
+    ],
+  },
+  {
     id: 'v0.3.1',
     version: '0.3.1',
     group: '0.3',
-    latest: true,
     entries: [
       { area: 'Cold-Start Native Focus Mode & AliasPool Leak Fix', category: 'fixed', text: 'Eliminated cold-start **Native TAAU Focus Mode (`CapsLock`)** green/yellow block corruption via D3D12 **discard-zeroing (`zero_textures`)**, fixed `PoolHeap` `protected_bytes` ESRAM accounting, wired `queue_taa_for_switch` across live `settings.ini` sync, and added active `Replaced` heap rescanning (`unmake_placed_in` / `purge_placed_in`) to stop the **`761 -> 1518 MiB` `AliasPool` VRAM leak** on upscaler switches — while keeping copy heaps at `NORMAL` residency and zero `16×16` daylight box regressions.' },
       { area: 'Ray Reconstruction Water Guides, Reflection Tiles & Cross-GPU Tuning', category: 'improved', text: 'Added **Ray Reconstruction water surface guides (`keep_water`)**, separated **`ReflectionTiles`** across GI switches, kept **RTX 20/30** GPUs on **DLSS Preset `K`**, avoided double-stacking **`mip_bias`**, upgraded **`drivercache` junction probing**, added **`HeapPassGate::pending_owner`**, and combined `1080p`/`2K`/`4K` scaling across **GTX 10 / RTX 20–50**, **AMD RDNA 1–4**, **Intel Arc/Xe**, **`Series S`**, and **`Series X`**.' },

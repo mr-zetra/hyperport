@@ -87,6 +87,10 @@ pub struct LaunchOptions {
     #[serde(default = "default_true")]
     pub submit_ahead: bool,
     #[serde(default = "default_true")]
+    pub gpu_crash_auto: bool,
+    #[serde(default)]
+    pub gpu_crash_diagnostics: bool,
+    #[serde(default = "default_true")]
     pub discord_rpc: bool,
     #[serde(default)]
     pub discord_app_id: String,
@@ -152,6 +156,8 @@ impl Default for LaunchOptions {
             resizable_bar: default_resizable_bar(),
             dstorage_nvme: true,
             submit_ahead: false,
+            gpu_crash_auto: true,
+            gpu_crash_diagnostics: false,
             discord_rpc: true,
             discord_app_id: String::new(),
         }

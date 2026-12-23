@@ -4,6 +4,14 @@ All notable changes to **Hyperport** are documented below. Full per-version note
 
 ---
 
+## [v0.3.2](docs/releases/v0.3.2.md) — VRAM & Low-Spec Memory Overhaul, Shader & Readback Fixes (`v0.2.8 → v0.3.2`)
+
+- **4–16+ GB VRAM & 8–16+ GB RAM Overhaul**: Added `< 7 GiB` `16 MiB` `texheap` pools (`BLOCK_TINY`), `4 MiB` / `64 KiB`-slot `card_pool` with `D3D12_RESIDENCY_PRIORITY_HIGH`, UMA `process_budget` scaling, `rt::trim_spare_slabs`, low-RAM warm-cap backoff (`on_low_ram` / `drivercache`), `LARP_DEFER_LISTS` opt-in gating, and `StreamPressure` DirectStorage backlog awareness.
+- **Shader Translator, Visuals & DirectStorage Upgrades**: Added `larp-shader` `opt::values` (`LARP_PLACE_VALUES`), RDNA 2 local irradiance lane masks, RDNA 3 `LARP_HELPER_AT_ENTRY`, `8×8` local shadow tile & road moire replacement shaders (`shaders/replace/` + `ROADS`), phone selfie `ReadbackRows` (`PlacedFootprint::host_rows`), `dlss::sanitize` NaN/Inf cleanup, manual `mip_bias` preservation, ultrawide `FOV_ASPECT_CALL` patching, and DirectStorage reader priority `shield` + `class == 3` FIFO scheduling.
+- **Diagnostics, Smart MFGUnlocker & Cumulative Fixes**: Added conditional `MFGUnlocker` loading (`dlss_fg_runtime`), NVIDIA DXCache estimator (`driver_cache.rs`), 3-run auto-DRED (`gpu_details.rs`), bounded failure termination (`host::ending`), freeze telemetry (`stall::freeze`), `recguard` / `script_guard` / `script_report`, plus all `v0.3.1` cold-start Native Focus Mode & `AliasPool` fixes.
+
+---
+
 ## [v0.3.1](docs/releases/v0.3.1.md) — Cold-Start Native Focus Fix, AliasPool Leak Elimination & Cross-GPU Polish (`v0.2.8 → v0.3.1`)
 
 - **Native TAAU Cold-Start Focus Mode (`CapsLock`) & AliasPool Leak Fix**: Added D3D12 discard-zeroing (`zero_textures` via cached RTV clears and zero-source copies in `resource.rs` & `barriers.rs`), active `Replaced` heap rescanning (`poolheap::replaced_due` + `descriptor::unmake_placed_in` + `stage::purge_placed_in`), fixed `protected_bytes` ESRAM accounting, wired `queue_taa_for_switch` across disk sync & `F10`, and lowered transient copy-heap residency priority (`HIGH` → `NORMAL` in `copyheaps.rs`) — eliminating cold-start green/yellow Focus Mode blocks and the `761 → 1518 MiB` `AliasPool` upscaler-switch VRAM leak.

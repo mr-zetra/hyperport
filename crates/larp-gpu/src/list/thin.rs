@@ -73,22 +73,18 @@ pub(crate) fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
         let asked = std::env::var("LARP_DEFER_LISTS").ok().map(|v| v.trim().to_ascii_lowercase());
-        let auto = asked.as_deref() == Some("auto");
-        // Default ON in VODKA (benchmarked +6.8% city FPS, 100% GPU util); opt out via `LARP_DEFER_LISTS=0`/`off`.
-        let enabled = match asked.as_deref() {
-            Some("0" | "off" | "false" | "no") => false,
-            _ => true,
-        };
+        // Opt-in only: deferred list recording adds present-time wait stalls and hurts 1%/0.1% lows.
+        let enabled = matches!(asked.as_deref(), Some("1" | "on" | "true" | "yes" | "auto"));
         if !enabled {
             return false;
         }
         // Asked for but no host device yet: said, so a tester does not take a run without it
-        // for one with it (jfm1894 on #3863; every caller today comes after the device).
+        // for one with it.
         if crate::host::host().is_none() {
             tracing::warn!(asked = asked.as_deref(), "LARP_DEFER_LISTS asked for before the host device was made: off for this run");
             return false;
         }
-        let _ = AUTO.set(auto);
+        let _ = AUTO.set(false);
         start();
         true
     })
@@ -1107,6 +1103,7 @@ struct StreamPressure {
     detiles: AtomicUsize,
     // Low two bits are Pressure. Upper bits hold the step-down deadline.
     state: AtomicU64,
+    published: AtomicBool,
 }
 
 #[cfg(not(test))]
@@ -1115,6 +1112,7 @@ fn stream() -> &'static StreamPressure {
         reads: AtomicU64::new(0),
         detiles: AtomicUsize::new(0),
         state: AtomicU64::new(0),
+        published: AtomicBool::new(false),
     };
     &STREAM
 }
@@ -1251,6 +1249,7 @@ impl StreamPressure {
             (oldest << 6) | (u64::from(urgent) << 5) | waiting.min(16) as u64
         };
         self.reads.store(reads, Release);
+        self.published.store(true, Release);
     }
 
     fn backlog(&self, now: u64) -> (u64, u64, bool, usize) {
@@ -1338,12 +1337,27 @@ fn stream_pressure() -> Pressure {
 /// Publication is shared, but the return value still controls only the
 /// legacy reader boost. DirectStorage owns its independent priority policy.
 pub fn update_dstorage_pressure(waiting: usize, oldest: Option<std::time::Instant>, urgent: bool) -> bool {
+    let bus = stream();
+    bus.publish(waiting, oldest.map_or(0, stream_ms), urgent);
     if stream_enabled() {
-        let bus = stream();
-        bus.publish(waiting, oldest.map_or(0, stream_ms), urgent);
         bus.pressure();
     }
     legacy_stream_shed()
+}
+
+/// Submitted storage reads no worker has taken yet (16 means 16 or more) and
+/// how many milliseconds the oldest has waited, as last published above.
+pub fn dstorage_backlog() -> Option<(u64, u64)> {
+    let bus = stream();
+    bus.published.load(Acquire).then(|| {
+        let (waiting, age, ..) = bus.backlog(stream_ms(std::time::Instant::now()));
+        (waiting, age)
+    })
+}
+
+/// What [`update_dstorage_pressure`] was last told, without taking any locks.
+pub(crate) fn storage_waiting() -> Option<(u64, u64)> {
+    dstorage_backlog()
 }
 
 /// A zero-sized queue entry marker. Dequeue and queue destruction both

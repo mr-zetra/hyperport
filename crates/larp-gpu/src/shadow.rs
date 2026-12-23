@@ -4298,7 +4298,9 @@ impl Shadow {
         if before.is_some() {
             return false;
         }
-        *before = make(card.size);
+        *before = host()
+            .and_then(|h| crate::card_pool::buffer(&h.device, card_hash_bytes(card.size)))
+            .or_else(|| make(card.size));
         if before.is_some() {
             CARD_BYTES[1].fetch_add(card_hash_bytes(card.size), Ordering::Relaxed);
         }

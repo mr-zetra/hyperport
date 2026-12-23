@@ -91,7 +91,7 @@ fn read_aligned(reader: &std::fs::File, out: &mut [u8], offset: u64) -> Option<(
     let aligned = bytes.get_mut(pad..pad.checked_add(span)?)?;
     // The end of the file may cut the padding off, never the record. An
     // unbuffered read takes whole sectors: one call for the span.
-    if reader.seek_read(aligned, start).ok()? < end {
+    if super::shield::file_read(|| reader.seek_read(aligned, start)).ok()? < end {
         return None;
     }
     out.copy_from_slice(&aligned[skip..end]);
@@ -108,7 +108,7 @@ fn read_exact_at(
 
     let mut done = 0;
     while done < out.len() {
-        match file.seek_read(&mut out[done..], offset + done as u64) {
+        match super::shield::file_read(|| file.seek_read(&mut out[done..], offset + done as u64)) {
             Ok(0) => return Err((done, super::END_OF_FILE)),
             Ok(n) => done += n,
             Err(error) => return Err((done, from_win32(&error))),

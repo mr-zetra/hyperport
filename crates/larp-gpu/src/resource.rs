@@ -863,19 +863,69 @@ impl PlacedFootprint {
 
     /// For a read back through a host buffer: this footprint at offset 0
     /// with its rows pitched as the host wants them (multiples of 256
-    /// bytes), then the bytes that buffer needs, the bytes of a row, the
-    /// rows, and the title's own pitch.
-    pub(crate) fn host_rows(&self) -> Option<(PlacedFootprint, [u64; 4])> {
+    /// bytes), the host buffer size, and the exact row/slice byte ranges.
+    pub(crate) fn host_rows(&self, [x, y, z]: [u32; 3], [w, h, d]: [u32; 3]) -> Option<(PlacedFootprint, u64, ReadbackRows)> {
         let (element, block) = element(self.format)?;
-        let lines = (u64::from(self.height).div_ceil(block) * u64::from(self.depth)).max(1);
+        if w == 0 || h == 0 || d == 0 || z.checked_add(d)? > self.depth
+            || !u64::from(x).is_multiple_of(block) || !u64::from(y).is_multiple_of(block)
+            || u64::from(x.checked_add(w)?).div_ceil(block) > u64::from(self.width).div_ceil(block)
+            || u64::from(y.checked_add(h)?).div_ceil(block) > u64::from(self.height).div_ceil(block)
+        {
+            return None;
+        }
+        let slice_rows = u64::from(self.height).div_ceil(block);
+        let lines = slice_rows * u64::from(self.depth);
         let row = u64::from(self.width).div_ceil(block) * element;
+        if lines > 1 && row > u64::from(self.row_pitch) {
+            return None;
+        }
         let pitch = row.max(1).next_multiple_of(256);
         let host = PlacedFootprint {
             offset: 0,
             row_pitch: u32::try_from(pitch).ok()?,
             ..*self
         };
-        Some((host, [pitch * lines, row, lines, u64::from(self.row_pitch)]))
+        let size = pitch.checked_mul(lines)?;
+        u64::from(self.row_pitch).checked_mul(lines)?;
+        let rows = ReadbackRows {
+            row: (u64::from(w).div_ceil(block) * element) as usize,
+            first_line: (u64::from(z) * slice_rows + u64::from(y) / block) as usize,
+            column: (u64::from(x) / block * element) as usize,
+            rows: u64::from(h).div_ceil(block) as usize,
+            slices: d as usize,
+            slice_rows: slice_rows as usize,
+            host_pitch: pitch as usize,
+            title_pitch: self.row_pitch as usize,
+        };
+        Some((host, size, rows))
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ReadbackRows {
+    pub(crate) row: usize,
+    first_line: usize,
+    column: usize,
+    rows: usize,
+    slices: usize,
+    slice_rows: usize,
+    host_pitch: usize,
+    title_pitch: usize,
+}
+
+impl ReadbackRows {
+    pub(crate) fn offsets(self) -> impl Iterator<Item = (usize, usize)> {
+        (0..self.slices).flat_map(move |slice| {
+            (0..self.rows).map(move |line| {
+                let index = self.first_line + slice * self.slice_rows + line;
+                (index * self.host_pitch + self.column, index * self.title_pitch + self.column)
+            })
+        })
+    }
+
+    pub(crate) fn span(self) -> usize {
+        (self.first_line + (self.slices - 1) * self.slice_rows + self.rows - 1) * self.title_pitch
+            + self.column + self.row
     }
 }
 const _: () = assert!(size_of::<PlacedFootprint>() == 32);

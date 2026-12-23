@@ -328,6 +328,12 @@ impl Account {
     }
 }
 
+/// Returns total and free host-memory bytes tracked for `Place::Pc`.
+pub(crate) fn pc() -> (u64, u64) {
+    let a = now();
+    (a.total(Place::Pc), a.free[1])
+}
+
 /// Reads the account: atomics, and D3D12 Memory Allocator's own counts
 /// (`crate::texheap::bytes`, under the allocator's budget lock, which it
 /// writes only when it asks the system for the budget; no lock of the

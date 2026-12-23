@@ -18,6 +18,9 @@
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 
+mod freeze;
+#[allow(unused_imports)]
+pub use freeze::{disk_read, settings_applied};
 #[cfg(feature = "diagnostics")]
 pub mod ticks;
 
@@ -52,11 +55,17 @@ pub(crate) enum Doing {
     PipelineWait,
     /// Making a pipeline on this thread (a draw or dispatch waits for it).
     PipelineMake,
+    /// Waiting on residency paging on the card.
+    PagingWait,
+    /// Reading storage bytes from disk or cache.
+    DiskRead,
+    /// Recorded command lists still pending on the queue.
+    ListsLeft,
 }
 
 impl Doing {
     fn from(n: u32) -> Doing {
-        const ALL: [Doing; 12] = [
+        const ALL: [Doing; 15] = [
             Doing::Nothing,
             Doing::Idle,
             Doing::GuardsLock,
@@ -69,6 +78,9 @@ impl Doing {
             Doing::WideWait,
             Doing::PipelineWait,
             Doing::PipelineMake,
+            Doing::PagingWait,
+            Doing::DiskRead,
+            Doing::ListsLeft,
         ];
         ALL.get(n as usize).copied().unwrap_or(Doing::Nothing)
     }
@@ -92,6 +104,20 @@ struct Slot {
     /// (diagnostics; only the thread itself counts, with a plain store).
     #[cfg(feature = "diagnostics")]
     counts: [AtomicU64; 2],
+}
+
+impl Slot {
+    #[cfg(test)]
+    const fn free() -> Self {
+        Self {
+            thread: AtomicU32::new(0),
+            what: AtomicU32::new(0),
+            arg: AtomicU64::new(0),
+            since: AtomicU64::new(0),
+            #[cfg(feature = "diagnostics")]
+            counts: [AtomicU64::new(0), AtomicU64::new(0)],
+        }
+    }
 }
 
 static SLOT: [Slot; SLOTS] = [const {
@@ -177,6 +203,9 @@ fn zone(what: Doing) -> larp_tracy::Zone {
         Doing::WideWait => at!("wait: the other threads' refresh jobs"),
         Doing::PipelineWait => at!("pipeline: wait for another thread's"),
         Doing::PipelineMake => at!("pipeline: make here"),
+        Doing::PagingWait => at!("wait: residency on the card"),
+        Doing::DiskRead => at!("a file read for a storage request"),
+        Doing::ListsLeft => at!("command lists still waiting on the queue"),
     })
 }
 
@@ -247,6 +276,22 @@ fn after_s() -> u64 {
     *S.get_or_init(|| std::env::var("LARP_STALL_S").ok().and_then(|v| v.parse().ok()).unwrap_or(20))
 }
 
+static PLANNED: AtomicU32 = AtomicU32::new(0);
+const PLANNED_MOST: std::time::Duration = std::time::Duration::from_secs(610);
+
+#[derive(Default)]
+struct PlannedSince(Option<std::time::Instant>);
+
+impl PlannedSince {
+    fn holds(&mut self, marks: u32, now: std::time::Instant) -> bool {
+        if marks == 0 {
+            self.0 = None;
+            return false;
+        }
+        now.duration_since(*self.0.get_or_insert(now)) < PLANNED_MOST
+    }
+}
+
 /// Starts the thread that watches for stalls, once.
 pub(crate) fn start() {
     static ONCE: std::sync::Once = std::sync::Once::new();
@@ -262,22 +307,42 @@ pub(crate) fn start() {
             let mut last_tick_report = since;
             // Said at the time, and once more at three times it (what
             // moved between the two tells a slow wait from a stuck one).
-            let mut said = 0;
+            let mut said: u32 = 0;
+            let mut checked_s = 0;
+            let mut freeze = freeze::Freeze::default();
+            let mut planned = PlannedSince::default();
             loop {
                 std::thread::sleep(std::time::Duration::from_millis(100));
                 COARSE.store(now_ms(), Relaxed);
                 crate::host::tick();
+                if let Some(text) = NOTICES.get().and_then(|take| take()) {
+                    later(move || tracing::warn!("{text}"));
+                }
                 let now = crate::frame::current();
                 #[cfg(feature = "diagnostics")]
                 ticks::report(&mut last_tick_report, now);
-                if now != frame {
-                    (frame, since, said) = (now, std::time::Instant::now(), 0);
+                if planned.holds(PLANNED.load(Relaxed), std::time::Instant::now()) {
+                    freeze = Default::default();
+                    (frame, since, said, checked_s) = (now, std::time::Instant::now(), 0, 0);
                     continue;
                 }
-                let s = since.elapsed().as_secs();
-                if (said == 0 && s >= after_s()) || (said == 1 && s >= 3 * after_s()) {
-                    said += 1;
+                let ms = since.elapsed().as_millis() as u64;
+                if now != frame {
+                    freeze.ended(frame, ms);
+                    (frame, since, said, checked_s) = (now, std::time::Instant::now(), 0, 0);
+                    continue;
+                }
+                freeze.look(ms);
+                let s = ms / 1000;
+                let report = (said == 0 && s >= after_s()) || (said == 1 && s >= 3 * after_s());
+                said += u32::from(report);
+                if said > 0 && s > checked_s {
+                    checked_s = s;
+                    crate::host::fail_if_removed_in_stall(s, frame);
+                }
+                if report {
                     say(&format!("no frame begun for {s} s (frame {frame})"));
+                    freeze.lasts(frame, ms);
                     if said == 1 {
                         // Dump stacks at the first stall report (20 s default) so we
                         // capture deadlocks before the title's 30 s watchdog kills the
@@ -288,6 +353,37 @@ pub(crate) fn start() {
             }
         });
     });
+}
+
+type Write = Box<dyn FnOnce() + Send>;
+const WRITES: usize = 64;
+static WRITER: std::sync::OnceLock<std::sync::mpsc::SyncSender<Write>> = std::sync::OnceLock::new();
+
+pub(crate) fn later(write: impl FnOnce() + Send + 'static) {
+    if let Some(writer) = WRITER.get() {
+        let _ = writer.try_send(Box::new(write));
+    }
+}
+
+pub(crate) fn start_writer() {
+    if WRITER.get().is_none() {
+        let (send, writes) = std::sync::mpsc::sync_channel::<Write>(WRITES);
+        if std::thread::Builder::new()
+            .name("larp-stall-log".into())
+            .spawn(move || writes.into_iter().for_each(|write| write()))
+            .is_ok()
+        {
+            let _ = WRITER.set(send);
+        }
+    }
+}
+
+static NOTICES: std::sync::OnceLock<fn() -> Option<String>> = std::sync::OnceLock::new();
+
+/// Has the stall thread poll `take` ten times a second and log any notice on
+/// the asynchronous log thread so recovery paths never allocate or lock directly.
+pub fn notices_from(take: fn() -> Option<String>) {
+    let _ = NOTICES.set(take);
 }
 
 /// What prints every thread's stack (`larp_loader::dump_stacks`,

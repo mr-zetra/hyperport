@@ -184,7 +184,8 @@ fn pools(account: &crate::hostmem::Account, used: u64) -> Vec<larp_overlay::Pool
             Pool::RayReconstruction => "Ray Reconstruction",
             Pool::Upload => "Upload",
             Pool::ReadBack => "Readback",
-            Pool::FedHeap | Pool::Diagnostics | Pool::AliasPool => continue,
+            Pool::AliasPool => "Alias pool",
+            Pool::FedHeap | Pool::Diagnostics => continue,
         };
         entries.push(larp_overlay::Pool { name: name.into(), bytes });
         other -= bytes;

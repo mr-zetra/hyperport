@@ -28,7 +28,7 @@
 
 ## Supported Hardware & Features
 
-| Component | Support in Hyperport v0.3.1 |
+| Component | Support in Hyperport v0.3.2 |
 | --- | --- |
 | **CPUs** | **Intel** & **AMD** x64 (`SSE4.2`, `AVX`, `AVX2`, `FMA`, `BMI1`, `BMI2`, Hybrid P/Ring-E topology scheduling, `insertq` thunks, parachute guards, `Mode::Low` D3D12 background scheduling) |
 | **GPUs** | **NVIDIA** (GTX & RTX 20–50), **AMD Radeon** (RDNA 1–4 + Navi 48 DCC & `LARP_JOIN_EDGES`), & **Intel Arc / Xe** (`mesh_rest` + `Ubfe`) |

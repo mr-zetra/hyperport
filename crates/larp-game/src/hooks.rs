@@ -724,6 +724,8 @@ pub struct StreamPager {
     /// `xmem_pager_span_encode(address, size) -> u64`: a read's destination
     /// as a span of pool pages, 0 for none (the read then names the address).
     pub span_encode: Function,
+    /// `0x20CF700(free_bytes)` mip-job free-page clamp target for >2 GiB stream pools.
+    pub mip_job_alloc: Function,
     /// `xmem_readback_item_alloc_dest_q(item) -> i64`, and the title
     /// functions it calls: the format substitution, the blocks of a
     /// dimension, the bits per element, the getter's make and set, whether
@@ -1485,6 +1487,11 @@ const HOOKS: &[Hooks] = &[Hooks {
         free_map: Function { rva: 0x4F8_ED40, entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55], rip_relative: &[] },
         // Four pushes (r14, rsi, rdi, rbx).
         span_encode: Function { rva: 0x4FF_D920, entry: &[0x41, 0x56, 0x56, 0x57, 0x53], rip_relative: &[] },
+        mip_job_alloc: Function {
+            rva: 0x20C_F700,
+            entry: &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x48, 0x89, 0xCF],
+            rip_relative: &[],
+        },
         // Six pushes (r15, r14, rsi, rdi, rbp, rbx).
         readback_dest: Function {
             rva: 0x97_99E0,

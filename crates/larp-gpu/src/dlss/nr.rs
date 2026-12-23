@@ -273,6 +273,7 @@ pub fn clean_exit(code: u32) {
             session.end();
         }
     }
+    crate::ram::end();
 }
 
 pub fn ask(on: Option<bool>) {

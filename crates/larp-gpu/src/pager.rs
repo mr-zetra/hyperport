@@ -219,7 +219,7 @@ fn cached_warm_cap() -> u64 {
             return warm_cap_for(keep_commit(), installed_memory(), Some((headroom, headroom)));
         }
     }
-    if crate::heaps::low_ram() {
+    if crate::heaps::low_ram() || crate::ram::giving() {
         return 0;
     }
     let limit = configured_warm_cap().unwrap_or(u64::MAX);
@@ -308,6 +308,8 @@ struct PendingBatch {
     base: usize,
     arena_gen: u64,
     items: Vec<PendingDecommit>,
+    /// Bytes reclaimed under low-RAM pressure.
+    relief: u64,
     _guard: DecommitGuard,
 }
 
@@ -385,6 +387,10 @@ fn finish_decommits(batch: Option<PendingBatch>) {
     // Record the remaining committed prefix in place. Only a successful
     // whole-block decommit can transfer ownership back to the buddy.
     decommit_items(batch.base, &mut batch.items);
+    if batch.relief != 0 {
+        let left: u64 = batch.items.iter().map(|i| u64::from(i.committed) * PAGE as u64).sum();
+        crate::ram::gave(crate::ram::Source::KeptPages, batch.relief.saturating_sub(left));
+    }
     let mut g = state();
     let Some(st) = g.as_mut().filter(|s| s.arena_gen == batch.arena_gen && s.base == batch.base) else {
         drop(g);
@@ -549,6 +555,112 @@ fn auto_category_target(asked: u64, process_budget: u64, physical: u64, nvidia_w
     (avail / 2).min(3600 << 20) & !0xFFFF
 }
 
+/// Largest free page count `0x20CF700` may store (`i16::MAX`).
+pub const MIP_JOB_FREE_PAGES_MAX: i32 = 0x7FFF;
+const STREAM_POOL_12G_DEFAULT: u64 = 12 << 30;
+const STREAM_POOL_UNLOCK_MAX: u64 = 16 << 30;
+const STREAM_POOL_MIN_VRAM: u64 = 14 << 30;
+
+static MIP_CLAMP_INSTALLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static STREAM_POOL_UNLOCK_APPLIED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn parse_stream_pool_12g(raw: Option<&str>) -> bool {
+    raw.map(str::trim).is_none_or(|v| !matches!(v.to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+}
+
+pub fn stream_pool_12g_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| parse_stream_pool_12g(std::env::var("LARP_STREAM_POOL_12G").ok().as_deref()))
+}
+
+pub fn set_mip_clamp_installed(installed: bool) {
+    MIP_CLAMP_INSTALLED.store(installed, Ordering::Release);
+}
+
+pub fn mip_clamp_installed() -> bool {
+    MIP_CLAMP_INSTALLED.load(Ordering::Acquire)
+}
+
+#[inline]
+pub fn stream_pool_unlock_applied() -> bool {
+    STREAM_POOL_UNLOCK_APPLIED.load(Ordering::Acquire)
+}
+
+#[inline]
+pub fn clamp_mip_job_free_bytes(free_bytes: i64) -> u64 {
+    if free_bytes <= 0 {
+        free_bytes as u64
+    } else {
+        ((free_bytes as u64 >> 16).min(MIP_JOB_FREE_PAGES_MAX as u64)) << 16
+    }
+}
+
+fn resolve_unlocked_stream_budget(asked: u64, own: u64, reserved: u64, physical: u64, clamp: bool) -> Option<u64> {
+    if !clamp || own == 0 || physical < STREAM_POOL_MIN_VRAM {
+        return None;
+    }
+    let mut target = if asked > own {
+        asked.min(STREAM_POOL_UNLOCK_MAX).min(physical * 3 / 4)
+    } else if asked != 0 {
+        return None;
+    } else {
+        STREAM_POOL_12G_DEFAULT.min(physical * 3 / 5)
+    };
+    if reserved > 0 {
+        target = target.min(reserved * 3 / 4);
+    }
+    target &= !0xFFFF;
+    (target > own).then_some(target)
+}
+
+static UNLOCK_FROM: AtomicU64 = AtomicU64::new(0);
+
+fn unlock_stream_pool(reserved: u64) -> bool {
+    if !stream_pool_12g_enabled() {
+        return false;
+    }
+    let asked = ASKED.load(Relaxed) & !0xFFFF;
+    let physical = crate::host::host().map_or(0, |h| h.adapter_memory());
+    if physical < STREAM_POOL_MIN_VRAM
+        || (crate::vendor::runs_under_wine() && crate::vendor::nvidia())
+    {
+        return false;
+    }
+    let t = title();
+    // SAFETY: init is paused and the title's pool budget is live.
+    let own = unsafe { (t.budget as *const u64).read_volatile() };
+    let clamp = mip_clamp_installed();
+    if !clamp {
+        return false;
+    }
+    let Some(target) = resolve_unlocked_stream_budget(asked, own, reserved, physical, clamp) else {
+        return false;
+    };
+    let mut categories = [[0u64; 2]; CATEGORIES];
+    if t.categories != 0 {
+        for (i, c) in categories.iter_mut().enumerate() {
+            let at = (t.categories + i * 8) as *mut u64;
+            // SAFETY: live category budgets in title image during init.
+            unsafe {
+                c[0] = at.read_volatile();
+                c[1] = ((u128::from(c[0]) * u128::from(target) / u128::from(own)) as u64) & !0xFFFF;
+                at.write_volatile(c[1]);
+            }
+        }
+    }
+    // SAFETY: live pool budget in title image during init.
+    unsafe { (t.budget as *mut u64).write_volatile(target) };
+    UNLOCK_FROM.store(own, Relaxed);
+    STREAM_POOL_UNLOCK_APPLIED.store(true, Ordering::Release);
+    tracing::info!(
+        "streamed memory: pool budget unlocked from {} MB to {} MB (LARP_STREAM_POOL_12G, card {} MB)",
+        own >> 20,
+        target >> 20,
+        physical >> 20,
+    );
+    true
+}
+
 /// [`auto_category_target`]'s most on a discrete NVIDIA card under Wine.
 const NVIDIA_WINE_MOST: u64 = 3000 << 20;
 
@@ -575,10 +687,11 @@ fn lower_categories() {
     let requested = ASKED.load(Relaxed) & !0xFFFF;
     let source = if requested != 0 { "--stream-budget" } else { "auto for this card's memory" };
     let physical = crate::host::host().map_or(0, |h| h.adapter_memory());
+    let uma = crate::host::host().and_then(|h| h.uma_classification()) == Some(true);
     let process = crate::cardmem::figures().map_or(0, |f| f.budget);
-    // Apply PR #746 only to a discrete NVIDIA adapter under Wine.
     let nvidia_wine = physical != 0 && crate::vendor::policy().limit_pager_budget;
-    let asked = auto_category_target(requested, process, physical, nvidia_wine);
+    let effective_vram = if uma && process != 0 { process } else { physical };
+    let asked = auto_category_target(requested, process, effective_vram, nvidia_wine);
     if asked == 0 {
         return;
     }
@@ -700,8 +813,11 @@ pub fn open(base: usize, len: usize) {
         ARENA.publish(base, len);
     }
     drop(lifecycle);
-    lower_categories();
-    elastic_arm(pages as u64 * PAGE as u64);
+    let reserved = pages as u64 * PAGE as u64;
+    if !unlock_stream_pool(reserved) {
+        lower_categories();
+    }
+    elastic_arm(reserved);
     tracing::debug!(
         base = format_args!("{base:#x}"),
         len = format_args!("{:#x}", pages as usize * PAGE),
@@ -984,7 +1100,8 @@ fn state() -> std::sync::MutexGuard<'static, Option<State>> {
     STATE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Skip a busy pager on the host's low-RAM sweep and stage at most 16 calls.
+/// Reclaims kept streaming pages on a background worker while the host is under
+/// low-RAM pressure so decommits never stall the present thread.
 pub(crate) fn reclaim_kept() {
     let pending = {
         let Ok(mut guard) = STATE.try_lock() else { return };
@@ -998,7 +1115,11 @@ pub(crate) fn reclaim_kept() {
         st.trim_tails(0, 16usize.saturating_sub(st.pending_decommits.len()));
         st.take_pending_up_to(16)
     };
-    finish_decommits(pending);
+    let Some(mut batch) = pending else { return };
+    if crate::ram::giving() {
+        batch.relief = batch.items.iter().map(|i| u64::from(i.committed) * PAGE as u64).sum();
+    }
+    finish_decommits(Some(batch));
 }
 
 impl Drop for State {
@@ -1087,6 +1208,7 @@ impl State {
             base: self.base,
             arena_gen: self.arena_gen,
             items,
+            relief: 0,
             _guard: DecommitGuard::acquire(),
         })
     }
