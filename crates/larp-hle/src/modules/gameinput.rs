@@ -384,20 +384,49 @@ fn with_keys(pad: PadState, keys: &PadState) -> PadState {
     }
 }
 
-/// The performance panel's key, F9 (`larp_gpu::overlay::perf`), the performance
+static PERF_KEY: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0x78);
+static FIRST_PERSON_KEY: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0x76);
+
+pub(crate) fn menu_key() -> u8 {
+    larp_gpu::overlay::advisor::menu_key()
+}
+
+pub(crate) fn set_menu_key(vk: u8) {
+    larp_gpu::overlay::advisor::set_menu_key(vk);
+}
+
+pub(crate) fn set_first_person_key(vk: u8) {
+    FIRST_PERSON_KEY.store(vk, Ordering::Relaxed);
+}
+
+pub(crate) fn set_perf_key(vk: u8) {
+    larp_gpu::overlay::advisor::set_dismiss_overridden(vk == 0x7A);
+    PERF_KEY.store(vk, Ordering::Relaxed);
+}
+
+/// The performance panel's key (`PERF_KEY`, F9 by default), the performance
 /// advisor dismiss/toggle key F11 (`larp_gpu::overlay::advisor::hotkey`), and the
-/// user-bound full-resolution screenshot hotkey (`Screenshot`, `F3` by default):
-/// the title is not given F9 or Screenshot, and F11 is only taken when the advisor
-/// handles it.
-fn perf_key(mut keys: Vec<KeyState>) -> Vec<KeyState> {
-    const F9: u8 = 0x78;
+/// user-bound full-resolution screenshot hotkey (`Screenshot`, `F3` by default).
+fn perf_key(keys: Vec<KeyState>) -> Vec<KeyState> {
+    perf_key_with(keys, crate::settings::cycle_overlay)
+}
+
+fn perf_key_with(mut keys: Vec<KeyState>, toggle: impl FnOnce()) -> Vec<KeyState> {
     const F11: u8 = 0x7A;
-    let held = keys.iter().any(|k| k.virtual_key == F9);
-    larp_gpu::overlay::perf::key(held);
-    keys.retain(|k| k.virtual_key != F9);
+    let key = PERF_KEY.load(Ordering::Relaxed);
+    static PREV_KEY_HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let menu_tab_key = mnk::menu_open() && matches!(key, 0x21 | 0x22);
+    let key_down =
+        key != 0 && !mnk::capturing_rebind() && !menu_tab_key && keys.iter().any(|k| k.virtual_key == key);
+    if PREV_KEY_HELD.swap(key_down, Ordering::Relaxed) != key_down && key_down {
+        toggle();
+    }
+    if key != 0 && !mnk::capturing_rebind() && !menu_tab_key {
+        keys.retain(|k| k.virtual_key != key);
+    }
 
     static F11_HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    let f11_down = keys.iter().any(|k| k.virtual_key == F11);
+    let f11_down = key != F11 && keys.iter().any(|k| k.virtual_key == F11);
     if F11_HELD.swap(f11_down, Ordering::Relaxed) != f11_down
         && f11_down
         && larp_gpu::overlay::advisor::hotkey()
@@ -455,10 +484,11 @@ fn menu_chord(pads: &[Option<PadState>; PADS], hid: Option<PadState>) -> bool {
 /// Menu inputs held on the host's pads (joined) and keyboard.
 fn menu_held(pad: &PadState, keys: &[KeyState], back: u32, chord: bool) -> u32 {
     use crate::settings as menu;
-    // Virtual keys: F10, F7, the arrows, Enter, Escape, Delete, Page Up, Page Down.
-    const KEYS: [(u8, u32); 11] = [
-        (0x79, menu::TOGGLE),
-        (0x76, menu::FIRST_PERSON),
+    let alt = keys.iter().any(|k| is_alt(k.virtual_key));
+    let toggle = menu_key();
+    let keys_table = [
+        (if alt && toggle == 0x73 { 0 } else { toggle }, menu::TOGGLE),
+        (FIRST_PERSON_KEY.load(Ordering::Relaxed), menu::FIRST_PERSON),
         (0x26, menu::UP),
         (0x28, menu::DOWN),
         (0x25, menu::LEFT),
@@ -479,12 +509,11 @@ fn menu_held(pad: &PadState, keys: &[KeyState], back: u32, chord: bool) -> u32 {
         (LEFT_SHOULDER, menu::PREV_PAGE),
         (RIGHT_SHOULDER, menu::NEXT_PAGE),
     ];
-    let mut held = KEYS
+    let mut held = keys_table
         .iter()
-        .filter(|(vk, _)| keys.iter().any(|k| k.virtual_key == *vk))
+        .filter(|&&(vk, _)| vk != 0 && keys.iter().any(|k| k.virtual_key == vk))
         .fold(0, |all, (_, action)| all | action);
     thread_local! { static FULLSCREEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
-    let alt = keys.iter().any(|k| is_alt(k.virtual_key));
     FULLSCREEN.set(held & menu::CONFIRM != 0 && (alt || FULLSCREEN.get()));
     if FULLSCREEN.get() {
         held &= !menu::CONFIRM;
@@ -625,7 +654,10 @@ fn menu_back_sources_remain_distinct() {
 // B is joined across devices. Leave it down if any visible source is a
 // fresh press, including a script sharing slot zero with a physical pad.
 fn filter_menu_input(pad: &mut PadState, keys: &mut Vec<KeyState>, back: u32, closing: u32) {
-    keys.retain(|key| key.virtual_key != 0x76 && !mnk::closing_key(key.virtual_key, closing));
+    keys.retain(|key| {
+        key.virtual_key != FIRST_PERSON_KEY.load(Ordering::Relaxed)
+            && !mnk::closing_key(key.virtual_key, closing)
+    });
     if back != 0 && back & !closing == 0 {
         pad.buttons &= !B;
     }

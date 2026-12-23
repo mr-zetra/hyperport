@@ -128,6 +128,17 @@ pub(crate) fn wake() {
     }
 }
 
+/// Immediately releases empty GPU heaps and sweeps owned slab caches during an
+/// upscaler or frame generator switch to keep transient VRAM spikes minimal.
+pub(crate) fn trim_now_for_switch() {
+    if !on() {
+        return;
+    }
+    let mut live = Live;
+    live.release_empty_heaps(Tier::Over);
+    live.sweep();
+}
+
 fn since_start_ms() -> u64 {
     static START: LazyLock<Instant> = LazyLock::new(Instant::now);
     START.elapsed().as_millis() as u64

@@ -520,13 +520,15 @@ struct DeferredBytes<'a> {
     bytes: u64,
 }
 
+/// `card_short` and `card`: only the card's own pressure refuses. Low RAM is
+/// no reason to destroy a heap on the calling thread.
 fn reserve_release(
     pending: &AtomicU64,
     bytes: u64,
-    upload_limit: usize,
+    card_short: bool,
     card: Option<crate::cardmem::Figures>,
 ) -> Option<DeferredBytes<'_>> {
-    if upload_limit < UPLOAD_LIMIT || card.is_some_and(|f| f.budget != 0 && f.used >= f.target()) {
+    if card_short || card.is_some_and(|f| f.budget != 0 && f.used >= f.target()) {
         return None;
     }
     pending.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
@@ -543,7 +545,7 @@ impl Drop for DeferredBytes<'_> {
 
 struct ReleaseBatch {
     heaps: Vec<(Kind, Heap)>,
-    reservation: Option<DeferredBytes<'static>>,
+    _reservation: Option<DeferredBytes<'static>>,
     relief: bool,
 }
 
@@ -586,9 +588,10 @@ fn reaper() -> Option<&'static std::sync::mpsc::SyncSender<ReleaseBatch>> {
 /// only while there is headroom. Every fallback drops the batch off-lock.
 fn retire_heaps(heaps: Vec<(Kind, Heap)>) {
     let bytes = heaps.iter().map(|(_, heap)| heap.size).sum();
-    let reservation = reserve_release(&PENDING_RELEASE, bytes, UPLOAD_SPARES.load(Ordering::Relaxed), crate::cardmem::figures());
+    let reservation =
+        reserve_release(&PENDING_RELEASE, bytes, CARD_SHORT.load(Ordering::Relaxed), crate::cardmem::figures());
     let deferred = reservation.is_some();
-    let batch = ReleaseBatch { heaps, reservation, relief: false };
+    let batch = ReleaseBatch { heaps, _reservation: reservation, relief: false };
     if deferred && let Some(tx) = reaper() {
         let _ = tx.try_send(batch);
     }
@@ -601,8 +604,8 @@ fn defer_heap(kind: Kind, heap: Heap, relief: bool) -> Option<Heap> {
         REFUSED[kind as usize].store(true, Ordering::Relaxed);
         Some(heap)
     };
-    let Some(reservation) = reserve_release(&PENDING_RELEASE, heap.size, UPLOAD_LIMIT, None) else { return refused(heap) };
-    let batch = ReleaseBatch { heaps: vec![(kind, heap)], reservation: Some(reservation), relief };
+    let Some(reservation) = reserve_release(&PENDING_RELEASE, heap.size, false, None) else { return refused(heap) };
+    let batch = ReleaseBatch { heaps: vec![(kind, heap)], _reservation: Some(reservation), relief };
     use std::sync::mpsc::TrySendError::{Disconnected, Full};
     match tx.try_send(batch) {
         Ok(()) => None,
@@ -897,7 +900,7 @@ pub(crate) fn trim_idle_card_spare() {
             let bytes = heap.size;
             // Keep hostmem charged through destruction. On refusal remove
             // the heap before ReleaseBatch::drop can uncharge or destroy it.
-            let batch = ReleaseBatch { heaps: vec![(kind, heap)], reservation: None, relief: false };
+            let batch = ReleaseBatch { heaps: vec![(kind, heap)], _reservation: None, relief: false };
             queue.offer(batch, bytes).map(|mut back| back.heaps.pop().unwrap().1)
         });
     }
@@ -1017,7 +1020,7 @@ mod tests {
     #[test]
     fn deferred_release_charges_batches_through_destruction_and_never_exceeds_256_mib() {
         let pending = AtomicU64::new(0);
-        let reserve = |bytes| reserve_release(&pending, bytes, UPLOAD_LIMIT, None);
+        let reserve = |bytes| reserve_release(&pending, bytes, false, None);
         let in_driver = reserve(HEAP).unwrap();
         let queued = reserve(4 * SMALL_CARD_HEAP).unwrap();
         assert_eq!(pending.load(Ordering::Relaxed), 256 << 20);
@@ -1035,14 +1038,12 @@ mod tests {
         use crate::cardmem::Figures;
         let pending = AtomicU64::new(0);
         let f = Figures { budget: 8 << 30, system: 12 << 30, used: 0 };
-        let reserve = |limit, used| reserve_release(&pending, HEAP, limit, Some(Figures { used, ..f }));
-        assert!(reserve(UPLOAD_LIMIT, f.target() - 1).is_some());
+        let reserve = |short, used| reserve_release(&pending, HEAP, short, Some(Figures { used, ..f }));
+        assert!(reserve(false, f.target() - 1).is_some());
         for used in [f.target(), f.budget, f.budget + 1] {
-            assert!(reserve(UPLOAD_LIMIT, used).is_none());
+            assert!(reserve(false, used).is_none());
         }
-        for limit in [0, 1] {
-            assert!(reserve(limit, 0).is_none());
-        }
+        assert!(reserve(true, 0).is_none());
         assert_eq!(pending.load(Ordering::Relaxed), 0);
     }
 

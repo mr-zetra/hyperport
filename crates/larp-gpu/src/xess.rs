@@ -477,7 +477,7 @@ pub(crate) fn create(desc: *const u8) -> (Context, u32) {
     let predicted = init_flags(flags, flags & FFX_AUTO_EXPOSURE == 0);
     let started = std::time::Instant::now();
     // SAFETY: a context the runtime made, no pipeline library.
-    let built = unsafe { (api.build)(handle, std::ptr::null_mut(), true, predicted) };
+    let built = unsafe { (api.build)(handle, std::ptr::null_mut(), false, predicted) };
     tracing::info!(
         flags = format_args!("{flags:#x}"),
         max_render = format_args!("{}x{}", max_render[0], max_render[1]),

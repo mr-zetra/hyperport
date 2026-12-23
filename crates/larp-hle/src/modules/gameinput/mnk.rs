@@ -38,7 +38,7 @@ pub(crate) static CLOSING_INPUTS: AtomicU32 = AtomicU32::new(0);
 
 pub(crate) fn closing_key(vk: u8, closing: u32) -> bool {
     match vk {
-        0x79 => closing & crate::settings::TOGGLE != 0,
+        _ if vk == super::menu_key() => closing & crate::settings::TOGGLE != 0,
         0x1b => closing & crate::settings::BACK != 0,
         _ => false,
     }

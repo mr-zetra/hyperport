@@ -150,11 +150,17 @@ static ASKED_GENERATOR: AtomicU32 = AtomicU32::new(0);
 /// Set once `ask` or `ask_generator` has been called from loaded/live settings.
 static SETTINGS_SEEN: AtomicBool = AtomicBool::new(false);
 
-/// Settings are loaded before the gameplay device is created. Only Auto
-/// and DLSS can use Streamline for the initial frame generation request.
+/// Settings are loaded before the gameplay device is created. Keep Streamline
+/// available unless XeSS frame generation or `LARP_SL_PRELOAD=0` opted out,
+/// so switching `Off` / `FSR` -> `DLSS` live in F10 works without a restart.
 pub(crate) fn dlss_asked_at_start() -> bool {
-    matches!(ASKED_GENERATOR.load(Relaxed), 0 | 1)
-        && (ASKED.load(Relaxed) != 0 || ASKED_GENERATOR.load(Relaxed) == 1)
+    if std::env::var("LARP_SL_PRELOAD").as_deref().map(str::trim) == Ok("0") {
+        return false;
+    }
+    if crate::streamline::preload_requested() {
+        return true;
+    }
+    ASKED.load(Relaxed) != 0 || matches!(ASKED_GENERATOR.load(Relaxed), 0 | 1 | 2)
 }
 
 /// [`prepare`]'s findings by generator: the most frames it generates to one
@@ -1372,6 +1378,12 @@ fn retire_completed<T>(holds: &mut Vec<(u64, T)>, finished: Finished) {
     holds.retain(|(target, _)| *target > finished.0);
 }
 
+// An inactive presenter can still have tag lists in flight. Take the
+// whole pool after the last submission so the caller can drop it unlocked.
+fn take_stopped_lists<T>(finished: u64, sent: u64, lists: &mut Vec<T>) -> Option<Vec<T>> {
+    (finished >= sent).then(|| std::mem::take(lists))
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum ResizeError {
     Removed(usize),
@@ -2115,14 +2127,28 @@ pub(crate) fn present(
         if running() == Some(Generator::Fsr) {
             switch(&mut fsr, host, swap_chain, (window, format), (Generator::Fsr, 0));
         }
-        drop_finished(&mut fsr);
+        let finished = if fsr.as_mut().is_some_and(|p| p.reap() >= p.sent) {
+            fsr.take()
+        } else {
+            None
+        };
+        drop(fsr);
+        drop(finished);
     }
-    if next != Some(Generator::Dlss)
-        && let Some(side) = held(&SL_SIDE).as_mut()
-        && (!side.retiring.is_empty() || side.pictures.is_some() || side.stretched.is_some() || side.warp_field.is_some())
-        && side.reap() >= side.sent
-    {
-        side.release_images();
+    if next != Some(Generator::Dlss) {
+        let mut dlss = held(&SL_SIDE);
+        if let Some(side) = dlss.as_mut()
+            && (!side.lists.is_empty()
+                || !side.retiring.is_empty()
+                || side.pictures.is_some()
+                || side.stretched.is_some()
+                || side.warp_field.is_some())
+            && let Some(lists) = take_stopped_lists(side.reap(), side.sent, &mut side.lists)
+        {
+            side.release_images();
+            drop(dlss);
+            drop(lists);
+        }
     }
     if next.is_none() {
         clean_idle_inputs();
@@ -4128,6 +4154,26 @@ mod tests {
         );
         assert_eq!(sleeps, [200, 50]);
         assert_eq!(done, Ok([Finished(7); 2]));
+    }
+
+    #[test]
+    fn stopped_dlss_lists_wait_for_the_last_signal() {
+        use super::{completion, take_stopped_lists};
+        let mut lists = vec![Arc::new(1), Arc::new(2)];
+        let refs = [Arc::downgrade(&lists[0]), Arc::downgrade(&lists[1])];
+        for value in [0, 1, u64::MAX] {
+            assert!(
+                completion(value)
+                    .and_then(|done| take_stopped_lists(done.0, 2, &mut lists))
+                    .is_none()
+            );
+            assert_eq!(lists.len(), 2);
+        }
+        let detached = take_stopped_lists(completion(2).unwrap().0, 2, &mut lists).unwrap();
+        assert!(lists.is_empty());
+        assert!(refs.iter().all(|r| r.upgrade().is_some()));
+        drop(detached);
+        assert!(refs.iter().all(|r| r.upgrade().is_none()));
     }
 
     #[test]

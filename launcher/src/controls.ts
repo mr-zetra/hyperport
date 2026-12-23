@@ -202,6 +202,12 @@ export const launchFields: LaunchFieldMeta[] = [
     control: 'toggle',
   },
   {
+    key: 'steadierSound',
+    label: 'Steadier Sound',
+    description: 'Decodes audio up to 150 ms ahead and enables Windows Pro Audio MMCSS scheduling to prevent crackling. Custom env overrides take priority.',
+    control: 'toggle',
+  },
+  {
     key: 'weatherFix',
     label: 'Dynamic Weather Fix (Experimental)',
     description: 'Requires HYPERPORT_FORCE_WEATHER_FIX=1. Left disabled by default to prevent 0x887A0006 GPU hangs.',
@@ -497,8 +503,12 @@ export const graphicsTabFields: string[] = [
   'gamma',
   'first_person',
   'first_person_fov',
+  'first_person_key',
   'perfOverlay',
+  'perf_overlay',
   'panel_scale',
+  'panel_key',
+  'menu_key',
   'perf_alerts',
   'hidePipelineBanner',
 ]
@@ -544,7 +554,7 @@ export const upscalingTabFields: string[] = [
 ]
 
 /** Game & everyday paths tab (launch preference + core user directories). */
-export const gameTabLaunchFields: string[] = ['gameLanguage', 'virtualMemory', 'discordRpc', 'autoMinimize', 'skipIntro', 'weatherFix', 'rainFix', 'rain_fix']
+export const gameTabLaunchFields: string[] = ['gameLanguage', 'virtualMemory', 'discordRpc', 'autoMinimize', 'skipIntro', 'steadierSound', 'weatherFix', 'rainFix', 'rain_fix']
 export const gameTabPathKeys: (keyof Paths)[] = ['gameDir', 'larpExe', 'dataDir', 'cacheDir', 'bindings']
 
 /** Advanced tuning fields moved cleanly out of everyday tabs. */
@@ -640,6 +650,11 @@ export const segmentedTitleControls: Record<string, SegmentedOption[]> = {
     { value: 'auto', label: 'Auto', matches: ['default', 'auto'] },
     { value: 'always', label: 'Always' },
     { value: 'off', label: 'Off' },
+  ],
+  perf_overlay: [
+    { value: 'off', label: 'Off', matches: ['default', 'off'] },
+    { value: 'simple', label: 'Simple' },
+    { value: 'full', label: 'Full' },
   ],
   frame_rate: [
     { value: 'default', label: 'Auto' },

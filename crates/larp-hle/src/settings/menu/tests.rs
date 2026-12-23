@@ -40,6 +40,7 @@ fn open_menu() -> State {
         manager: None,
         live: false,
         applied: false,
+        applied_draw: None,
         disk_stamp: None,
     }
 }

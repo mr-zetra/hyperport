@@ -101,8 +101,12 @@ pub enum Target {
     CrowdDensity,
     /// Live road & parked vehicle traffic density multiplier (`larp_hle::population`).
     TrafficDensity,
+    /// Performance overlay mode (`larp_gpu::overlay::perf`): off, simple, or full.
+    PerfOverlay,
     /// F9 performance overlay size relative to the monitor's text scale.
     PanelScale,
+    /// Host virtual key for a shortcut (`menu_key`, `panel_key`, `first_person_key`). Zero disables it.
+    PanelKey(&'static str),
     /// Live override of the launcher rain fix. Default follows LARP_RAIN_FIX.
     RainFix,
     /// Auto warns when VRAM, memory or shader compiling lowers FPS.
@@ -154,6 +158,8 @@ impl Target {
             Target::RainFix => Some("launcher"),
             Target::PerfAlerts => Some("auto"),
             Target::StickCurve(_) => Some("linear"),
+            Target::PanelKey(default) => Some(default),
+            Target::PerfOverlay => Some("off"),
             Target::DrawScale
             | Target::CrowdDensity
             | Target::TrafficDensity
@@ -194,6 +200,8 @@ impl Target {
             | Target::CrowdDensity
             | Target::TrafficDensity
             | Target::PanelScale
+            | Target::PanelKey(_)
+            | Target::PerfOverlay
             | Target::RainFix
             | Target::PerfAlerts
             | Target::StickSensitivity(_)
@@ -352,6 +360,31 @@ impl Setting {
             || (self.target == Target::UpscalerScale && value.eq_ignore_ascii_case("auto"))
     }
 
+    pub fn choice_index(&self, value: &str) -> Option<usize> {
+        let value = if matches!(self.target, Target::PanelKey(_)) {
+            match value.to_ascii_lowercase().as_str() {
+                "none" | "disabled" => "off",
+                "ins" => "insert",
+                "pgup" | "page up" => "pageup",
+                "pgdn" | "page down" => "pagedown",
+                "scrlk" | "scroll lock" => "scrolllock",
+                "prtsc" | "print screen" => "printscreen",
+                _ => value,
+            }
+        } else {
+            value
+        };
+        self.choices
+            .iter()
+            .position(|c| c.text.eq_ignore_ascii_case(value))
+            .or_else(|| {
+                let number = value.parse::<f64>().ok()?;
+                self.choices
+                    .iter()
+                    .position(|c| (c.value - number).abs() < 1e-4)
+            })
+    }
+
     /// Omitted from F10 and its generated settings.ini template. The launcher can opt in.
     /// None is now: Reflex 2 Frame Warp is listed in F10 with its reach.
     pub const fn ini_only(&self) -> bool {
@@ -403,6 +436,29 @@ const DRAW_SCALE: &[Choice] = &[
     c("100%", 1.0),
     c("125%", 1.25),
     c("150%", 1.50),
+];
+// Reserve F10 for menu recovery on the performance overlay key.
+const PANEL_KEYS: &[Choice] = &[
+    c("f1", 0x70 as f64),
+    c("f2", 0x71 as f64),
+    c("f3", 0x72 as f64),
+    c("f4", 0x73 as f64),
+    c("f5", 0x74 as f64),
+    c("f6", 0x75 as f64),
+    c("f7", 0x76 as f64),
+    c("f8", 0x77 as f64),
+    c("f9", 0x78 as f64),
+    c("f11", 0x7A as f64),
+    c("f12", 0x7B as f64),
+    c("insert", 0x2D as f64),
+    c("home", 0x24 as f64),
+    c("end", 0x23 as f64),
+    c("pageup", 0x21 as f64),
+    c("pagedown", 0x22 as f64),
+    c("pause", 0x13 as f64),
+    c("scrolllock", 0x91 as f64),
+    c("printscreen", 0x2C as f64),
+    c("off", 0x00 as f64),
 ];
 const PANEL_SCALES: &[Choice] = &[
     c("75%", 0.75),
@@ -1017,10 +1073,50 @@ pub const SETTINGS: &[Setting] = &[
         env: None,
     },
     Setting {
+        key: "menu_key",
+        page: Page::Picture,
+        label: "Settings menu key",
+        about: "Open or close settings. Reset to restore F10.",
+        target: Target::PanelKey("f10"),
+        choices: &[PANEL_KEYS[0], PANEL_KEYS[1], PANEL_KEYS[2], PANEL_KEYS[3], c("f10", 121.0)],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "first_person_key",
+        page: Page::Picture,
+        label: "First-person key",
+        about: "Choose Off to free F7 for another action.",
+        target: Target::PanelKey("f7"),
+        choices: &[c("f7", 118.0), c("off", 0.0)],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "perf_overlay",
+        page: Page::Picture,
+        label: "Performance overlay",
+        about: "Show a compact frame rate display or detailed performance statistics.",
+        target: Target::PerfOverlay,
+        choices: &[c("off", 0.0), c("simple", 1.0), c("full", 2.0)],
+        when: When::Now,
+        env: Some("LARP_PERF_OVERLAY"),
+    },
+    Setting {
+        key: "panel_key",
+        page: Page::Picture,
+        label: "Performance overlay key",
+        about: "Cycle the performance overlay between Off, Simple and Full. Choose Off to disable the shortcut.",
+        target: Target::PanelKey("f9"),
+        choices: PANEL_KEYS,
+        when: When::Now,
+        env: Some("LARP_PANEL_KEY"),
+    },
+    Setting {
         key: "panel_scale",
         page: Page::Picture,
         label: "Performance overlay size",
-        about: "Resize the F9 performance overlay and its text. Large sizes shrink to fit the screen.",
+        about: "Resize the performance overlay and its text. Large sizes shrink to fit the screen.",
         target: Target::PanelScale,
         choices: PANEL_SCALES,
         when: When::Now,

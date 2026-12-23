@@ -276,14 +276,20 @@ options! {
             .slider().when(|v| v("first_person") > 0.0),
     }
     OVERLAYS("Overlays") {
+        "menu_key" => row("Settings menu key", "Open or close settings. Reset to restore F10."),
+        "first_person_key" => row("First-person key", "Choose Off to free F7 for another action."),
+        "perf_overlay" => row("Performance overlay",
+            "Show a compact frame rate display or detailed performance statistics."),
+        "panel_key" => row("Performance overlay key",
+            "Cycle the performance overlay between Off, Simple and Full. Choose Off to disable the shortcut."),
         "panel_scale" => row("Performance overlay size",
-            "Size of the F9 overlay. Large sizes shrink to fit your screen.").slider(),
+            "Size of the performance overlay. Large sizes shrink to fit your screen.").slider(),
         "panel_position" => row("Performance overlay position",
-            "Choose which corner of the screen shows F9."),
+            "Choose which corner of the screen shows the performance overlay."),
         "menu_scale" => row("Settings menu size",
-            "Resize the F10 menu and its text. The menu stays centered.").slider(),
+            "Resize the settings menu and its text. The menu stays centered.").slider(),
         "overlay_opacity" => row("Overlay opacity",
-            "Lower values show more of the game behind F9, F10 and notices. Text stays solid.").slider(),
+            "Lower values show more of the game behind the performance overlay, settings and notices. Text stays solid.").slider(),
         "perf_alerts" => row("Performance alerts",
             "Auto warns you when VRAM, memory or shader compilation lowers your FPS. \
              Always shows what is holding your FPS back at the top of the screen."),
@@ -457,6 +463,15 @@ pub(super) fn words(key: &str) -> Words {
 
 pub(super) fn choice(key: &str, text: &'static str) -> Cow<'static, str> {
     Cow::Borrowed(match (key, text) {
+        ("panel_key", "pageup") => "Page Up",
+        ("panel_key", "pagedown") => "Page Down",
+        ("panel_key", "scrolllock") => "Scroll Lock",
+        ("panel_key", "printscreen") => "Print Screen",
+        ("panel_key" | "menu_key" | "first_person_key", name) => {
+            let mut label = name.to_owned();
+            label[..1].make_ascii_uppercase();
+            return label.into();
+        }
         ("panel_position", "top-left") => "Top left",
         ("panel_position", "top-right") => "Top right",
         ("panel_position", "bottom-left") => "Bottom left",
@@ -487,6 +502,7 @@ pub(super) fn choice(key: &str, text: &'static str) -> Cow<'static, str> {
         (_, "sharp") => "Sharp",
         (_, "soft") => "Soft",
         (_, "boost") => "Boost",
+        (_, "simple") => "Simple",
         (_, "full") => "Full",
         (_, "native") => "Native",
         (_, "ultra quality") => "Ultra quality",
@@ -521,6 +537,9 @@ pub(super) fn kind(def: &Setting) -> Kind {
 
 pub(super) fn order(def: &Setting) -> Vec<usize> {
     let mut indices: Vec<_> = (0..def.choices.len()).collect();
+    if matches!(def.key, "panel_key" | "menu_key" | "first_person_key") {
+        return indices;
+    }
     indices.sort_unstable_by(|&a, &b| def.choices[a].value.total_cmp(&def.choices[b].value));
     if entry(def.key).is_some_and(|e| e.descending) {
         indices.reverse();

@@ -191,15 +191,20 @@ fn dlss_fg_runtime(
     let multiplier = saved.get("frame_generation").map(String::as_str).unwrap_or("off");
     let wants_dlss =
         matches!(multiplier, "2x" | "3x" | "4x" | "5x" | "6x") && matches!(generator, DEFAULT | "dlss");
-    let dlss_candidate = wants_dlss || (generator == "dlss" && multiplier == "off");
+    let dlss_candidate =
+        wants_dlss || (matches!(generator, DEFAULT | "dlss" | "fsr") && multiplier == "off") || generator == "fsr";
     match nvidia_arch {
         Some("turing" | "ampere") if int8 => DlssFg::Int8,
         Some("turing" | "ampere") if launch.use_mfg_unlocker && dlss_candidate => DlssFg::Unlocker,
-        // Ada runs 2x natively through Streamline without loading the plugin; 3x-6x or deferred Off->MFG loads Unlocker.
-        Some("ada") if launch.use_mfg_unlocker && dlss_candidate && multiplier != "2x" => DlssFg::Unlocker,
-        // Blackwell runs 2x-4x natively through Streamline; 5x-6x requires Unlocker.
+        // Ada runs 2x natively through Streamline without loading the plugin; 3x-6x or deferred Off/FSR->MFG loads Unlocker.
+        Some("ada") if launch.use_mfg_unlocker && dlss_candidate && !(generator == "dlss" && multiplier == "2x") => {
+            DlssFg::Unlocker
+        }
+        // Blackwell runs 2x-4x natively through Streamline; 5x-6x or deferred Off/FSR->MFG loads Unlocker for live 5x/6x switches.
         Some("blackwell")
-            if launch.use_mfg_unlocker && wants_dlss && matches!(multiplier, "5x" | "6x") =>
+            if launch.use_mfg_unlocker
+                && (generator == "fsr"
+                    || (matches!(generator, DEFAULT | "dlss") && matches!(multiplier, "5x" | "6x" | "off"))) =>
         {
             DlssFg::Unlocker
         }
@@ -293,6 +298,7 @@ const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_XESS_PATH",
     "LARP_XESS_FG_PATH",
     "LARP_STREAMLINE_DIR",
+    "LARP_SL_PRELOAD",
     "LARP_MNK_BINDINGS",
     "LARP_OVERLAY_THEME",
     "LARP_XESS_FG",
@@ -341,6 +347,18 @@ const MANAGED_LARP_ENV_KEYS: &[&str] = &[
 /// A `LARP_*` variable (its name in upper case) the launcher owns: cleared before each launch
 /// so a value from an earlier run or the launcher's own environment cannot leak into this one.
 /// Any other `LARP_*` variable is a user's diagnostic or tuning override and passes through.
+fn apply_steadier_sound(child: &mut Command, kind: Kind, launch: &config::LaunchOptions) {
+    if kind != Kind::Play || !launch.steadier_sound {
+        return;
+    }
+    for (key, value) in [("LARP_AUDIO_BUFFER_MS", "150"), ("LARP_AUDIO_MMCSS", "1")] {
+        let configured = child.get_envs().any(|(name, _)| name.eq_ignore_ascii_case(key));
+        if !configured && std::env::var_os(key).is_none() {
+            child.env(key, value);
+        }
+    }
+}
+
 fn is_managed_larp_env(upper_name: &str) -> bool {
     MANAGED_LARP_ENV_KEYS.contains(&upper_name)
         || SETTINGS
@@ -543,6 +561,12 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     } else if runtime == DlssFg::Int8 {
         child.env("LARP_DLSS_INT8_FG", "1");
     }
+    if streamline_dir.is_some()
+        && xess_fg_mult.is_none()
+        && saved_settings.get("frame_generator").map(String::as_str) != Some("xess")
+    {
+        child.env("LARP_SL_PRELOAD", "1");
+    }
     let display = crate::hardware::primary_display();
     let output_res = if launch.resolution != DEFAULT {
         Some(launch.resolution.as_str())
@@ -593,11 +617,13 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
             "LARP_LAZY_PIPELINES",
             if launch.lazy_pipelines { "1" } else { "0" },
         )
-        .env(
-            "LARP_PERF_OVERLAY",
-            if launch.perf_overlay { "1" } else { "0" },
-        )
         .env("LARP_ULTRAWIDE", if launch.ultrawide { "1" } else { "0" });
+    if launch.perf_overlay {
+        child.env("LARP_PERF_OVERLAY", "1");
+    } else {
+        child.env_remove("LARP_PERF_OVERLAY");
+    }
+    apply_steadier_sound(&mut child, kind, launch);
     if launch.hide_pipeline_banner {
         child.env("LARP_HIDE_PIPELINE_BANNER", "1");
     }
@@ -1701,6 +1727,10 @@ mod tests {
         assert_eq!(dlss_fg_runtime(&launch, true, &saved, None, Some("ada")), DlssFg::Unlocker);
         saved.insert("frame_generation".into(), "5x".into());
         assert_eq!(dlss_fg_runtime(&launch, true, &saved, None, Some("blackwell")), DlssFg::Unlocker);
+        saved.insert("frame_generator".into(), "fsr".into());
+        saved.insert("frame_generation".into(), "off".into());
+        assert_eq!(dlss_fg_runtime(&launch, true, &saved, None, Some("blackwell")), DlssFg::Unlocker);
+        saved.insert("frame_generator".into(), "dlss".into());
         saved.insert("frame_generation".into(), "2x".into());
         assert_eq!(dlss_fg_runtime(&launch, true, &saved, None, Some("blackwell")), DlssFg::NoPlugin);
     }

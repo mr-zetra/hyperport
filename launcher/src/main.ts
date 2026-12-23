@@ -5511,12 +5511,12 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
 const BUILTIN_WHATS_NEW = {
   version: '0.3.3',
   launcherNotes: [
-    'Hyperport v0.3.3 Cumulative Release (v0.2.8 -> v0.3.3): Upgraded MFGUnlocker runtime to 1.8.1, unlocked 2x-6x MFG & live F10 DLSS-G / XeSS-FG activation, and eliminated Main/Testing Server lag while preserving Forest Green & Black Clay/Glassmorphism',
+    'Hyperport v0.3.3 Cumulative Release (v0.2.8 -> v0.3.3): Upgraded MFGUnlocker runtime to 1.8.1, armed Streamline + MFG for live Off/FSR -> DLSS 2x-6x F10 switching without restarting, added Steadier Sound, Saved Draw Distance, persistent Off/Simple/Full overlay state, and customizable Menu/Overlay/First-Person hotkeys',
     'Unified 3-in-1 Portal Sync: Cached telemetry/summary aggregation, debounced session heartbeats, and instant health/status checks alongside F10 / Launcher 100% parity across Native TAAU, DLSS 5/4.5, FSR 3.1/4.0+, XeSS, and 2x-6x FG/MFG',
   ],
   clientNotes: [
-    '8 GB VRAM & System RAM Protection: Tightened 4/6/8 GB streamed category budgets (Series S vs Series X pool-aware capping), demoted retired AliasPool heaps to NORMAL residency priority, added exponential ResetViews backoff, and introduced bounded 2 ms background VirtualUnlock trimming (LARP_RAM_TRIM) for mapped driver caches',
-    'MFG, Frame Generation & Mesh Stability: Fixed deferred Streamline DLSS-G initialization when starting with Off + DLSS generator, enabled 5x/6x MFG & Blackwell 5x/6x paths, extended XeSS-FG multiplier routing to 6x, and added pre-dispatch LARP_MESH_DRAIN synchronization for mesh shaders',
+    '8 GB VRAM & Upscaler-Switch Overhaul: Eliminated 2.4s synchronous XeSS freezes and 100%+ VRAM spikes via immediate switch heap/slab trimming, unlocked dlssfg drops, CARD_SHORT gating, CARDED pruning, pieces::ready compute alias safety, tightened 4/6/8 GB Series S/X budgets, NORMAL residency eviction, ResetViews backoff, and 2 ms LARP_RAM_TRIM',
+    'Audio, Draw Distance, Mesh Stability & HDR: Added Steadier Sound (150 ms buffer + MMCSS + 2s spatial fallback backoff + 16 ms idle SDL polling), saved Draw Distance world LOD restore (lod_init), LARP_MESH_DRAIN, and swap-chain HDR refusal SDR fallback',
   ],
   fixes: [
     'Eliminated 8 GB Series X upscaler-switch VRAM collapse and 4 FPS Mip Thinning lockups by curbing shared-memory spill and evicting retired alias heaps cleanly',

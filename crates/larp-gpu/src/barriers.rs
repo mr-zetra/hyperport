@@ -1632,9 +1632,55 @@ fn card_copy_barriers_after(
     }
 }
 
+/// What fills the slabs of a prelude's fed snapshots.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Capture {
+    Copy,
+    /// A shader reads the sources and writes the slabs.
+    Dispatch,
+}
+
+impl Capture {
+    fn source(self, compute: bool, resource: *mut core::ffi::c_void) -> Buffer {
+        let mut barrier = card_source(compute, resource);
+        if self == Self::Dispatch {
+            barrier.sync[1] = SYNC_COMPUTE_SHADING;
+            barrier.access[1] = ACCESS_SHADER_RESOURCE;
+        }
+        barrier
+    }
+
+    fn destination(self, compute: bool, resource: *mut core::ffi::c_void) -> Buffer {
+        let mut barrier = card_destination(compute, resource);
+        if self == Self::Dispatch {
+            barrier.sync[0] = SYNC_COMPUTE_SHADING;
+            barrier.access[0] = ACCESS_UNORDERED_ACCESS;
+        }
+        barrier
+    }
+}
+
+/// Orders copies into `resources` behind earlier copies into the same bytes
+/// on this list: a zero fill, then what goes over it.
+pub(crate) fn copies_again<'a>(list: &ID3D12GraphicsCommandList7, resources: impl Iterator<Item = &'a ID3D12Resource>) {
+    let barriers: smallvec::SmallVec<[Buffer; 4]> = resources
+        .map(|resource| Buffer {
+            sync: [SYNC_COPY, SYNC_COPY],
+            access: [ACCESS_COPY_DEST, ACCESS_COPY_DEST],
+            resource: resource.as_raw(),
+            offset: 0,
+            size: u64::MAX,
+        })
+        .collect();
+    if !barriers.is_empty() {
+        record_buffers_on(list, &barriers);
+    }
+}
+
 type SnapshotBarriers = smallvec::SmallVec<[Buffer; 8]>;
 
 fn snapshot_barriers(
+    by: Capture,
     compute: bool,
     sources: impl Iterator<Item = *mut core::ffi::c_void>,
     slabs: impl Iterator<Item = *mut core::ffi::c_void>,
@@ -1643,10 +1689,10 @@ fn snapshot_barriers(
     // Buffer access resets across ExecuteCommandLists. Each private slab
     // starts here with was_readable = false, including pooled slabs.
     // Distinct shadow slices can share a source, so deduplicate by buffer.
-    let mut after: SnapshotBarriers = slabs.map(|dst| card_destination(compute, dst)).collect();
+    let mut after: SnapshotBarriers = slabs.map(|dst| by.destination(compute, dst)).collect();
     for src in sources {
         if !before.iter().any(|b| b.resource == src) {
-            let barrier = card_source(compute, src);
+            let barrier = by.source(compute, src);
             before.push(barrier);
             after.push(reversed(barrier));
         }
@@ -1660,7 +1706,12 @@ pub(crate) fn snapshot_barrier_counts<'a>(
     sources: impl Iterator<Item = &'a ID3D12Resource>,
     slabs: &[ID3D12Resource],
 ) -> (usize, usize) {
-    let (before, after) = snapshot_barriers(compute, sources.map(Interface::as_raw), slabs.iter().map(Interface::as_raw));
+    let (before, after) = snapshot_barriers(
+        Capture::Copy,
+        compute,
+        sources.map(Interface::as_raw),
+        slabs.iter().map(Interface::as_raw),
+    );
     (before.len(), after.len())
 }
 
@@ -1668,13 +1719,14 @@ pub(crate) fn snapshot_barrier_counts<'a>(
 /// upload is never a UAV writer and is not in the source set.
 pub(crate) fn fed_snapshots<'a>(
     list: &ID3D12GraphicsCommandList7,
+    by: Capture,
     sources: impl Iterator<Item = &'a ID3D12Resource>,
     slabs: &[ID3D12Resource],
     copy: impl FnOnce(),
 ) {
     // SAFETY: the caller supplies the open graphics or compute prelude.
     let compute = unsafe { list.GetType() } == windows::Win32::Graphics::Direct3D12::D3D12_COMMAND_LIST_TYPE_COMPUTE;
-    let (before, after) = snapshot_barriers(compute, sources.map(Interface::as_raw), slabs.iter().map(Interface::as_raw));
+    let (before, after) = snapshot_barriers(by, compute, sources.map(Interface::as_raw), slabs.iter().map(Interface::as_raw));
     if !before.is_empty() {
         record_buffers_on(list, &before);
     }
@@ -4596,7 +4648,7 @@ mod copy_source_layout_tests {
     fn fed_prelude_orders_each_source_once_and_only_releases_fresh_slabs_after_copy() {
         let [a, b, x, y] = [1usize, 2, 3, 4].map(|v| v as *mut core::ffi::c_void);
         for compute in [false, true] {
-            let (before, after) = snapshot_barriers(compute, [a, b, a].into_iter(), [x, y].into_iter());
+            let (before, after) = snapshot_barriers(Capture::Copy, compute, [a, b, a].into_iter(), [x, y].into_iter());
             assert_eq!(before.len(), 2);
             assert_eq!(after.len(), 4);
             let shader = if compute { SYNC_COMPUTE_SHADING } else { SYNC_ALL_SHADING };
@@ -4615,7 +4667,7 @@ mod copy_source_layout_tests {
                 assert_eq!(after[i].sync, [SYNC_COPY, reads]);
                 assert_eq!(after[i].access, [ACCESS_COPY_DEST, ACCESS_CONSTANT_BUFFER | ACCESS_SHADER_RESOURCE]);
             }
-            let (before, after) = snapshot_barriers(compute, std::iter::empty(), [x].into_iter());
+            let (before, after) = snapshot_barriers(Capture::Copy, compute, std::iter::empty(), [x].into_iter());
             assert!(before.is_empty());
             assert_eq!(after.len(), 1);
         }

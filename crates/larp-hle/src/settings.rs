@@ -41,7 +41,7 @@ use std::time::{Instant, UNIX_EPOCH};
 use larp_game::hooks::SettingsManager;
 use larp_game::settings::{BLOCK_SIZE, Kind, SETTINGS, ScreenEffect, Setting, Target, When, size, size_of};
 
-pub(crate) use menu::{BACK_PADS, BackPads, PAD_BACK, RESET, SCRIPT_BACK, input_with_pad_ids, pointer, suspend};
+pub(crate) use menu::{BACK_PADS, BackPads, PAD_BACK, RESET, SCRIPT_BACK, cycle_overlay, input_with_pad_ids, pointer, suspend};
 pub use menu::{
     BACK, CONFIRM, DOWN, FIRST_PERSON, LEFT, NEXT_PAGE, PREV_PAGE, RIGHT, TOGGLE, UP, input,
     input_with_keys,
@@ -199,6 +199,8 @@ struct State {
     live: bool,
     /// The title's first apply was seen.
     applied: bool,
+    /// Last draw distance fields written into the title's block for cold/live restore.
+    applied_draw: Option<AppliedDraw>,
     /// Last seen disk timestamp + size of `settings.ini` for live Launcher <-> F10 sync.
     disk_stamp: Option<(u128, u64)>,
 }
@@ -259,18 +261,7 @@ fn parse(s: &Setting, value: &str) -> Option<Pick> {
     if s.is_default_value(value) {
         return Some(None);
     }
-    if let Some(i) = s
-        .choices
-        .iter()
-        .position(|c| c.text.eq_ignore_ascii_case(value))
-    {
-        return Some(Some(i));
-    }
-    let n = value.parse::<f64>().ok()?;
-    s.choices
-        .iter()
-        .position(|c| (c.value - n).abs() < 1e-4)
-        .map(Some)
+    s.choice_index(value).map(Some)
 }
 
 /// Overlay percentages accept 85, 85% and the equivalent factor 0.85.
@@ -388,6 +379,23 @@ fn env(s: &Setting) -> Option<(String, f64)> {
         | Target::PerfAlerts => None,
         Target::DrawScale => parse_scale_env(&text, 0.20, 1.50),
         Target::CrowdDensity | Target::TrafficDensity => parse_scale_env(&text, 0.0, 1.50),
+        Target::PerfOverlay => larp_gpu::overlay::perf::Size::from_env(&text).map(|s| s as u32 as f64),
+        Target::PanelKey(_) => {
+            let trimmed = text.trim();
+            match parse(s, trimmed) {
+                Some(Some(index)) => {
+                    let choice = s.choices[index];
+                    return Some((choice.text.to_owned(), choice.value));
+                }
+                Some(None) => return None,
+                None => {
+                    tracing::warn!(
+                        "settings: ignoring {var}={text} (not a supported overlay key; F10 is reserved)"
+                    );
+                    return None;
+                }
+            }
+        }
         Target::PanelScale => match s.key {
             "panel_position" => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text.trim())).map(|c| c.value),
             "menu_scale" => parse_panel_scale_env(&text, 75, 115),
@@ -474,9 +482,13 @@ fn ours(def: &Setting, value: Option<f64>) {
         Target::CrowdDensity => crate::population::set_crowd(value.map(|v| v as f32)),
         Target::TrafficDensity => crate::population::set_traffic(value.map(|v| v as f32)),
         Target::RainFix => RAIN_FIX.store(value.map_or(0, |v| if v == 0.0 { 1 } else { 2 }), Ordering::Relaxed),
-        Target::PanelScale => panels::apply(def, value),
+        Target::PanelKey(_) | Target::PanelScale => panels::apply(def, value),
         Target::StickSensitivity(stick) => sticks::set_sensitivity(stick, value.unwrap_or(1.0)),
         Target::StickCurve(stick) => sticks::set_quadratic(stick, value == Some(1.0)),
+        Target::PerfOverlay => {
+            use larp_gpu::overlay::perf::{self, Size};
+            perf::set_size(Size::of(value.unwrap_or_default() as u32));
+        }
         Target::PerfAlerts => {
             use larp_gpu::overlay::advisor;
             advisor::set_mode(advisor::Mode::from_setting(value));
@@ -534,6 +546,8 @@ fn ours_status(def: &Setting) -> String {
         | Target::ScreenEffect(_)
         | Target::DrawScale
         | Target::PanelScale
+        | Target::PerfOverlay
+        | Target::PanelKey(_)
         | Target::Field { .. }
         | Target::OutputSize { .. } => String::new(),
     }
@@ -942,6 +956,7 @@ fn install(path: PathBuf, file: file::File, opts: Vec<Opt>) {
         manager: None,
         live: false,
         applied: false,
+        applied_draw: None,
         disk_stamp: stamp,
     });
 }
@@ -1141,6 +1156,8 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::CrowdDensity
             | Target::TrafficDensity
             | Target::PanelScale
+            | Target::PanelKey(_)
+            | Target::PerfOverlay
             | Target::RainFix
             | Target::StickSensitivity(_)
             | Target::StickCurve(_)
@@ -1192,12 +1209,67 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::CrowdDensity
             | Target::TrafficDensity
             | Target::PanelScale
+            | Target::PanelKey(_)
+            | Target::PerfOverlay
             | Target::RainFix
             | Target::StickSensitivity(_)
             | Target::StickCurve(_)
             | Target::PerfAlerts => {}
         }
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct AppliedDraw {
+    lod_scale: f32,
+    grass_lod: f32,
+    small_cull_threshold: f32,
+}
+
+impl AppliedDraw {
+    /// # Safety
+    /// A readable settings block of `BLOCK_SIZE` bytes.
+    unsafe fn read(block: *const u8) -> Self {
+        let field = |key: &str| {
+            let def = SETTINGS.iter().find(|s| s.key == key).expect("draw field");
+            // SAFETY: caller guarantees `block` is a full readable settings block.
+            unsafe { get(block, def.target).expect("draw field in block") as f32 }
+        };
+        Self {
+            lod_scale: field("lod_scale"),
+            grass_lod: field("grass_lod"),
+            small_cull_threshold: field("small_cull_threshold"),
+        }
+    }
+
+    fn restore(self, opts: &[Opt], world: &mut f32) {
+        let owned = opts.iter().any(|o| {
+            matches!(o.def.key, "draw_scale" | "lod_scale") && o.written().is_some()
+        });
+        if owned && *world == 1.0 && self.lod_scale != *world && self.lod_scale > 0.0 && self.lod_scale <= 4.0 {
+            *world = self.lod_scale;
+        }
+    }
+}
+
+static CHECK_DRAW: AtomicBool = AtomicBool::new(false);
+
+/// Restores saved draw distance right after the title's independent world LOD
+/// initializer resets the global float back to 1.0.
+///
+/// # Safety
+/// `world` points to the live `f32` world LOD scale owned by the initializer.
+pub unsafe fn lod_initialized(world: *mut f32) {
+    let guard = state();
+    let Some(s) = guard.as_ref() else { return };
+    // SAFETY: caller provides a valid writable `f32` pointer.
+    let world = unsafe { &mut *world };
+    let before = *world;
+    if let Some(draw) = s.applied_draw {
+        draw.restore(&s.opts, world);
+    }
+    tracing::info!("settings: LOD init world_lod={before} -> {world}, last apply={:?}", s.applied_draw);
+    CHECK_DRAW.store(true, Ordering::Release);
 }
 
 fn is_draw_scale_controlled(key: &str) -> bool {
@@ -1332,6 +1404,12 @@ pub unsafe fn applying(block: *mut u8) {
         if first {
             ours.push(format!("draw_scale {}%", (scale * 100.0).round() as u32));
         }
+    }
+    // SAFETY: all distance fields in `block` are finalized before sampling.
+    let draw = unsafe { AppliedDraw::read(block) };
+    if s.applied_draw.replace(draw) != Some(draw) {
+        tracing::info!("settings: draw apply {draw:?}");
+        CHECK_DRAW.store(true, Ordering::Release);
     }
     // SAFETY: the caller's block, writable.
     unsafe { ui_layout(block, first) };
@@ -1547,8 +1625,21 @@ pub unsafe fn updating(manager: usize) {
 ///
 /// # Safety
 /// `manager` must be the title's settings manager, at the entry of its
-/// update's condition.
-pub unsafe fn asking(manager: usize) {
+/// update's condition. `world_lod` points to the title's live world scale.
+pub unsafe fn asking(manager: usize, world_lod: *const f32) {
+    if CHECK_DRAW.load(Ordering::Acquire) && larp_gpu::world_drawn_for().is_some_and(|t| t >= std::time::Duration::from_secs(2)) {
+        let guard = state();
+        if let Some(s) = guard.as_ref()
+            && let Some(m) = s.manager
+            && s.applied_draw.is_some()
+        {
+            CHECK_DRAW.store(false, Ordering::Release);
+            // SAFETY: current block and `world_lod` are readable at the update boundary.
+            let current = unsafe { AppliedDraw::read((manager + m.current_at) as *const u8) };
+            let live = if world_lod.is_null() { 1.0 } else { unsafe { world_lod.read() } };
+            tracing::info!("settings: world draw current={current:?} world_lod={live}");
+        }
+    }
     #[cfg(feature = "diagnostics")]
     count::asked();
     let poll_disk = sync_poll_due();
@@ -2467,6 +2558,7 @@ mod tests {
             manager: None,
             live: false,
             applied: false,
+            applied_draw: None,
             disk_stamp: None,
         });
         ours(def, Some(0.0));
@@ -2520,5 +2612,23 @@ mod tests {
         }
         assert_eq!(parse(def, "0.75").unwrap(), Some(1), "a number names its choice too");
         assert_eq!(parse(def, "0.25"), Some(Some(3)));
+    }
+
+    #[test]
+    fn saved_draw_scale_and_world_init_preserve_saved_lod_only_when_owned() {
+        let mut opts = options(Path::new("settings.ini"), &file::File::parse("draw_scale = 50%"));
+        let mut live = 1.0f32;
+        let draw = AppliedDraw { lod_scale: 0.5, grass_lod: 0.5, small_cull_threshold: 1.25 };
+        draw.restore(&opts, &mut live);
+        assert_eq!(live, 0.5);
+        opts.iter_mut().find(|o| o.def.key == "draw_scale").unwrap().running = None;
+        live = 1.0;
+        draw.restore(&opts, &mut live);
+        assert_eq!(live, 1.0);
+        for invalid in [0.0f32, f32::NAN, 5.0] {
+            let mut l = 1.0;
+            AppliedDraw { lod_scale: invalid, ..draw }.restore(&opts, &mut l);
+            assert_eq!(l, 1.0);
+        }
     }
 }

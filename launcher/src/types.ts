@@ -56,6 +56,7 @@ export interface LaunchOptions {
   allowTearing: boolean
   vsync: boolean
   asyncCompute: boolean
+  steadierSound: boolean
   weatherFix: boolean
   rainFix: boolean
   psInput: 'auto' | 'native' | 'sdl'

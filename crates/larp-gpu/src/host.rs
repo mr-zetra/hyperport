@@ -6745,32 +6745,106 @@ struct FedSnapshot {
     pad_len: u32,
 }
 
+/// `LARP_SNAPSHOT_WIPE=0` pads each fed snapshot on its own, as before.
+fn snapshot_wipe_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| !std::env::var("LARP_SNAPSHOT_WIPE").is_ok_and(|v| v.trim() == "0"))
+}
+
+/// Fewer padded snapshots than this in a batch keep their own zero copies:
+/// a wipe costs at least one copy and a barrier.
+const SNAPSHOT_WIPE_LEAST: usize = 4;
+
+/// The byte range of each slab that `copies` fill, tails included. Slots are
+/// handed out in order, so it holds this batch's slots and nothing older.
+fn snapshot_spans(copies: &[FedSnapshot]) -> smallvec::SmallVec<[(u32, u64, u64); 4]> {
+    let mut spans = smallvec::SmallVec::<[(u32, u64, u64); 4]>::new();
+    for copy in copies {
+        let from = u64::from(copy.dst_offset);
+        let to = from + u64::from(copy.copy_len) + u64::from(copy.pad_len);
+        match spans.iter_mut().rev().find(|s| s.0 == copy.slab_idx) {
+            Some(span) => {
+                span.1 = span.1.min(from);
+                span.2 = span.2.max(to);
+            }
+            None => spans.push((copy.slab_idx, from, to)),
+        }
+    }
+    spans
+}
+
 impl FedSnapshots {
     fn record(&self, list: &ID3D12GraphicsCommandList7) {
-        crate::barriers::fed_snapshots(list, self.sources.iter().map(|s| &s.buffer), &self.destinations, || {
-            if let Some(table) = &self.table {
-                table.record(list, self);
-                return;
-            }
-            for copy in &self.copies {
-                let dst = &self.destinations[copy.slab_idx as usize];
-                let at = u64::from(copy.dst_offset);
-                let len = u64::from(copy.copy_len);
-                // SAFETY: prelude_card_snapshot checked both ranges and the
-                // static zero source. Slots are disjoint. The list retains
-                // both slabs and source shadows until the flight lands.
-                unsafe {
-                    if len != 0 {
-                        let src = &self.sources[copy.src_idx as usize].buffer;
-                        list.CopyBufferRegion(dst, at, src, copy.src_offset, len);
-                    }
-                    if copy.pad_len != 0 {
-                        let zeros = self.zeros.expect("validated zero source");
-                        list.CopyBufferRegion(dst, at + len, zeros, 0, u64::from(copy.pad_len));
-                    }
+        use crate::barriers::Capture;
+        let sources = self.sources.iter().map(|s| &s.buffer);
+        if let Some(table) = &self.table {
+            crate::barriers::fed_snapshots(list, Capture::Dispatch, sources, &self.destinations, || {
+                table.record(list, self)
+            });
+            return;
+        }
+        crate::barriers::fed_snapshots(list, Capture::Copy, sources, &self.destinations, || {
+            let zeros = || self.zeros.expect("validated zero source");
+            capture_steps(&self.copies, snapshot_wipe_on() && wipes(&self.copies), |step| match step {
+                // SAFETY: the bytes lie in slots of this batch, and the
+                // static zero source holds `ZEROS_COPY_LEN` bytes, the most
+                // a step or a checked tail has. The list retains the slabs.
+                SnapshotStep::Zero { slab, at, len } => unsafe {
+                    list.CopyBufferRegion(&self.destinations[slab as usize], at, zeros(), 0, len);
+                },
+                SnapshotStep::Order(spans) => {
+                    crate::barriers::copies_again(list, spans.iter().map(|s| &self.destinations[s.0 as usize]));
                 }
-            }
+                // SAFETY: prelude_card_snapshot checked both ranges. Slots
+                // are disjoint. The list retains both slabs and source
+                // shadows until the flight lands.
+                SnapshotStep::Payload(copy) => unsafe {
+                    let src = &self.sources[copy.src_idx as usize].buffer;
+                    let dst = &self.destinations[copy.slab_idx as usize];
+                    list.CopyBufferRegion(dst, u64::from(copy.dst_offset), src, copy.src_offset, u64::from(copy.copy_len));
+                },
+            });
         });
+    }
+}
+
+/// Whether zeroing the slabs' spans once pays for `copies`. Nearly every
+/// snapshot has a zero tail, thousands a frame: it saves one more copy a tail.
+fn wipes(copies: &[FedSnapshot]) -> bool {
+    copies.iter().filter(|c| c.pad_len != 0).nth(SNAPSHOT_WIPE_LEAST - 1).is_some()
+}
+
+/// A command of a batch filled by copies.
+enum SnapshotStep<'a> {
+    Zero { slab: u32, at: u64, len: u64 },
+    /// What follows writes over the zeros of these spans.
+    Order(&'a [(u32, u64, u64)]),
+    Payload(&'a FedSnapshot),
+}
+
+/// The commands that fill the slots of `copies`, in order. The bytes the slots
+/// end up with are the same with `wipe` and without.
+fn capture_steps(copies: &[FedSnapshot], wipe: bool, mut record: impl FnMut(SnapshotStep)) {
+    if wipe {
+        let spans = snapshot_spans(copies);
+        for &(slab, from, to) in &spans {
+            let mut at = from;
+            while at < to {
+                let len = (to - at).min(ZEROS_COPY_LEN);
+                record(SnapshotStep::Zero { slab, at, len });
+                at += len;
+            }
+        }
+        record(SnapshotStep::Order(&spans));
+    }
+    for copy in copies {
+        if copy.copy_len != 0 {
+            record(SnapshotStep::Payload(copy));
+        }
+        if copy.pad_len != 0 && !wipe {
+            let at = u64::from(copy.dst_offset) + u64::from(copy.copy_len);
+            record(SnapshotStep::Zero { slab: copy.slab_idx, at, len: u64::from(copy.pad_len) });
+        }
     }
 }
 
@@ -6819,6 +6893,9 @@ impl Recording {
     }
 }
 
+/// Bytes in [`zeros_copy_source`].
+const ZEROS_COPY_LEN: u64 = 0x1_0000;
+
 /// A shared 64 KiB zero-filled upload buffer used by `HostList::card_srv_padded`
 /// to zero-pad truncated promoted constant-offset root SRVs without touching
 /// `shadow.rs`.
@@ -6826,7 +6903,7 @@ fn zeros_copy_source(host: &Host) -> Option<&'static ID3D12Resource> {
     static ZEROS: OnceLock<Option<ID3D12Resource>> = OnceLock::new();
     ZEROS
         .get_or_init(|| {
-            const LEN: u64 = 0x1_0000;
+            const LEN: u64 = ZEROS_COPY_LEN;
             let (buffer, data) = host.upload_buffer(Pool::Bind, LEN)?;
             name(&buffer, || "promoted root SRV zero-pad source".into());
             // SAFETY: upload buffer mapped for `LEN` bytes, zero-initialized once.

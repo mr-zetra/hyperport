@@ -54,6 +54,18 @@ pub(crate) mod vram;
 /// by the pass recorder; F5, F6, F7, F9 and F10 are Hyperport's too.
 pub const DISMISS_KEY: &str = "F11";
 
+static MENU_KEY: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0x79);
+
+pub fn menu_key() -> u8 {
+    MENU_KEY.load(Ordering::Relaxed)
+}
+
+pub fn set_menu_key(vk: u8) {
+    if MENU_KEY.swap(vk, Ordering::Relaxed) != vk {
+        GENERATION.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
 /// True while the user remapped the performance overlay key onto [`DISMISS_KEY`].
 static DISMISS_OVERRIDDEN: AtomicBool = AtomicBool::new(false);
 
@@ -863,7 +875,7 @@ impl Cause {
                 "The game may stutter or show objects late until the shaders are ready.".into(),
             ),
         };
-        let mut keys = vec![KeyHint { keys: vec!["F10".into()], action: "Settings".into() }];
+        let mut keys = vec![KeyHint { keys: vec![format!("F{}", menu_key() - 0x6f)], action: "Settings".into() }];
         if !dismiss_overridden {
             keys.push(KeyHint { keys: vec![DISMISS_KEY.into()], action: "Dismiss".into() });
         }

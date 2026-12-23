@@ -17,6 +17,15 @@ pub enum Size {
 }
 
 impl Size {
+    pub fn from_env(text: &str) -> Option<Self> {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "0" | "off" | "false" | "no" => Some(Self::Off),
+            "mini" | "small" | "simple" => Some(Self::Simple),
+            "1" | "on" | "true" | "yes" | "full" | "2" => Some(Self::Full),
+            _ => None,
+        }
+    }
+
     pub fn of(n: u32) -> Size {
         match n % 3 {
             1 => Size::Simple,
@@ -37,11 +46,10 @@ fn toggles() -> u32 {
     if t != UNREAD {
         return t;
     }
-    let start = match std::env::var("LARP_PERF_OVERLAY").unwrap_or_default().trim().to_ascii_lowercase().as_str() {
-        "" | "0" | "off" => Size::Off,
-        "mini" | "small" | "simple" => Size::Simple,
-        _ => Size::Full,
-    };
+    let start = std::env::var("LARP_PERF_OVERLAY")
+        .ok()
+        .and_then(|text| Size::from_env(&text))
+        .unwrap_or(Size::Off);
     let _ = TOGGLES.compare_exchange(UNREAD, start as u32, Ordering::AcqRel, Ordering::Acquire);
     TOGGLES.load(Ordering::Acquire)
 }
@@ -49,6 +57,34 @@ fn toggles() -> u32 {
 /// Whether the panel shows (simple or full).
 pub(super) fn panel_open() -> bool {
     Size::of(toggles()) != Size::Off
+}
+
+pub fn size() -> Size {
+    Size::of(toggles())
+}
+
+/// Sets the performance overlay size cleanly and refreshes sampler state.
+pub fn set_size(target: Size) {
+    toggles();
+    let mut held = sampler::lock();
+    let current = TOGGLES.load(Ordering::Acquire);
+    let step = (target as u32 + 3 - current % 3) % 3;
+    if step == 0 {
+        return;
+    }
+    let next = TOGGLES.fetch_add(step, Ordering::AcqRel).wrapping_add(step);
+    match target {
+        Size::Off => {
+            *held = None;
+            sampler::clear();
+            super::hide_corner();
+        }
+        Size::Simple | Size::Full => {
+            if let Some(s) = held.as_mut() {
+                s.switch_session(next);
+            }
+        }
+    }
 }
 
 /// Cycles the performance overlay: Off -> Simple -> Full -> Off.

@@ -63,6 +63,8 @@ pub struct LaunchOptions {
     pub allow_tearing: bool,
     pub vsync: bool,
     pub async_compute: bool,
+    #[serde(default)]
+    pub steadier_sound: bool,
     pub weather_fix: bool,
     /// Restore missing rainfall during free roam.
     #[serde(default)]
@@ -141,6 +143,7 @@ impl Default for LaunchOptions {
             allow_tearing: true,
             vsync: false,
             async_compute: true,
+            steadier_sound: false,
             weather_fix: false,
             rain_fix: false,
             ps_input: default_ps_input(),

@@ -39,10 +39,11 @@ use super::{
     RIGHT, RIGHT_SHOULDER, RIGHT_STICK, Rumbler, Source, UP, VIEW, X, Y, host, lock,
 };
 
-/// The thread's period. XInput is read at each poll (`super::POLL`, 8 ms);
-/// a snapshot is at most this much older than SDL's state when a poll
-/// reads it.
+/// The thread's period while at least one pad is open. XInput is read at each
+/// poll (`super::POLL`, 8 ms); a snapshot is at most this much older than SDL's state.
 const TICK: Duration = Duration::from_millis(1);
+/// Period when no pad is open, avoiding 1 kHz idle polling when playing on KBM.
+const IDLE_TICK: Duration = Duration::from_millis(16);
 /// How long the hub's start waits for SDL to start before it gives up on it.
 const START_WAIT: Duration = Duration::from_secs(10);
 /// SDL runs a rumble for a duration; the title, as XInput, sets a speed
@@ -478,9 +479,13 @@ fn run(ready: SyncSender<Result<String, String>>, shared: &Shared) {
         return;
     }
     loop {
-        std::thread::sleep(TICK);
+        std::thread::sleep(period(&thread.pads));
         thread.tick();
     }
+}
+
+fn period<T>(pads: &[Option<T>; PADS]) -> Duration {
+    if pads.iter().any(Option::is_some) { TICK } else { IDLE_TICK }
 }
 
 impl Thread<'_> {
@@ -687,7 +692,19 @@ mod tests {
     #[test]
     fn unmapped_sdl_buttons_do_not_leak_bits() {
         // Guide (5), Misc1 (15), Paddles (16..=19), Misc2+ (21..=25).
-        assert_eq!(buttons_from(|b| matches!(b, 5 | 15..=19 | 21..=25)), 0);
+        assert!(buttons_from(|b| matches!(b, 5 | 15..=19 | 21..=25)) == 0);
         assert_eq!(buttons_from(|b| b == 0 || b == 6 || b == 20), A | MENU | VIEW);
+    }
+
+    #[test]
+    fn only_an_open_pad_is_polled_every_tick() {
+        let mut pads = [None; PADS];
+        assert_eq!(period(&pads), IDLE_TICK);
+        for slot in 0..PADS {
+            pads[slot] = Some(());
+            assert_eq!(period(&pads), TICK);
+            pads[slot] = None;
+        }
+        assert_eq!(period(&pads), IDLE_TICK);
     }
 }

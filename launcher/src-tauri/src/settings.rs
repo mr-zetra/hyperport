@@ -58,16 +58,7 @@ fn parse_value(def: &title::Setting, value: &str) -> Option<&'static str> {
     if def.is_default_value(value) {
         return Some(DEFAULT);
     }
-    def.choices
-        .iter()
-        .find(|choice| choice.text.eq_ignore_ascii_case(value))
-        .or_else(|| {
-            let number = value.parse::<f64>().ok()?;
-            def.choices
-                .iter()
-                .find(|choice| (choice.value - number).abs() < 1e-4)
-        })
-        .map(|choice| choice.text)
+    def.choice_index(value).map(|i| def.choices[i].text)
 }
 
 fn parse(text: &str) -> Values {

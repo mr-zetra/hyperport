@@ -410,6 +410,10 @@ pub fn resetting() {
         crate::rr::release_guides();
     }
     if was != asked {
+        if was != NOT_TAKEN {
+            sanitize::clear();
+            crate::cardmem::trim::trim_now_for_switch();
+        }
         tracing::info!(
             upscaler = name(upscaler_of(asked)),
             scale = f32::from_bits(asked as u32),
@@ -1289,6 +1293,7 @@ pub extern "system" fn destroy_context(context: *mut *mut c_void, _alloc: *const
     // SAFETY: the title's slot.
     unsafe { context.write(std::ptr::null_mut()) };
     sanitize::clear();
+    crate::cardmem::trim::trim_now_for_switch();
     tracing::debug!("upscaler: the title destroyed its FidelityFX context");
     FFX_OK
 }
