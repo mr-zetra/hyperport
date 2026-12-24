@@ -581,8 +581,8 @@ static LAST_REPROMOTE_MS: AtomicU64 = AtomicU64::new(0);
 /// Observes per-frame GPU wait time to detect WDDM shared-memory residency
 /// starvation after transient VRAM spikes.
 pub(crate) fn note_gpu_wait(gpu_wait_us: u64) {
-    if gpu_wait_us >= 40_000 && crate::cardmem::shared_used() >= (768 << 20) {
-        if GPU_SPILL_STREAK.fetch_add(1, Relaxed) + 1 >= 12 {
+    if gpu_wait_us >= 35_000 && crate::cardmem::shared_used() >= (640 << 20) {
+        if GPU_SPILL_STREAK.fetch_add(1, Relaxed) + 1 >= 6 {
             GPU_SPILL_STREAK.store(0, Relaxed);
             REPROMOTE_NEEDED.store(true, Release);
         }
@@ -597,13 +597,13 @@ pub(crate) fn repromote_due(now_ms: u64) -> bool {
         return false;
     }
     let last = LAST_REPROMOTE_MS.load(Relaxed);
-    if last != 0 && now_ms.saturating_sub(last) < 15_000 {
+    if last != 0 && now_ms.saturating_sub(last) < 8_000 {
         return false;
     }
     let Some(f) = crate::cardmem::fresh_figures() else {
         return false;
     };
-    if f.budget == 0 || f.used.saturating_add(256 << 20) > f.budget {
+    if f.budget == 0 || f.used.saturating_add(192 << 20) > f.budget {
         return false;
     }
     REPROMOTE_NEEDED.store(false, Release);
@@ -629,6 +629,8 @@ pub(crate) fn repromote_live_heaps(why: &'static str) {
     };
     let repromoted = crate::residency_priority::repromote_heaps(&host.device, &heaps);
     if repromoted != 0 {
+        GPU_SPILL_STREAK.store(0, Relaxed);
+        REPROMOTE_NEEDED.store(false, Release);
         tracing::info!(why, heaps = repromoted, "alias pool: re-pinned live heaps to dedicated VRAM");
     }
 }

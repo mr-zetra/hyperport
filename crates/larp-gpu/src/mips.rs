@@ -2951,23 +2951,45 @@ impl Store {
         Some(s.bytes)
     }
 
-    fn take_cold(&mut self, frame: u64, floor: u64, idle: impl Fn(u64) -> bool, gone: &mut Vec<Stored>) -> u64 {
+    fn take_cold(
+        &mut self,
+        frame: u64,
+        floor: u64,
+        max_bytes: u64,
+        idle: impl Fn(u64) -> bool,
+        gone: &mut Vec<Stored>,
+    ) -> u64 {
         if self.cold_frame == Some(frame) {
             return 0;
         }
         self.cold_frame = Some(frame);
-        let mut bytes = 0;
-        for _ in 0..COLD_TEXTURES {
-            let Some((&since, &name)) = self.kept.first_key_value() else { break };
-            let std::collections::hash_map::Entry::Occupied(entry) = self.by_name.entry(name) else { break };
+        let candidates: Vec<(u64, Name)> = {
+            let mut picked = Vec::with_capacity(COLD_TEXTURES);
+            let mut planned_bytes = 0u64;
+            for (&since, &name) in self.kept.iter().take(COLD_TEXTURES * 8) {
+                let Some(s) = self.by_name.get(&name) else { continue };
+                if s.users != 0
+                    || s.since != since
+                    || !idle(s.kept_at)
+                    || self.kept_bytes.saturating_sub(planned_bytes.saturating_add(s.bytes)) < floor
+                    || (planned_bytes != 0 && planned_bytes.saturating_add(s.bytes) > max_bytes)
+                {
+                    continue;
+                }
+                planned_bytes = planned_bytes.saturating_add(s.bytes);
+                picked.push((since, name));
+                if picked.len() >= COLD_TEXTURES {
+                    break;
+                }
+            }
+            picked
+        };
+        let mut bytes = 0u64;
+        for (since, name) in candidates {
+            let std::collections::hash_map::Entry::Occupied(entry) = self.by_name.entry(name) else { continue };
             let s = entry.get();
-            if s.users != 0
-                || s.since != since
-                || !idle(s.kept_at)
-                || self.kept_bytes.saturating_sub(s.bytes) < floor
-                || (bytes != 0 && bytes + s.bytes > COLD_BYTES)
-            {
-                break;
+            if s.users != 0 || s.since != since || self.kept_bytes.saturating_sub(s.bytes) < floor {
+                continue;
             }
             self.kept.remove(&since);
             let removed = entry.remove();
@@ -2986,6 +3008,7 @@ impl Store {
 
 const COLD_TEXTURES: usize = 16;
 const COLD_BYTES: u64 = 16 << 20;
+const COLD_BYTES_OVER: u64 = 32 << 20;
 static COLD_DROPPED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 pub(crate) fn cold_dropped_bytes() -> u64 {
@@ -2993,7 +3016,9 @@ pub(crate) fn cold_dropped_bytes() -> u64 {
 }
 
 pub(crate) fn trim_cold(f: crate::cardmem::Figures) {
-    let floor = if f.over_budget() {
+    let shared_pressure = crate::cardmem::shared_used() >= (1024 << 20);
+    let over = f.over_budget() || shared_pressure;
+    let floor = if over {
         64 << 20
     } else if f.used >= f.target() / 10 * 9 {
         128 << 20
@@ -3003,10 +3028,23 @@ pub(crate) fn trim_cold(f: crate::cardmem::Figures) {
     if kept_bytes() <= floor || kept_cap().is_some() {
         return;
     }
+    let (idle_ms, idle_frames, max_bytes) = if over {
+        (1_500, 30, COLD_BYTES_OVER)
+    } else if f.used >= f.target() / 10 * 9 {
+        (4_000, 60, COLD_BYTES)
+    } else {
+        (12_000, 180, COLD_BYTES)
+    };
     let mut gone = Vec::with_capacity(COLD_TEXTURES);
     let Ok(mut guard) = MIPS.try_write() else { return };
     let Some(m) = guard.as_mut() else { return };
-    let bytes = m.store.take_cold(crate::frame::current(), floor, |at| crate::host::long_ago(at, 12_000, 180), &mut gone);
+    let bytes = m.store.take_cold(
+        crate::frame::current(),
+        floor,
+        max_bytes,
+        |at| crate::host::long_ago(at, idle_ms, idle_frames),
+        &mut gone,
+    );
     if bytes != 0 {
         sync_kept_bytes(m);
         COLD_DROPPED.fetch_add(bytes, Relaxed);

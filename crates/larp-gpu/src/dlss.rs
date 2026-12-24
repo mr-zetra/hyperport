@@ -1246,10 +1246,12 @@ pub extern "system" fn create_context(context: *mut *mut c_void, desc: *const u8
     };
     let (fsr, xess, code) = match upscaler {
         FSR => {
+            crate::cardmem::trim::trim_now_for_switch();
             let (fsr, code) = crate::fsr::create(desc);
             (Some(fsr), None, code)
         }
         XESS => {
+            crate::cardmem::trim::trim_now_for_switch();
             let (xess, code) = crate::xess::create(desc);
             (None, Some(xess), code)
         }

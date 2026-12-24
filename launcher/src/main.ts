@@ -276,7 +276,7 @@ let modProgress: { id: string; message: string; bytes: number; total: number | n
 type ReleaseCategory = 'new' | 'improved' | 'changed' | 'fixed'
 type ReleaseFilter = 'all' | ReleaseCategory
 
-let selectedReleaseId = 'v0.3.4'
+let selectedReleaseId = 'v0.3.5'
 let releaseFilter: ReleaseFilter = 'all'
 let creditsSubTab: 'credits' | 'licenses' = 'credits'
 let githubStats: GithubCommunityStats | null = null
@@ -5509,18 +5509,18 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
  * ============================================================================ */
 
 const BUILTIN_WHATS_NEW = {
-  version: '0.3.4',
+  version: '0.3.5',
   launcherNotes: [
-    'Hyperport v0.3.4 Hotfix & VRAM Residency Update (v0.2.8 -> v0.3.4): Eliminated upscaler-switch 102-104% VRAM overshoots and permanent 5-6 FPS shared-memory GPU stalls when toggling between DLSS, FSR, XeSS, and Native TAAU on 8 GB GPUs',
-    'Unified 3-in-1 Main Server & Full F10 / Launcher Parity: Cached server telemetry, instant MFGUnlocker 1.8.1 2x-6x live switching, Steadier Sound, Saved Draw Distance, persistent Off/Simple/Full overlay, and customizable hotkeys',
+    'Hyperport v0.3.5 — Instant Cold-Mip Trim, Zero-Wait Switch Recovery & Non-Blocking Server (v0.2.8 -> v0.3.5): Fixed cold kept-mip scanning under over-budget pressure, reclaimed 61 MiB sharpening scratch & spare caches before upscaler/Native context creation, and shortened shared-memory GPU wait recovery to under 1 second',
+    'Non-Blocking 3-in-1 Server & Upgraded 8 GB Headroom: Asynchronous DB heartbeat upserts with 30s debounce + tightened Series S/X 8 GB streaming targets (2496 / 2048 MiB) keep transitions fast and responsive across all configurations',
   ],
   clientNotes: [
-    'WDDM Residency Re-Promotion & Switch Headroom: Added queue-drained Evict + MakeResident re-promotion for live AliasPool heaps when shared-memory spills clear, pre-layout switch spill/cold-mip trimming, transition headroom checks for automatic R11G11B10 isolation, and 61 MiB sharpening scratch release on Native',
-    '8-12 GB Cold Mip & Shared-Spill Guard: Enabled cold kept-mip trimming during Critical+shared-spill / Over-budget states across 4-12 GB GPUs, blocked PC->VRAM shadow promotions while shared memory exceeds 640 MiB, and tuned 8 GB Series S/X category streaming caps',
+    'Adaptive Cold Kept-Mip Reclamation & Pre-Switch Flush: Updated mips::trim_cold to scan beyond recently touched kept entries (1.5s/30f idle when over budget or >=1 GiB shared, 4s/60f at >=90% VRAM) and flush sharpening scratch + spare caches before allocating incoming FSR/XeSS/Native pools',
+    'Faster WDDM Residency Recovery & 8 GB Budget Headroom: Reduced sustained GPU-wait re-promotion trigger from 12 frames (15s cooldown) to 6 frames (8s cooldown), cleared stale streaks immediately after repromote, and lowered 8 GB Series S/X auto streaming caps to 36%/2496 MiB and 30%/2048 MiB',
   ],
   fixes: [
-    'Fixed 5-6 FPS / 100%+ GPU lockups after switching between DLSS, FSR, XeSS, and Native TAAU caused by shared system memory demotion on 8 GB graphics cards',
-    'Includes all v0.3.0-v0.3.3 fixes: MFGUnlocker 1.8.1 live 2x-6x FG, XeSS async switch, Steadier Sound, cold-start Native Focus Mode, AliasPool cleanup, phone selfie ReadbackRows, and DirectStorage FIFO scheduling',
+    'Fixed cold_mips_dropped remaining 0 MiB during over-budget spikes on 4-12 GB cards when head entries in the kept queue were recently touched',
+    'Eliminated multi-second GPU wait tails after switching between DLSS, FSR, XeSS, and Native TAAU on 8 GB GPUs and removed synchronous MySQL waits from server /heartbeat responses',
   ],
   contributors: ['Zetra (mr-zetra) — Creator, Architecture, Integration, Build & Verification'],
 }
@@ -5544,10 +5544,20 @@ interface ReleaseTimelineItem {
 
 const RELEASE_TIMELINE: ReleaseTimelineItem[] = [
   {
+    id: 'v0.3.5',
+    version: '0.3.5',
+    group: '0.3',
+    latest: true,
+    entries: [
+      { area: 'Cold-Mip Scanning & Pre-Switch VRAM Release', category: 'fixed', text: 'Fixed **`mips::trim_cold`** skipping cold kept mips behind a recently touched head entry: added urgency-scaled idle gates (`1.5s / 30 frames` under over-budget or `>= 1 GiB` shared pressure, `4s / 60 frames` at `>= 90%`) and immediate `61 MiB` sharpening scratch + spare cache reclamation ahead of **FSR/XeSS/Native** context creation.' },
+      { area: 'Sub-Second Switch Recovery & 8 GB Streaming Headroom', category: 'improved', text: 'Tightened WDDM re-promotion detection (`6` frames / `8s` cooldown, streak reset after live re-pinning) and lowered `8 GB` **Series S (`36%` / `2496 MiB`)** and **Series X (`30%` / `2048 MiB`)** streaming targets to keep shared-memory spill low.' },
+      { area: 'Non-Blocking 3-in-1 Server Heartbeat', category: 'improved', text: 'Moved telemetry DB writes off the HTTP response path onto a bounded async worker with `30s` debounce (`0.3.5` backend + updated portal timeline).' },
+    ],
+  },
+  {
     id: 'v0.3.4',
     version: '0.3.4',
     group: '0.3',
-    latest: true,
     entries: [
       { area: 'WDDM Residency Re-Promotion & Native/Upscaler Switch Fix', category: 'fixed', text: 'Fixed **5–6 FPS (`100–150 ms` GPU)** lockups after live `F10` transitions between **DLSS, FSR, XeSS, and Native TAAU**: added queue-drained `Evict` + `MakeResident` re-promotion for `HIGH`-priority `AliasPool` heaps (`poolheap::repromote_live_heaps`), pre-layout cache/cold-mip trimming, switch overlap checks before `R11G11B10` isolation, and automatic `61 MiB` sharpening scratch release on **Native**.' },
       { area: '4–12 GB Cold Mip Trimming & Shared-Spill Protection', category: 'improved', text: 'Unlocked **`mips::trim_cold`** (`128 MiB` critical / `64 MiB` over-budget floor) under over-budget or `>= 768 MiB` shared-memory pressure across **`4 GB–12 GB` cards**, blocked PC->VRAM shadow promotions while shared spill exceeds `640 MiB`, and tuned **`8 GB` Series S (`2688 MiB`) / Series X (`2176 MiB`)** streaming budgets.' },

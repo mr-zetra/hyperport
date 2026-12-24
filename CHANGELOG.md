@@ -4,6 +4,14 @@ All notable changes to **Hyperport** are documented below. Full per-version note
 
 ---
 
+## [v0.3.5](docs/releases/v0.3.5.md) — Cold-Mip Scan Fix, Faster Switch Recovery & Non-Blocking Server (`v0.2.8 → v0.3.5`)
+
+- **Urgency-Scaled Cold Kept-Mip Reclamation (`mips::trim_cold`)**: Fixed `take_cold` stopping at a recently touched head entry in `self.kept`; scans up to `128` candidates and scales idle thresholds (`1.5s / 30 frames` over-budget or `>= 1 GiB` shared spill; `4s / 60 frames` at `>= 90%`; `12s / 180 frames` calm) with up to `32 MiB` burst drops per pass.
+- **Immediate Pre-Switch Scratch Flush & Sub-Second Recovery**: Runs `sharpen::trim_disabled()` directly inside `trim_now_for_switch` and triggers `trim_now_for_switch` before incoming FSR/XeSS context creation, tightens `8 GB` `Series S` (`36%` / `2496 MiB`) / `Series X` (`30%` / `2048 MiB`) category targets, and speeds up `poolheap::note_gpu_wait` / `repromote_due` (`6` frames, `8s` cooldown, clean streak reset).
+- **Non-Blocking 3-in-1 Server (`v0.3.5`)**: Moved `post_heartbeat` MySQL upserts onto a bounded async background task with `30s` debounce and updated server portal assets to `v0.3.5`.
+
+---
+
 ## [v0.3.4](docs/releases/v0.3.4.md) — Upscaler Switch Residency Recovery & 8 GB VRAM Headroom (`v0.2.8 → v0.3.4`)
 
 - **Upscaler & Native Switch WDDM Recovery**: Added queue-drained `Evict` + `MakeResident` re-promotion (`residency_priority::repromote_heaps` + `poolheap::repromote_live_heaps`) when retired `AliasPool` heaps finish freeing or sustained shared-memory GPU waits occur, pre-layout switch cache & cold-mip trimming (`trim_now_for_switch`), switch-overlap margin checks inside `AliasPolicy::fits_with_switch`, and `sharpen::release_on_native` to drop the `61 MiB` sharpening scratch target when switching to Native TAAU.

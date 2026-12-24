@@ -134,6 +134,7 @@ pub(crate) fn trim_now_for_switch() {
     if !on() {
         return;
     }
+    crate::sharpen::trim_disabled();
     let mut live = Live;
     live.release_empty_heaps(Tier::Over);
     crate::cardmem::trim_spill_caches();
