@@ -591,11 +591,7 @@ pub(crate) fn note_gpu_wait(gpu_wait_us: u64) {
     }
 }
 
-/// Returns whether residency re-promotion should run now on a drained queue.
-pub(crate) fn repromote_due(now_ms: u64) -> bool {
-    if !REPROMOTE_NEEDED.load(Acquire) {
-        return false;
-    }
+fn repromote_headroom_ok(now_ms: u64) -> bool {
     let last = LAST_REPROMOTE_MS.load(Relaxed);
     if last != 0 && now_ms.saturating_sub(last) < 30_000 {
         return false;
@@ -603,7 +599,14 @@ pub(crate) fn repromote_due(now_ms: u64) -> bool {
     let Some(f) = crate::cardmem::fresh_figures() else {
         return false;
     };
-    if f.budget == 0 || f.used.saturating_add(256 << 20) > f.budget {
+    // Require 384 MiB of free budget headroom so MakeResident does not push
+    // active Streamed/Geometry/Textures heaps back into shared system memory.
+    f.budget != 0 && f.used.saturating_add(384 << 20) <= f.budget
+}
+
+/// Returns whether residency re-promotion should run now on a drained queue.
+pub(crate) fn repromote_due(now_ms: u64) -> bool {
+    if !REPROMOTE_NEEDED.load(Acquire) || !repromote_headroom_ok(now_ms) {
         return false;
     }
     REPROMOTE_NEEDED.store(false, Release);
@@ -611,16 +614,34 @@ pub(crate) fn repromote_due(now_ms: u64) -> bool {
     true
 }
 
+fn live_alias_heaps() -> Vec<ID3D12Heap> {
+    let mut g = state();
+    g.as_mut()
+        .map(|s| s.layouts.iter().flat_map(|l| l.heaps.iter().cloned()).collect())
+        .unwrap_or_default()
+}
+
+/// Releases spare caches after an old alias placement finishes retiring, and
+/// only runs full `Evict` + `MakeResident` re-pinning if VRAM headroom allows.
+pub(crate) fn on_replaced_pool_freed(now_ms: u64) {
+    crate::cardmem::trim::trim_now_for_switch();
+    if repromote_headroom_ok(now_ms) {
+        repromote_live_heaps("replaced alias pool freed");
+        return;
+    }
+    let heaps = live_alias_heaps();
+    if let Some(host) = crate::host::host() {
+        let _ = crate::residency_priority::reassert_high_heaps(&host.device, &heaps);
+    }
+    GPU_SPILL_STREAK.store(0, Relaxed);
+    REPROMOTE_NEEDED.store(false, Release);
+}
+
 /// Trims cold caches and re-pins live alias-pool heaps in dedicated VRAM.
 /// Caller must drain all GPU queues first.
 pub(crate) fn repromote_live_heaps(why: &'static str) {
     crate::cardmem::trim::trim_now_for_switch();
-    let heaps: Vec<ID3D12Heap> = {
-        let mut g = state();
-        g.as_mut()
-            .map(|s| s.layouts.iter().flat_map(|l| l.heaps.iter().cloned()).collect())
-            .unwrap_or_default()
-    };
+    let heaps = live_alias_heaps();
     if heaps.is_empty() {
         return;
     }
@@ -1018,8 +1039,11 @@ impl AliasPolicy {
         shared_used: u64,
     ) -> bool {
         !self.automatic || memory.is_some_and(|f| {
-            let transition_margin = if replacing && (f.budget < (10 << 30) || shared_used >= (640 << 20)) {
-                384 << 20
+            // Keep switch checks realistic: f.reserve() already protects streaming headroom,
+            // and falling back to automatic=false still allocates the full replacement heap
+            // while stripping R11G11B10 protection.
+            let transition_margin = if replacing && shared_used >= (1 << 30) {
+                32 << 20
             } else {
                 0
             };
@@ -1053,6 +1077,9 @@ fn lay_out_with(
     placement: u64,
     replacing: bool,
 ) -> Result<Layout, Why> {
+    if replacing {
+        crate::cardmem::trim::trim_now_for_switch();
+    }
     let policy = AliasPolicy::current();
     match try_layout(members, range, placement, policy, replacing) {
         Err(Why::NoHeap) if policy.automatic
@@ -2192,6 +2219,14 @@ mod alias_policy_tests {
         assert!(!auto.fits(None, 1));
         let forced = AliasPolicy::new(Some("26"), None, None);
         assert!(forced.fits(None, 1));
+    }
+
+    #[test]
+    fn switch_preserves_r11g11b10_isolation_under_tight_eight_gib_budget() {
+        let auto = AliasPolicy::new(None, None, None);
+        let memory = Figures { system: 8 << 30, budget: 7_218_061_312, used: 6_349_152_256 };
+        let protected = 143_458_304;
+        assert!(auto.fits_with_switch(Some(memory), protected, true, 1_440 << 20));
     }
 }
 

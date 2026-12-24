@@ -551,6 +551,8 @@ pub(crate) fn sweep() {
         (2_000, 60)
     } else if crate::cardmem::tight_budget() {
         (10_000, 300)
+    } else if crate::lowram::on() {
+        (6_000, 180)
     } else {
         return;
     };

@@ -602,6 +602,7 @@ pub(crate) fn dispatch(
                     host.log_video_memory(when);
                 }
             };
+            crate::cardmem::trim::trim_now_for_switch();
             memory("right before the XeSS context is initialised");
             // SAFETY: a context the runtime made and parameters alive for
             // the call.

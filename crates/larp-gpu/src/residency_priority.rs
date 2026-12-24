@@ -129,6 +129,38 @@ pub(crate) fn retire_alias_heap(device: &ID3D12Device, heap: &ID3D12Heap) {
     let _ = unsafe { d1.SetResidencyPriority(1, &Some(pageable), &normal) };
 }
 
+fn collect_high_pageables(
+    device: &ID3D12Device,
+    heaps: &[ID3D12Heap],
+) -> Option<(ID3D12Device1, Vec<Option<ID3D12Pageable>>, Vec<D3D12_RESIDENCY_PRIORITY>)> {
+    if !on() || heaps.is_empty() {
+        return None;
+    }
+    let d1 = device.cast::<ID3D12Device1>().ok()?;
+    let pageables: Vec<Option<ID3D12Pageable>> = heaps
+        .iter()
+        .filter_map(|h| h.cast::<ID3D12Pageable>().ok().map(Some))
+        .collect();
+    if pageables.is_empty() {
+        return None;
+    }
+    let priorities = vec![HIGH; pageables.len()];
+    Some((d1, pageables, priorities))
+}
+
+/// Restores `HIGH` residency priority on `heaps` without forcing synchronous
+/// `Evict` / `MakeResident` paging cycles when free VRAM headroom is tight.
+pub(crate) fn reassert_high_heaps(device: &ID3D12Device, heaps: &[ID3D12Heap]) -> usize {
+    let Some((d1, pageables, priorities)) = collect_high_pageables(device, heaps) else {
+        return 0;
+    };
+    // SAFETY: live pageable heaps belonging to `device` with matching length arrays.
+    match unsafe { d1.SetResidencyPriority(pageables.len() as u32, pageables.as_ptr(), priorities.as_ptr()) } {
+        Ok(()) => pageables.len(),
+        Err(_) => 0,
+    }
+}
+
 /// Evicts and re-makes-resident idle `HIGH`-priority heaps after an over-budget
 /// recovery on a drained queue so WDDM migrates demoted pages out of shared PC
 /// memory back into dedicated VRAM.
@@ -137,20 +169,9 @@ pub(crate) fn retire_alias_heap(device: &ID3D12Device, heap: &ID3D12Heap) {
 /// Callers must drain all GPU queues first so none of `heaps` is referenced by
 /// an in-flight command list.
 pub(crate) fn repromote_heaps(device: &ID3D12Device, heaps: &[ID3D12Heap]) -> usize {
-    if !on() || heaps.is_empty() {
-        return 0;
-    }
-    let Ok(d1) = device.cast::<ID3D12Device1>() else {
+    let Some((d1, pageables, priorities)) = collect_high_pageables(device, heaps) else {
         return 0;
     };
-    let pageables: Vec<Option<ID3D12Pageable>> = heaps
-        .iter()
-        .filter_map(|h| h.cast::<ID3D12Pageable>().ok().map(Some))
-        .collect();
-    if pageables.is_empty() {
-        return 0;
-    }
-    let priorities = vec![HIGH; pageables.len()];
     // SAFETY: live pageable heaps on `device` with GPU queues drained.
     unsafe {
         let _ = d1.SetResidencyPriority(pageables.len() as u32, pageables.as_ptr(), priorities.as_ptr());

@@ -17093,7 +17093,7 @@ impl Host {
             if crate::poolheap::replaced_looked(now_pools, &heaps, cleared + purged)
                 && crate::cardmem::shared_used() >= (512 << 20)
             {
-                crate::poolheap::repromote_live_heaps("replaced alias pool freed");
+                crate::poolheap::on_replaced_pool_freed(now_pools);
             }
         }
         if crate::poolheap::repromote_due(now_pools) {

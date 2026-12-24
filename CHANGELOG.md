@@ -4,6 +4,14 @@ All notable changes to **Hyperport** are documented below. Full per-version note
 
 ---
 
+## [v0.4.2](docs/releases/v0.4.2.md) — Switch `R11G11B10` Preservation, Paging Recovery & Low-RAM Copy-Slab Trim (`v0.4.1 → v0.4.2`)
+
+- **Preserve `R11G11B10` Isolation Across 8 GB Upscaler Switches (`poolheap`)**: Triggers `cardmem::trim::trim_now_for_switch()` before replacement AliasPool layout (`replacing=true`) and `xess::dispatch` first-time `xessD3D12Init`, and trims the oversized `384 MiB` transition penalty down to `32 MiB` only when shared spill is `>= 1 GiB` so `R11G11B10` HDR isolation (`protected_bytes`) is kept instead of falling back to `own_formats=[]`.
+- **Eliminate Post-Switch Synchronous WDDM Paging Thrashes (`poolheap`, `residency_priority`, `host`)**: Replaces unconditional synchronous `Evict`+`MakeResident` in `replaced alias pool freed` with `poolheap::on_replaced_pool_freed`, which trims caches non-destructively and only re-pins via `Evict`+`MakeResident` when `>= 384 MiB` local budget headroom exists (otherwise re-asserting `HIGH` priority cleanly via `reassert_high_heaps`).
+- **Low-RAM Copy-Slab Sweep (`ownedslab`)**: Allows `ownedslab::sweep` to trim idle copy slabs on `lowram` systems (`<= 16 GiB` RAM) even before VRAM exceeds target.
+
+---
+
 ## [v0.4.1](docs/releases/v0.4.1.md) — Cold-Mip Fix, DXGI/Spill Thread Debounce & Heap Re-Promotion Tuning (`v0.4.0 → v0.4.1`)
 
 - **Cold Kept-Mip Trimming Fix (`mips::Store::release`)**: Fixed `s.kept_at` storing a raw frame counter instead of `host::moment()`, which caused `host::long_ago` to saturate to `0` and kept `cold_mips_dropped` stuck at `0` while VRAM overflowed into shared memory (`kept_mb` / `cold_mips_dropped`). Added regression unit tests covering `moment`-packed `kept_at` aging and `take_cold` idle eviction.

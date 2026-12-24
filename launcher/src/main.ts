@@ -5543,10 +5543,19 @@ interface ReleaseTimelineItem {
 
 const RELEASE_TIMELINE: ReleaseTimelineItem[] = [
   {
+    id: 'v0.4.2',
+    version: '0.4.2',
+    group: '0.4',
+    latest: true,
+    entries: [
+      { area: 'Upscaler Switch R11G11B10 Isolation & Paging Stability', category: 'fixed', text: 'Pre-trims sharpening/spill caches and cold mips before `poolheap` replacement layouts and `XeSS` context initialization, preserves `R11G11B10` HDR format isolation on 8 GB upscaler switches instead of falling back to `protected_bytes=0`, and replaces unconditional synchronous `Evict`+`MakeResident` re-pinning on retired pools with headroom-gated recovery so post-switch frames stay fluid.' },
+      { area: 'Low-RAM Copy-Slab Reclamation', category: 'improved', text: 'Extends `ownedslab::sweep` to reclaim idle host copy slabs on `<= 16 GiB` RAM systems before physical memory runs low.' },
+    ],
+  },
+  {
     id: 'v0.4.1',
     version: '0.4.1',
     group: '0.4',
-    latest: true,
     entries: [
       { area: 'Cold Kept-Mip Trimming & Wakeup Storms', category: 'fixed', text: 'Fixed `mips::Store::release` recording a raw frame counter instead of `host::moment()` into `kept_at` (which prevented `cold_mips_dropped` from firing under VRAM pressure), debounced DXGI video-memory budget change notifications (`100 ms`), and rate-limited `WddmSpillGuard` spill-cache trims to real no-op/action intervals instead of spawning per-second zero-byte trim threads.' },
       { area: 'WDDM Heap Re-Promotion & NR+FG Stability', category: 'improved', text: 'Raised `poolheap` GPU-wait re-promotion thresholds (`50 ms` wait with `>= 768 MiB` shared spill, `30 s` cooldown, `256 MiB` local free headroom), updated re-promotion timestamps after heap eviction/retirement, and flushed disabled sharpener/spill caches immediately ahead of Neural Rendering allocation.' },
