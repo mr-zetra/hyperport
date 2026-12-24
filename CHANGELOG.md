@@ -4,6 +4,15 @@ All notable changes to **Hyperport** are documented below. Full per-version note
 
 ---
 
+## [v0.4.1](docs/releases/v0.4.1.md) — Cold-Mip Fix, DXGI/Spill Thread Debounce & Heap Re-Promotion Tuning (`v0.4.0 → v0.4.1`)
+
+- **Cold Kept-Mip Trimming Fix (`mips::Store::release`)**: Fixed `s.kept_at` storing a raw frame counter instead of `host::moment()`, which caused `host::long_ago` to saturate to `0` and kept `cold_mips_dropped` stuck at `0` while VRAM overflowed into shared memory (`kept_mb` / `cold_mips_dropped`). Added regression unit tests covering `moment`-packed `kept_at` aging and `take_cold` idle eviction.
+- **DXGI Budget Notification & Spill-Guard Thread Throttling**: Added `100 ms` event coalescing in `cardmem::trim::watch_adapter` to eliminate `90,000+` unpark wakeup storms per minute, and rate-limited `WddmSpillGuard` (`12 s` trim cooldown, `30 s` no-op backoff, suppress zero-byte logs) to stop per-second `larp-spill-trim` thread churn.
+- **WDDM Heap Re-Promotion & NR+FG Switch Stability**: Raised `poolheap::note_gpu_wait` thresholds (`>= 50 ms` frame wait with `>= 768 MiB` shared spill, `30 s` cooldown, `>= 256 MiB` free local headroom), updated `LAST_REPROMOTE_MS` after eviction-triggered heap re-promotion (`repromote_live_heaps`), and added `trim_now_for_switch()` before Neural Rendering context allocation.
+- **Unified Launcher & Server v0.4.1**: Removed residual `Tester` / `Tester Build` UI badges from the Launcher sidebar and Settings feed, bumped runtime, launcher, and `hyperport-server` packages to `v0.4.1`.
+
+---
+
 ## [v0.4.0](docs/releases/v0.4.0.md) — Memory, Pacing, Visual Fidelity & Platform Engineering Upgrade (`v0.3.5 → v0.4.0`)
 
 - **Priority Zero — VRAM Management Rework (`4–16+ GB` GPUs)**:

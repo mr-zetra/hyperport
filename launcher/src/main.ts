@@ -2930,7 +2930,6 @@ function drawSettingsTabContent(): void {
             <div class="setting-info">
               <div class="setting-label-row">
                 <span class="setting-label">${tx('Main Server Release Feed')}</span>
-                ${updateInfo?.isTester ? `<span class="hp-tester-pill">${tx('Tester Build')}</span>` : ''}
               </div>
               <p class="setting-desc">${esc(verSummary)} · ${tx('Latest Stable: {0} · Latest Test Build: {1}', stableVerLabel, rcVerLabel)}</p>
             </div>
@@ -5544,10 +5543,20 @@ interface ReleaseTimelineItem {
 
 const RELEASE_TIMELINE: ReleaseTimelineItem[] = [
   {
+    id: 'v0.4.1',
+    version: '0.4.1',
+    group: '0.4',
+    latest: true,
+    entries: [
+      { area: 'Cold Kept-Mip Trimming & Wakeup Storms', category: 'fixed', text: 'Fixed `mips::Store::release` recording a raw frame counter instead of `host::moment()` into `kept_at` (which prevented `cold_mips_dropped` from firing under VRAM pressure), debounced DXGI video-memory budget change notifications (`100 ms`), and rate-limited `WddmSpillGuard` spill-cache trims to real no-op/action intervals instead of spawning per-second zero-byte trim threads.' },
+      { area: 'WDDM Heap Re-Promotion & NR+FG Stability', category: 'improved', text: 'Raised `poolheap` GPU-wait re-promotion thresholds (`50 ms` wait with `>= 768 MiB` shared spill, `30 s` cooldown, `256 MiB` local free headroom), updated re-promotion timestamps after heap eviction/retirement, and flushed disabled sharpener/spill caches immediately ahead of Neural Rendering allocation.' },
+      { area: 'Unified Launcher Release Status', category: 'improved', text: 'Removed the `Tester` / `Tester Build` badge from the Launcher sidebar and Settings feed so the unified Main release channel displays clean version status.' },
+    ],
+  },
+  {
     id: 'v0.4.0',
     version: '0.4.0',
     group: '0.4',
-    latest: true,
     entries: [
       { area: 'VRAM Sub-Allocation & 4–16+ GB Card Stability', category: 'improved', text: 'Overhauled VRAM management with `512 MiB` AliasPool sub-heap splitting, `4 MiB` small-texture slabs (`texslab`), idle AliasPool eviction (`coldtargets`), `placedrt` RT isolation on NVIDIA, synchronous card-heap draining, DXGI budget notifications, and cold kept-mip trimming across all `4–16+ GB` GPUs.' },
       { area: 'System RAM, Commit Telemetry & Frame Pacing', category: 'new', text: 'Fixed `XMemGetWorkingSetStatistics` title-only reporting, vectorized guest memory zero-loop thunks, wired `HYPERPORT_VIRTUAL_MEMORY` + growable Windows pagefile headroom into **`Commit`** overlay telemetry & `64 MiB` shared-memory alerts, and added `wide_small` fan-out, `depthmem` pre-warming, `cardawake`, `descriptor::lent`/`room`, `pipeline::repeats`, and `node_lock` pacing fixes.' },
@@ -6016,9 +6025,6 @@ function drawUpdateUi(): void {
         : updateInfo?.stableRelease?.version ?? ''
       railBtn.innerHTML = `<span class="dot live"></span><span class="rail-update-label">${tx('Update v{0}', availVer)}</span>`
       railBtn.title = t('HYPERPORT v{0} is available — click to inspect & install', availVer)
-    } else if (updateInfo?.isTester) {
-      railBtn.innerHTML = `<span class="rail-update-ver">${esc(chipVer)}</span><span class="rail-update-label">${tx('Tester')}</span>`
-      railBtn.title = t('Tester build ({0}) — click to view channel & GitHub release info', chipVer)
     } else {
       railBtn.innerHTML = `<span class="rail-update-ver">${esc(chipVer)}</span><span class="rail-update-label">${tx('Check updates')}</span>`
       railBtn.title = t('HYPERPORT ({0}) — check for updates on GitHub (mr-zetra/hyperport)', chipVer)
@@ -6070,9 +6076,7 @@ async function checkForUpdates(manual: boolean): Promise<void> {
     updateInfo = info
     if (manual) {
       selectTab('WhatsNew')
-      if (info.isTester && !info.stableRelease?.updateAvailable && !info.rcRelease?.updateAvailable) {
-        setNotice(t('Tester build active — local Launcher/Client version is ahead of the published GitHub release.'))
-      } else if (!info.updateAvailable && !info.stableRelease?.updateAvailable && !info.rcRelease?.updateAvailable) {
+      if (!info.updateAvailable && !info.stableRelease?.updateAvailable && !info.rcRelease?.updateAvailable) {
         setNotice(t('HYPERPORT v{0} is up to date.', info.currentVersion))
       }
     }

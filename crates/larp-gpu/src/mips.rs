@@ -2836,7 +2836,7 @@ impl Store {
             return;
         };
         self.tick += 1;
-        (s.since, s.kept_at, s.bytes) = (self.tick, crate::frame::current(), bytes);
+        (s.since, s.kept_at, s.bytes) = (self.tick, crate::host::moment(), bytes);
         self.kept.insert(self.tick, name);
         self.kept_bytes += bytes;
         add(KEPT_ENTERED, 1);
@@ -5551,6 +5551,47 @@ mod kept_limit_tests {
         assert_eq!(kept_limit(u64::MAX, None), 512 << 20);
         assert_eq!(kept_limit(7680 << 20, Some(0)), 0);
         assert_eq!(kept_limit(7680 << 20, Some(1024 << 20)), 1024 << 20);
+    }
+
+    #[test]
+    fn moment_packed_kept_at_ages_out_of_take_cold_unlike_raw_frames() {
+        let now = crate::host::moment();
+        let frame_now = now >> 32;
+        assert_eq!(frame_now, crate::frame::current());
+
+        let mut store = super::Store::default();
+        let floor = 32 << 20;
+        let cold_bytes = 16 << 20;
+        let keep_with = |store: &mut super::Store, idx: u64, bytes: u64, kept_at: u64| {
+            keep(store, idx, bytes);
+            store
+                .by_name
+                .get_mut(&super::Name { path: 1, index: idx as u32, first: 0 })
+                .unwrap()
+                .kept_at = kept_at;
+        };
+        // Entry 1 mimics a large raw frame count in low 32 bits with 0 upper frame bits;
+        // Entry 2 has a valid host::moment() timestamp; Entry 3 holds floor headroom.
+        keep_with(&mut store, 1, 24 << 20, 0x00ff_ffff);
+        keep_with(&mut store, 2, cold_bytes, now);
+        keep_with(&mut store, 3, 40 << 20, ((frame_now + 500) << 32) | ((now & 0xffff_ffff) + 100));
+
+        let later = ((frame_now + 200) << 32) | ((now & 0xffff_ffff) + 50);
+        let mut gone = Vec::new();
+        let dropped = store.take_cold(
+            frame_now + 200,
+            floor,
+            32 << 20,
+            |at| {
+                let tenths = (later & 0xffff_ffff).saturating_sub(at & 0xffff_ffff);
+                (later >> 32).saturating_sub(at >> 32) >= 30 && tenths * 100 >= 1_500
+            },
+            &mut gone,
+        );
+        assert_eq!(dropped, cold_bytes);
+        assert_eq!(gone.len(), 1);
+        assert!(!store.by_name.contains_key(&super::Name { path: 1, index: 2, first: 0 }));
+        assert!(store.by_name.contains_key(&super::Name { path: 1, index: 1, first: 0 }));
     }
 }
 

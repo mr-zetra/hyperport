@@ -17,7 +17,7 @@ try {
 
     if (-not $env:HYPERPORT_BUILD_ID) {
         $stamp = (Get-Date).ToUniversalTime().ToString('yyyyMMddHHmmss')
-        $env:HYPERPORT_BUILD_ID = "0.4.0-$stamp"
+        $env:HYPERPORT_BUILD_ID = "0.4.1-$stamp"
     }
 
     cargo +1.98.1 test $cargoSyncFlag --target x86_64-pc-windows-msvc -p larp-core -p larp-formats -p larp-gpu -p larp-hle -p larp-ultrawide -p hyperport-runtime

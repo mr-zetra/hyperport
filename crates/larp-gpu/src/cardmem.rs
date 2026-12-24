@@ -291,6 +291,8 @@ const SPILL_BURST_LOOKS: u32 = 2;
 const SPILL_BURST_LEAST: u64 = 96 << 20;
 const SPILL_TRIM_COOLDOWN_LOOKS: u32 = 30;
 const SPILL_CARD_POOL_KEEP_EMPTY: usize = 2;
+const SPILL_TRIM_MIN_INTERVAL: Duration = Duration::from_secs(12);
+const SPILL_TRIM_NOOP_INTERVAL: Duration = Duration::from_secs(30);
 
 const fn spill_burst(system: u64, used: u64) -> bool {
     let least = if system / 64 > SPILL_BURST_LEAST { system / 64 } else { SPILL_BURST_LEAST };
@@ -313,11 +315,12 @@ struct WddmSpillGuard {
     over_streak: u32,
     cooldown: u32,
     warned: bool,
+    next_trim_at: Option<Instant>,
 }
 
 impl WddmSpillGuard {
     const fn new() -> Self {
-        Self { over_streak: 0, cooldown: 0, warned: false }
+        Self { over_streak: 0, cooldown: 0, warned: false, next_trim_at: None }
     }
 
     fn observe(&mut self, dedicated: u64, figures: Figures) -> WddmSpillAction {
@@ -334,11 +337,14 @@ impl WddmSpillGuard {
             if burst || self.over_streak >= SPILL_SUSTAINED_LOOKS {
                 let warn = !self.warned;
                 self.warned = true;
-                let trim = self.cooldown == 0;
+                let now = Instant::now();
+                let time_ready = self.next_trim_at.is_none_or(|t| now >= t);
+                let trim = self.cooldown == 0 && time_ready;
                 if trim {
                     self.cooldown = SPILL_TRIM_COOLDOWN_LOOKS;
+                    self.next_trim_at = Some(now + SPILL_TRIM_MIN_INTERVAL);
                 } else {
-                    self.cooldown -= 1;
+                    self.cooldown = self.cooldown.saturating_sub(1);
                 }
                 return WddmSpillAction { warn, trim, sustained: self.over_streak };
             }
@@ -372,18 +378,21 @@ fn check_wddm_spill_guard(card: Option<Figures>) {
             action.sustained
         );
     }
-    if action.trim && trim_spill_now() {
-        SPILL_TRIMS.fetch_add(1, Relaxed);
+    if action.trim {
+        let _ = trim_spill_now();
     }
 }
 
-pub(crate) fn trim_spill_caches() {
+pub(crate) fn trim_spill_caches() -> u64 {
+    let before = crate::hostmem::now().total(crate::hostmem::Place::Card);
     crate::card_pool::trim(SPILL_CARD_POOL_KEEP_EMPTY);
-    crate::heaps::trim_idle_card_spare();
+    let queued = crate::heaps::trim_idle_card_spare();
     crate::ownedslab::sweep();
     crate::mips::trim_read_pool();
     crate::detile_gpu::trim_idle();
-    let _ = crate::rt::trim_spare_slabs();
+    let slabs = crate::rt::trim_spare_slabs();
+    let after = crate::hostmem::now().total(crate::hostmem::Place::Card);
+    before.saturating_sub(after).saturating_add(queued).saturating_add(u64::from(slabs > 0))
 }
 
 struct SpillTrimRunning;
@@ -404,8 +413,18 @@ fn trim_spill_now() -> bool {
         .spawn(move || {
             let _running = running;
             let started = Instant::now();
-            trim_spill_caches();
-            tracing::info!("card memory: spill cache trim completed in {} ms", started.elapsed().as_millis());
+            let freed = trim_spill_caches();
+            if freed > 0 {
+                SPILL_TRIMS.fetch_add(1, Relaxed);
+                tracing::info!(
+                    freed_mb = freed >> 20,
+                    elapsed_ms = started.elapsed().as_millis() as u64,
+                    "card memory: spill cache trim released idle pools"
+                );
+            } else {
+                let mut g = WDDM_SPILL_GUARD.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                g.next_trim_at = Some(Instant::now() + SPILL_TRIM_NOOP_INTERVAL);
+            }
         })
         .is_ok()
 }

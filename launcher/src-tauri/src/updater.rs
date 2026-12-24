@@ -616,9 +616,7 @@ fn build_release_track(
     let launcher_behind = is_newer(CURRENT_VERSION, &version);
     let client_behind = local_client.is_some_and(|cv| is_newer(cv, &version));
     let update_available = (launcher_behind || client_behind) && asset.is_some();
-    let is_tester = !update_available
-        && (is_newer(&version, CURRENT_VERSION)
-            || local_client.is_some_and(|cv| is_newer(&version, cv)));
+    let is_tester = false;
     let parsed_notes = parse_release_notes(&rel.body);
     ReleaseTrack {
         version,
@@ -680,8 +678,8 @@ fn check_source(
         latest_rc_url,
         channel: channel.to_owned(),
         update_available: false,
-        is_tester: true,
-        release_name: format!("Local / Tester Build v{CURRENT_VERSION}"),
+        is_tester: false,
+        release_name: format!("Local Build v{CURRENT_VERSION}"),
         release_url: if channel == "rc" {
             source.releases_page()
         } else {
@@ -703,7 +701,7 @@ fn check_source(
     if response.status() == reqwest::StatusCode::NOT_FOUND {
         return Ok(no_release(
             format!(
-                "No published GitHub release exists on {REPO} yet. You are running a local tester build (Launcher v{CURRENT_VERSION}{}).",
+                "No published GitHub release exists on {REPO} yet. You are running a local build (Launcher v{CURRENT_VERSION}{}).",
                 local_client
                     .as_deref()
                     .map(|v| format!(", Client v{v}"))
@@ -749,7 +747,7 @@ fn check_source(
     let Some(release) = release else {
         return Ok(no_release(
             format!(
-                "No {channel} releases are published on {REPO} yet. You are running a local tester build (Launcher v{CURRENT_VERSION})."
+                "No {channel} releases are published on {REPO} yet. You are running a local build (Launcher v{CURRENT_VERSION})."
             ),
             latest_stable_version,
             latest_stable_url,

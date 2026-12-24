@@ -2088,6 +2088,7 @@ fn evaluate(
         if s.has_pending_retirements() {
             return;
         }
+        crate::cardmem::trim::trim_now_for_switch();
         if !fits_budget(fresh_figures(), size, work) {
             return pause(MEMORY);
         }

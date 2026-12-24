@@ -148,6 +148,9 @@ pub(crate) fn watch_adapter(adapter: &Option<windows::Win32::Graphics::Dxgi::IDX
                 break;
             }
             wake();
+            // Coalesce rapid WDDM budget-change micro-storms under memory pressure
+            // so larp-vram-trim never spins >10 Hz polling DXGI.
+            std::thread::sleep(Duration::from_millis(100));
         }
         // SAFETY: unregister cookie and close event before exit.
         unsafe {
@@ -166,7 +169,7 @@ pub(crate) fn trim_now_for_switch() {
     crate::sharpen::trim_disabled();
     let mut live = Live;
     live.release_empty_heaps(Tier::Over);
-    crate::cardmem::trim_spill_caches();
+    let _ = crate::cardmem::trim_spill_caches();
     if let Some(f) = figures_readonly(true)
         && (f.used >= f.target() / 5 * 4 || crate::cardmem::shared_used() >= (512 << 20))
     {
