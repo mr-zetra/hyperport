@@ -349,6 +349,8 @@ pub(crate) fn now() -> Account {
     let streamed_free = heaps.saturating_sub(taken);
     pools[Pool::Streamed as usize][Place::Card as usize] += taken;
     free[Place::Card as usize] += streamed_free;
+    let textures = &mut pools[Pool::Textures as usize][Place::Card as usize];
+    *textures = textures.saturating_sub(crate::coldtargets::away_bytes());
     Account { pools, free, streamed_free }
 }
 

@@ -4538,6 +4538,9 @@ fn create(usage: HostUse, select: fn(HostUse) -> Result<SelectedDevice, DeviceFa
         if policy.sampler_priming == crate::vendor::SamplerPriming::NativeRoots {
             crate::pipeline::samplers::prime(&device);
         }
+        if usage == HostUse::Gameplay {
+            crate::cardmem::trim::watch_adapter(&adapter);
+        }
         Ok(Host {
             device,
             _sampler_pipelines: sampler_pipelines,
@@ -10938,6 +10941,12 @@ static LINE_MOVED: std::sync::Condvar = std::sync::Condvar::new();
 
 fn line() -> std::sync::MutexGuard<'static, Line> {
     LINE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Returns whether submitted lists on the card or awaiting landing still hold resources.
+pub(crate) fn flights_left() -> bool {
+    let line = line();
+    !line.line.is_empty() || !line.landed.is_empty()
 }
 
 /// Why flights were settled ([`LATE_STATS`]' places from 2 on).
@@ -18924,6 +18933,7 @@ impl HostList {
         if hit {
             return false;
         }
+        copy.used();
         if copy.rest().is_some() {
             self.own_use(copy, wanted);
         }
@@ -22146,6 +22156,7 @@ impl Meter {
             self.intervals.push(dt_us);
             self.adaptive_wait_us += h_us[HITCH_ADAPTIVE_WAIT];
             crate::poolheap::note_gpu_wait(h_us[HITCH_GPU_WAIT]);
+            crate::cardawake::frame(frame_draws);
             crate::reflex::frame_load(crate::reflex::Load {
                 gpu_wait_us: h_us[HITCH_GPU_WAIT],
                 present_us: h_us[HITCH_PRESENT],
@@ -22369,6 +22380,7 @@ impl Meter {
         crate::overlay::perf::second(gpu_percent, copy_mb);
         crate::hostmem::second();
         crate::heaps::second();
+        crate::placedrt::second();
         crate::heapfeed::line(frames);
         crate::shadow::object_direct_line(frames);
         copy_line(frames);
@@ -23562,16 +23574,21 @@ impl Host {
     /// is reserved (the layer reserves none).
     pub(crate) fn video_memory_groups(&self) -> Option<[[u64; 4]; 2]> {
         let adapter = self.adapter.as_ref()?;
+        let _sample = crate::admission::begin_sample();
         let mut own = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
         let mut shared = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
         // SAFETY: plain queries that fill our structures.
-        unsafe {
+        let ok = unsafe {
             adapter
                 .QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut own)
-                .ok()?;
-            adapter
-                .QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &mut shared)
-                .ok()?;
+                .is_ok()
+                && adapter
+                    .QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &mut shared)
+                    .is_ok()
+        };
+        let _gen = _sample.finish(ok);
+        if !ok {
+            return None;
         }
         let all = |m: &DXGI_QUERY_VIDEO_MEMORY_INFO| {
             [m.Budget, m.CurrentUsage, m.AvailableForReservation, m.CurrentReservation]

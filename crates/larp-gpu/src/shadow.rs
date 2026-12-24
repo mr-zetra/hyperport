@@ -54,6 +54,7 @@ use crate::host::{HostList, host};
 
 /// `LARP_OBJECT_DIRECT=1` (opt-in, default off): buffer objects written in place.
 mod objdirect;
+mod wide_small;
 
 /// `LARP_OBJECT_DIRECT`'s line with the frame line, when in use, and the
 /// lines of the closes' uploads ([`owned_upload`]).
@@ -1566,6 +1567,14 @@ pub(crate) fn wide_for_each<T: Send + 'static, F: Fn(T) + Send + Sync + 'static>
     items: Vec<T>,
     work: F,
 ) {
+    wide_for_each_sized(items, work, None);
+}
+
+fn wide_for_each_sized<T: Send + 'static, F: Fn(T) + Send + Sync + 'static>(
+    items: Vec<T>,
+    work: F,
+    weight: Option<wide_small::Work>,
+) {
     let _zone = larp_tracy::zone!("refreshes spread over threads");
     if items.len() < 2 {
         for item in items {
@@ -1573,6 +1582,19 @@ pub(crate) fn wide_for_each<T: Send + 'static, F: Fn(T) + Send + Sync + 'static>
         }
         return;
     }
+    let threads = wide_worker_counts(crate::host::WorkerCpus::current()).1;
+    let wake = match weight {
+        Some(w) => match wide_small::plan(wide_small::on(), w, items.len(), threads) {
+            wide_small::Plan::Here => {
+                for item in items {
+                    work(item);
+                }
+                return;
+            }
+            wide_small::Plan::Wake(k) => k,
+        },
+        None => threads,
+    };
     #[cfg(feature = "diagnostics")]
     let behind = WIDE_BEHIND.with(|b| b.get());
     #[cfg(feature = "diagnostics")]
@@ -1582,7 +1604,13 @@ pub(crate) fn wide_for_each<T: Send + 'static, F: Fn(T) + Send + Sync + 'static>
     let batch = Arc::new(WideBatch::new(items, work));
     let task: Arc<dyn WideTask> = batch.clone();
     workers.batches.lock().unwrap_or_else(|e| e.into_inner()).push_back(task.clone());
-    workers.more.notify_all();
+    if wake >= threads {
+        workers.more.notify_all();
+    } else {
+        for _ in 0..wake {
+            workers.more.notify_one();
+        }
+    }
 
     while batch.remaining.load(Ordering::Acquire) > 0 {
         let next = peek_batch(&mut workers.batches.lock().unwrap_or_else(|e| e.into_inner()));
@@ -1614,7 +1642,8 @@ pub(crate) fn wide_for_each<T: Send + 'static, F: Fn(T) + Send + Sync + 'static>
 
 /// Runs `jobs` through the same chunked pool as typed batches.
 fn wide(jobs: Vec<Job>) {
-    wide_for_each(jobs, |job| job());
+    let count = jobs.len();
+    wide_for_each_sized(jobs, |job| job(), Some(wide_small::Work::refreshes(count, count * WIDE_JOB)));
 }
 
 /// [`wide`], for the host's own work on host copies (a submission's
@@ -1644,13 +1673,19 @@ pub(crate) fn take_snapshots() {
     let _timed = Timed(std::time::Instant::now(), 9);
     #[cfg(feature = "diagnostics")]
     SNAP_STATS[8].fetch_add(1, Ordering::Relaxed);
-    wide_for_each(copy_groups(snaps), |group| {
-        for (src, dst, len) in group {
-            // SAFETY: the caller's ranges: a host copy's mapping and
-            // its snapshot, which do not overlap.
-            unsafe { std::ptr::copy_nonoverlapping(src as *const u8, dst as *mut u8, len) };
-        }
-    });
+    let count = snaps.len();
+    let snap_bytes: usize = snaps.iter().map(|s| s.2).sum();
+    wide_for_each_sized(
+        copy_groups(snaps),
+        |group| {
+            for (src, dst, len) in group {
+                // SAFETY: the caller's ranges: a host copy's mapping and
+                // its snapshot, which do not overlap.
+                unsafe { std::ptr::copy_nonoverlapping(src as *const u8, dst as *mut u8, len) };
+            }
+        },
+        Some(wide_small::Work::bytes(count, snap_bytes)),
+    );
 }
 
 /// Diagnostics, since the last frame-rate line: refreshes around declared

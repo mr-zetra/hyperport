@@ -175,6 +175,8 @@ struct Heap {
     /// shader-visible view heap), and how many staging slots there are.
     base: u32,
     slots: u32,
+    /// Upper bound of the staged region (decremented as loans are granted).
+    lent_limit: Apart<AtomicU32>,
     /// Slots never handed out start here.
     next: Apart<AtomicU32>,
     /// The heap's table of raw view shifts (`super::host::write_shift`).
@@ -224,12 +226,38 @@ pub(super) fn use_region(
         free: Apart(Mutex::new(Vec::new())),
         base,
         slots,
+        lent_limit: Apart(AtomicU32::new(slots)),
         owner: (0..slots).map(|_| AtomicU64::new(0)).collect(),
         framed: (0..slots).map(|_| AtomicPtr::new(std::ptr::null_mut())).collect(),
     });
     if made.is_err() {
         tracing::warn!("staged views: a second shader-visible view heap, the lists of its tables name single slots, not staged views");
     }
+}
+
+const SPARE: u32 = 1 << 15;
+
+/// Lends `n` unused slots from the top of `from`'s staged region to descriptor bundles.
+pub(super) fn lend(from: &ID3D12DescriptorHeap, n: u32) -> Option<u32> {
+    use std::sync::atomic::Ordering::{AcqRel, Acquire};
+    region_in(from)?;
+    let heap = heap()?;
+    let mut limit = heap.lent_limit.load(Acquire);
+    loop {
+        let next = limit.checked_sub(n)?;
+        if next < heap.next.load(Acquire).saturating_add(SPARE) {
+            return None;
+        }
+        match heap.lent_limit.compare_exchange_weak(limit, next, AcqRel, Acquire) {
+            Ok(_) => return Some(heap.base + next),
+            Err(now) => limit = now,
+        }
+    }
+}
+
+/// Staging slots allocated so far.
+pub(super) fn handed_out() -> u32 {
+    heap().map_or(0, |h| h.next.load(Relaxed))
 }
 
 /// The staged range, only for the heap which owns it.
@@ -2921,7 +2949,8 @@ impl Mine {
         }
         if self.slots.is_empty() {
             let first = heap.next.fetch_add(BLOCK, Relaxed);
-            if first.checked_add(BLOCK).is_none_or(|end| end > heap.slots) {
+            let limit = heap.lent_limit.load(std::sync::atomic::Ordering::Acquire);
+            if first.checked_add(BLOCK).is_none_or(|end| end > limit) {
                 heap.next.fetch_sub(BLOCK, Relaxed);
                 static ONCE: std::sync::Once = std::sync::Once::new();
                 ONCE.call_once(|| {

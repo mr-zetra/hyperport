@@ -1025,15 +1025,26 @@ fn build_zero_loop_thunk(
         emit_lock_inc_rip(&mut code, thunk_offset, stats_off + THUNK_ALIGNED_HITS_OFFSET);
     }
 
+    // Preserve xmm0 on the stack across the SSE2 16-byte aligned zeroing loop,
+    // and restore rsp with `lea` so the loop's final `cmp` flags survive to `ret`.
+    // sub rsp, 16; movdqu [rsp], xmm0; pxor xmm0, xmm0
+    code.extend_from_slice(&[0x48, 0x83, 0xEC, 0x10]);
+    code.extend_from_slice(&[0xF3, 0x0F, 0x7F, 0x04, 0x24]);
+    code.extend_from_slice(&[0x66, 0x0F, 0xEF, 0xC0]);
+
     let aligned_start = code.len();
-    code.extend_from_slice(&[0x48, 0xC7, 0x00, 0, 0, 0, 0]);
-    for off in [8u8, 16, 24, 32, 40, 48, 56] {
-        code.extend_from_slice(&[0x48, 0xC7, 0x40, off, 0, 0, 0, 0]);
+    // movdqa [rax], xmm0; movdqa [rax+16..48], xmm0
+    code.extend_from_slice(&[0x66, 0x0F, 0x7F, 0x00]);
+    for off in [16u8, 32, 48] {
+        code.extend_from_slice(&[0x66, 0x0F, 0x7F, 0x40, off]);
     }
     code.extend_from_slice(&[0x48, 0x83, 0xC0, 0x40]);
     code.extend_from_slice(&[cmp_rex, 0x39, cmp_modrm]);
     let aligned_rel = (aligned_start as isize) - ((code.len() as isize) + 2);
     code.extend_from_slice(&[0x72, aligned_rel as i8 as u8]);
+    // movdqu xmm0, [rsp]; lea rsp, [rsp+16]; ret
+    code.extend_from_slice(&[0xF3, 0x0F, 0x6F, 0x04, 0x24]);
+    code.extend_from_slice(&[0x48, 0x8D, 0x64, 0x24, 0x10]);
     code.push(0xC3);
 
     let unaligned_entry = code.len();

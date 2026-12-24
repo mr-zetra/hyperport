@@ -1590,4 +1590,12 @@ export default {
   "Texture sharpness": "Texture sharpness",
   "16x anisotropic filtering": "16x anisotropic filtering",
   "Full-detail reflections": "Full-detail reflections",
+  "Steadier Sound": "안정적인 사운드",
+  "Decodes audio up to 150 ms ahead and enables Windows Pro Audio MMCSS scheduling to prevent crackling. Custom env overrides take priority.": "오디오를 최대 150 ms 먼저 디코딩하고 Windows Pro Audio MMCSS 스케줄링을 활성화해 잡음을 방지합니다. 사용자 지정 환경 변수가 우선합니다.",
+  "Simple": "간단히",
+  "Settings menu key": "설정 메뉴 키",
+  "First-person key": "1인칭 시점 키",
+  "Performance overlay": "성능 오버레이",
+  "Performance overlay key": "성능 오버레이 키",
+  "Enables DLSS multi-frame generation (2x-6x) on RTX 20, 30, 40 and 50 series cards.": "RTX 20, 30, 40 및 50 시리즈 카드에서 DLSS 다중 프레임 생성(2x-6x)을 활성화합니다.",
 }

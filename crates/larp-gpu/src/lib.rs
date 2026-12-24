@@ -16,6 +16,7 @@
 //! `present` (swap chain).
 
 pub mod adapter;
+mod admission;
 mod amdgen;
 pub mod amd_nr;
 pub mod antilag;
@@ -23,6 +24,12 @@ pub mod arc;
 pub mod vrr;
 mod cacheprune;
 mod card_pool;
+mod cardawake;
+mod coldtargets;
+mod commit_pressure;
+mod depthmem;
+mod placedrt;
+mod texslab;
 mod fgcadence;
 mod submitzones;
 mod submitahead;

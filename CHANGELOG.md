@@ -4,6 +4,21 @@ All notable changes to **Hyperport** are documented below. Full per-version note
 
 ---
 
+## [v0.4.0](docs/releases/v0.4.0.md) — Memory, Pacing, Visual Fidelity & Platform Engineering Upgrade (`v0.3.5 → v0.4.0`)
+
+- **Priority Zero — VRAM Management Rework (`4–16+ GB` GPUs)**:
+  - Enabled cold kept-mip scanning and trimming (`mips::take_cold` + `cardmem::trim::cold_mips_due`) across all `4–16+ GB` cards (`32/64/96 MiB` urgency floors, expanded candidate scan), added pre-driver `admission` tracking, added `placedrt` standalone RT heaps for low-VRAM NVIDIA GPUs, added `texslab` (`4 MiB` bitmask slabs + `8 MiB` heaps for `<= 1 MiB` textures), added `coldtargets` idle AliasPool copy eviction, added `512 MiB` AliasPool sub-heap splitting (`LARP_ALIAS_HEAP_MAX_MB`), synchronous empty card heap draining in `heaps::trim_idle_card_spare`, `LARP_PAGING_SHED` urgent reclaim on `residency` paging stalls, and DXGI `RegisterVideoMemoryBudgetChangeNotificationEvent` wakeups.
+- **System RAM, Virtual Memory & Title Allocator Telemetry**:
+  - Fixed `XMemGetWorkingSetStatistics` to track title-only working set and `gpu_optimal` allocations instead of full host process commit; released `XMemMapPhysicalPages` lock around GPU remapping waits; vectorized `build_zero_loop_thunk` (`movdqa` SSE zeroing); added `commit_pressure` (`Normal / Tight / Critical`) wired to `HYPERPORT_VIRTUAL_MEMORY` + growable Windows pagefile estimation (`overlay::pagefile::growth`); scaled `ramtrim` intervals cleanly across `8/16 GB` and `20+ GB` RAM systems.
+- **CPU/GPU Frame Pacing, Descriptor & Pipeline Efficiency**:
+  - Added `wide_small` cost-aware inline execution vs proportional worker wakeups, `depthmem` background NVIDIA depth pre-warming, `cardawake` (`LARP_CARD_AWAKE`) GPU clock maintenance across dark/menu frames via `reflex::lift`, `directslab` concurrency guard (`GROWING` mutex), `descriptor::lent` dynamic bundle slot lending from staged slack + `descriptor::room` retry-on-exhaustion, `pipeline::repeats` state/container hashing cache, and `hooks::node_lock` (`LARP_NODE_LOCK_PAIR`) motion lock pairing.
+- **Graphics Visual Fixes & Opt-Out Polish**:
+  - Added `hair` (`LARP_HAIR_TILE_SHADOWS`) sun tile shadow bit-28 patch, extended `tree_quality` / `imposter_quality` LOD ranges (`tree_keys` + `trees_asked` / `trees_fixed` in `larp-hle` & `run.rs`) to eliminate vanishing distant trees above retail presets, enabled `LARP_RT_PREBUILD_MEMO` by default, and added `LARP_D16_BIAS` opt-out control for 16-bit depth bias scaling.
+- **Overlay Telemetry, Unified Launcher Sync & Server v0.4.0**:
+  - Renamed overlay commit meter to **`Commit`** with growable pagefile headroom, lowered shared GPU spill display threshold to `64 MiB`, scaled VRAM pool legend thresholds for `4–6 GB` GPUs, exposed overlay/position/scale/opacity & stick sensitivity/curve controls in `controls.ts`, defaulted `submit_ahead` to `true`, removed dead `LARP_DSTORAGE_NVME`, updated `MFG-Unlocker v1.8.1` badge, unified Launcher release & server UI to the Main channel, eliminated `Box::leak` in `hyperport-server`, added `/reports` per-client rate limiting, fixed per-tag `html_url`, and tuned DB pollers.
+
+---
+
 ## [v0.3.5](docs/releases/v0.3.5.md) — Cold-Mip Scan Fix, Faster Switch Recovery & Non-Blocking Server (`v0.2.8 → v0.3.5`)
 
 - **Urgency-Scaled Cold Kept-Mip Reclamation (`mips::trim_cold`)**: Fixed `take_cold` stopping at a recently touched head entry in `self.kept`; scans up to `128` candidates and scales idle thresholds (`1.5s / 30 frames` over-budget or `>= 1 GiB` shared spill; `4s / 60 frames` at `>= 90%`; `12s / 180 frames` calm) with up to `32 MiB` burst drops per pass.

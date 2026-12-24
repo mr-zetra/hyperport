@@ -1244,7 +1244,7 @@ fn try_layout(
     };
     let heaps_n = if one_heap { 1 } else { 3 };
     let mut tile_maps: Vec<Option<Arc<[u32]>>> = vec![None; ones.len()];
-    let (offsets, placed) = if tiled {
+    let (offsets, heap_of, placed, heap_kinds) = if tiled {
         // Tiles (module comment, "Tiled"): what cannot be reserved (depth
         // and stencil, which the host refuses in tiles; a 3D texture under
         // the third tier) is placed whole in the same heap
@@ -1264,11 +1264,8 @@ fn try_layout(
             tile_maps[i] = map.map(Into::into);
         }
         placed.push((0, top * PAGE as u64, usize::MAX));
-        (offsets, vec![placed])
+        (offsets, vec![0; ones.len()], vec![placed], vec![0])
     } else if limit_overlap {
-        // Largest first, each at the lowest offset (0, or the end of one
-        // placed) where everything placed that it would overlap shares a page
-        // with it, by no more than the common-byte limit above.
         let allow = |i: usize, j: usize| -> u64 {
             let (a, b) = (&ones[i], &ones[j]);
             let common = common[i][j];
@@ -1277,44 +1274,40 @@ fn try_layout(
             }
             allowed_overlap(common, a.bytes, a.size, b.bytes, b.size)
         };
-        let mut order: Vec<usize> = (0..ones.len()).collect();
-        order.sort_by_key(|&i| (std::cmp::Reverse(ones[i].size), ones[i].address));
-        let mut placed: Vec<Vec<(u64, u64, usize)>> = vec![Vec::new(); heaps_n];
-        let mut ends: Vec<Vec<u64>> = vec![vec![0]; heaps_n];
-        let mut offsets = vec![0u64; ones.len()];
-        for &i in &order {
-            let one = &ones[i];
-            let there = &mut placed[one.heap];
-            let at = ends[one.heap]
-                .iter()
-                .map(|&end| end.next_multiple_of(one.alignment))
-                .find(|&at| {
-                    there.iter().all(|&(from, to, j)| {
-                        to <= at
-                            || from >= at + one.size
-                            || (shares[i][j] && to.min(at + one.size) - from.max(at) <= allow(i, j))
-                    })
-                })
-                .unwrap_or(0);
-            offsets[i] = at;
-            there.push((at, at + one.size, i));
-            let end = at + one.size;
-            let ends = &mut ends[one.heap];
-            if let Err(spot) = ends.binary_search(&end) {
-                ends.insert(spot, end);
-            }
-        }
-        // Opt in until the hardware and visual gates pass. Set LARP_UHD_PACK=0
-        // to restrict the search to small pools, LARP_POOL_PACK=0 to roll back.
+        let max_heap_bytes = alias_heap_max_bytes();
         static PACK: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
             std::env::var("LARP_POOL_PACK").is_ok_and(|v| v.trim() == "1")
         });
         static UHD: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::enabled_by_default("LARP_UHD_PACK"));
         let large = ones.len() > 256 && ones.len() <= 1024 && *UHD;
-        let size_ordered = (offsets, placed);
-        if *PACK && (ones.len() <= 256 || large) {
-            // The physical hint is each member's first console byte in
-            // the pool's pages laid end to end (address order).
+        if *PACK && (ones.len() <= 256 || large) && max_heap_bytes == 0 {
+            let mut order: Vec<usize> = (0..ones.len()).collect();
+            order.sort_by_key(|&i| (std::cmp::Reverse(ones[i].size), ones[i].address));
+            let mut placed: Vec<Vec<(u64, u64, usize)>> = vec![Vec::new(); heaps_n];
+            let mut ends: Vec<Vec<u64>> = vec![vec![0]; heaps_n];
+            let mut offsets = vec![0u64; ones.len()];
+            for &i in &order {
+                let one = &ones[i];
+                let there = &mut placed[one.heap];
+                let at = ends[one.heap]
+                    .iter()
+                    .map(|&end| end.next_multiple_of(one.alignment))
+                    .find(|&at| {
+                        there.iter().all(|&(from, to, j)| {
+                            to <= at
+                                || from >= at + one.size
+                                || (shares[i][j] && to.min(at + one.size) - from.max(at) <= allow(i, j))
+                        })
+                    })
+                    .unwrap_or(0);
+                offsets[i] = at;
+                there.push((at, at + one.size, i));
+                let end = at + one.size;
+                let ends = &mut ends[one.heap];
+                if let Err(spot) = ends.binary_search(&end) {
+                    ends.insert(spot, end);
+                }
+            }
             let mut unique: Vec<[usize; 2]> = by_page.keys().copied().collect();
             unique.sort_unstable();
             let page_off: HashMap<[usize; 2], u64> =
@@ -1334,16 +1327,23 @@ fn try_layout(
                 .iter()
                 .map(|o| Packed { size: o.size, alignment: o.alignment, heap: o.heap, address: o.address })
                 .collect();
-            multi_order_pack(&packed, heaps_n, &order, &phys_hint, &expanded, &shares, allow, large, size_ordered)
+            let (offsets, placed) = multi_order_pack(&packed, heaps_n, &order, &phys_hint, &expanded, &shares, allow, large, (offsets, placed));
+            let heap_of: Vec<usize> = ones.iter().map(|o| o.heap).collect();
+            let heap_kinds: Vec<usize> = (0..heaps_n).collect();
+            (offsets, heap_of, placed, heap_kinds)
         } else {
-            size_ordered
+            let items: Vec<PlacedItem> = ones
+                .iter()
+                .map(|o| PlacedItem { size: o.size, alignment: o.alignment, kind: o.heap, address: o.address })
+                .collect();
+            pack_placed(&items, heaps_n, max_heap_bytes, |i, j, ov| shares[i][j] && ov <= allow(i, j))
         }
     } else {
-        let packed: Vec<Packed> = ones
+        let items: Vec<PlacedItem> = ones
             .iter()
-            .map(|o| Packed { size: o.size, alignment: o.alignment, heap: o.heap, address: o.address })
+            .map(|o| PlacedItem { size: o.size, alignment: o.alignment, kind: o.heap, address: o.address })
             .collect();
-        pack(&packed, &shares, heaps_n)
+        pack_placed(&items, heaps_n, alias_heap_max_bytes(), |i, j, _| shares[i][j])
     };
     let flags: [D3D12_HEAP_FLAGS; 3] = if one_heap {
         [D3D12_HEAP_FLAG_NONE; 3]
@@ -1369,7 +1369,7 @@ fn try_layout(
             SizeInBytes: size,
             Properties: D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
             Alignment: alignment,
-            Flags: flags[n],
+            Flags: flags[heap_kinds[n]],
         };
         let mut heap: Option<ID3D12Heap> = None;
         // SAFETY: plain creation outside pool lock; OOM triggers one reclaim pass + retry.
@@ -1430,7 +1430,7 @@ fn try_layout(
         .iter()
         .zip(tile_maps)
         .enumerate()
-        .map(|(i, (o, tiles))| (o.address, Place { heap: o.heap, offset: offsets[i], desc: o.desc, tiles }))
+        .map(|(i, (o, tiles))| (o.address, Place { heap: heap_of[i], offset: offsets[i], desc: o.desc, tiles }))
         .collect();
     static NEXT_ID: AtomicU64 = AtomicU64::new(1);
     let id = NEXT_ID.fetch_update(Relaxed, Relaxed, |n| n.checked_add(1)).expect("layout IDs exhausted");
@@ -1520,6 +1520,168 @@ fn tile_layout(
     (offsets, maps, u64::from(top))
 }
 
+/// Default upper bound for each placed alias-pool heap (512 MiB). Prevents
+/// monolithic multi-GiB `CreateHeap` calls from spilling into shared system
+/// memory under WDDM physical VRAM fragmentation.
+const DEFAULT_PLACED_HEAP_MAX_BYTES: u64 = 512 << 20;
+
+fn parse_heap_max_bytes(raw: Option<&str>) -> u64 {
+    match raw {
+        None => DEFAULT_PLACED_HEAP_MAX_BYTES,
+        Some(s) => {
+            let s = s.trim();
+            if s == "0" {
+                0
+            } else if let Ok(mb) = s.parse::<u64>()
+                && mb > 0
+            {
+                mb.saturating_mul(1 << 20).max(PAGE as u64)
+            } else {
+                DEFAULT_PLACED_HEAP_MAX_BYTES
+            }
+        }
+    }
+}
+
+/// Upper bound on each placed alias-pool heap's aligned size
+/// (`LARP_ALIAS_HEAP_MAX_MB`: default `512`; `0` disables splitting).
+fn alias_heap_max_bytes() -> u64 {
+    static MAX: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *MAX.get_or_init(|| {
+        let bytes = parse_heap_max_bytes(std::env::var("LARP_ALIAS_HEAP_MAX_MB").ok().as_deref());
+        tracing::info!(
+            max_mb = bytes >> 20,
+            "alias pool: max placed heap size (LARP_ALIAS_HEAP_MAX_MB; 0 disables splitting)"
+        );
+        bytes
+    })
+}
+
+/// A member as [`pack_placed`] lays it out.
+struct PlacedItem {
+    size: u64,
+    alignment: u64,
+    kind: usize,
+    address: usize,
+}
+
+/// Packs placed members into one or more heaps per kind, capping each heap's
+/// aligned size to `max_heap_bytes` when non-zero (unless a single member itself
+/// exceeds `max_heap_bytes`, in which case it gets a heap of its own that still
+/// accepts zero-growth aliasing partners).
+/// Returns `(offsets, heap_of, placed, heap_kinds)`.
+fn pack_placed<F>(
+    items: &[PlacedItem],
+    kinds_n: usize,
+    max_heap_bytes: u64,
+    can_overlap: F,
+) -> (Vec<u64>, Vec<usize>, Vec<Vec<(u64, u64, usize)>>, Vec<usize>)
+where
+    F: Fn(usize, usize, u64) -> bool,
+{
+    let mut order: Vec<usize> = (0..items.len()).filter(|&i| items[i].size > 0).collect();
+    order.sort_by_key(|&i| (std::cmp::Reverse(items[i].size), items[i].address));
+    let mut offsets = vec![0u64; items.len()];
+    let mut heap_of = vec![0usize; items.len()];
+
+    if max_heap_bytes == 0 {
+        let mut placed: Vec<Vec<(u64, u64, usize)>> = vec![Vec::new(); kinds_n];
+        let mut ends: Vec<Vec<u64>> = vec![vec![0]; kinds_n];
+        let heap_kinds: Vec<usize> = (0..kinds_n).collect();
+        for (i, item) in items.iter().enumerate() {
+            heap_of[i] = item.kind;
+        }
+        for &i in &order {
+            let item = &items[i];
+            let align = item.alignment.max(1);
+            let h = item.kind;
+            let there = &mut placed[h];
+            let at = ends[h]
+                .iter()
+                .map(|&end| end.next_multiple_of(align))
+                .find(|&at| {
+                    let end_at = at + item.size;
+                    there.iter().all(|&(from, to, j)| {
+                        to <= at || from >= end_at || can_overlap(i, j, to.min(end_at) - from.max(at))
+                    })
+                })
+                .unwrap_or(0);
+            offsets[i] = at;
+            heap_of[i] = h;
+            let end_at = at + item.size;
+            there.push((at, end_at, i));
+            let ends = &mut ends[h];
+            if let Err(spot) = ends.binary_search(&end_at) {
+                ends.insert(spot, end_at);
+            }
+        }
+        return (offsets, heap_of, placed, heap_kinds);
+    }
+
+    let mut placed: Vec<Vec<(u64, u64, usize)>> = Vec::new();
+    let mut ends: Vec<Vec<u64>> = Vec::new();
+    let mut heap_kinds: Vec<usize> = Vec::new();
+    let mut heap_tops: Vec<u64> = Vec::new();
+    let mut heap_aligns: Vec<u64> = Vec::new();
+
+    for &i in &order {
+        let item = &items[i];
+        let align = item.alignment.max(1);
+        let mut best: Option<(u64, usize, u64)> = None;
+        for h in 0..placed.len() {
+            if heap_kinds[h] != item.kind {
+                continue;
+            }
+            for &end in &ends[h] {
+                let at = end.next_multiple_of(align);
+                let end_at = at + item.size;
+                let new_top = heap_tops[h].max(end_at);
+                let new_align = heap_aligns[h].max(align);
+                let within_cap = new_top.next_multiple_of(new_align) <= max_heap_bytes
+                    || (end_at <= heap_tops[h] && new_align <= heap_aligns[h]);
+                if !within_cap {
+                    break;
+                }
+                let ok = placed[h].iter().all(|&(from, to, j)| {
+                    to <= at || from >= end_at || can_overlap(i, j, to.min(end_at) - from.max(at))
+                });
+                if ok {
+                    let growth = new_top.saturating_sub(heap_tops[h]);
+                    if best.is_none_or(|(bg, _, _)| growth < bg) {
+                        best = Some((growth, h, at));
+                    }
+                    break;
+                }
+            }
+            if matches!(best, Some((0, _, _))) {
+                break;
+            }
+        }
+        let (h, at) = if let Some((_, h, at)) = best {
+            (h, at)
+        } else {
+            let h = placed.len();
+            placed.push(Vec::new());
+            ends.push(vec![0]);
+            heap_kinds.push(item.kind);
+            heap_tops.push(0);
+            heap_aligns.push(PAGE as u64);
+            (h, 0)
+        };
+        offsets[i] = at;
+        heap_of[i] = h;
+        let end_at = at + item.size;
+        placed[h].push((at, end_at, i));
+        heap_tops[h] = heap_tops[h].max(end_at);
+        heap_aligns[h] = heap_aligns[h].max(align);
+        let ends = &mut ends[h];
+        if let Err(spot) = ends.binary_search(&end_at) {
+            ends.insert(spot, end_at);
+        }
+    }
+    (offsets, heap_of, placed, heap_kinds)
+}
+
 /// A member (or its tiles of its own) as [`pack`] lays it out.
 struct Packed {
     size: u64,
@@ -1533,27 +1695,11 @@ struct Packed {
 /// one placed) where everything placed that it would overlap shares a page
 /// with it (`shares`). Those of no bytes are left at 0, in no heap.
 fn pack(ones: &[Packed], shares: &[Vec<bool>], heaps_n: usize) -> (Vec<u64>, Vec<Vec<(u64, u64, usize)>>) {
-    let mut order: Vec<usize> = (0..ones.len()).filter(|&i| ones[i].size > 0).collect();
-    order.sort_by_key(|&i| (std::cmp::Reverse(ones[i].size), ones[i].address));
-    let mut placed: Vec<Vec<(u64, u64, usize)>> = vec![Vec::new(); heaps_n];
-    let mut ends: Vec<Vec<u64>> = vec![vec![0]; heaps_n];
-    let mut offsets = vec![0u64; ones.len()];
-    for &i in &order {
-        let one = &ones[i];
-        let there = &mut placed[one.heap];
-        let at = ends[one.heap]
-            .iter()
-            .map(|&end| end.next_multiple_of(one.alignment))
-            .find(|&at| there.iter().all(|&(from, to, j)| to <= at || from >= at + one.size || shares[i][j]))
-            .unwrap_or(0);
-        offsets[i] = at;
-        there.push((at, at + one.size, i));
-        let end = at + one.size;
-        let ends = &mut ends[one.heap];
-        if let Err(spot) = ends.binary_search(&end) {
-            ends.insert(spot, end);
-        }
-    }
+    let items: Vec<PlacedItem> = ones
+        .iter()
+        .map(|o| PlacedItem { size: o.size, alignment: o.alignment, kind: o.heap, address: o.address })
+        .collect();
+    let (offsets, _, placed, _) = pack_placed(&items, heaps_n, 0, |i, j, _| shares[i][j]);
     (offsets, placed)
 }
 
@@ -1737,7 +1883,7 @@ fn pack_offset(
 
 /// The size and alignment of a texture of `desc` made castable to `casts`,
 /// where there are any and the host has the call that says.
-fn castable_info(host: &crate::host::Host, desc: &D3D12_RESOURCE_DESC, casts: &[u32]) -> Option<(u64, u64)> {
+pub(crate) fn castable_info(host: &crate::host::Host, desc: &D3D12_RESOURCE_DESC, casts: &[u32]) -> Option<(u64, u64)> {
     use windows::Win32::Graphics::Direct3D12::{D3D12_MIP_REGION, D3D12_RESOURCE_DESC1, ID3D12Device12};
     use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT;
     use windows::core::Interface;
@@ -2633,5 +2779,25 @@ mod packing_tests {
             let after = heaps_bytes(&ones, &best);
             assert!(after <= before);
         }
+    }
+
+    #[test]
+    fn alias_heap_cap_splits_disjoint_members_under_512_mib() {
+        const MIB: u64 = 1 << 20;
+        assert_eq!(parse_heap_max_bytes(None), 512 * MIB);
+        assert_eq!(parse_heap_max_bytes(Some("0")), 0);
+        assert_eq!(parse_heap_max_bytes(Some("256")), 256 * MIB);
+
+        let items = vec![
+            PlacedItem { size: 300 * MIB, alignment: PAGE as u64, kind: 0, address: 0 },
+            PlacedItem { size: 300 * MIB, alignment: PAGE as u64, kind: 0, address: 1 },
+            PlacedItem { size: 200 * MIB, alignment: PAGE as u64, kind: 0, address: 2 },
+        ];
+        let (offsets, heap_of, placed, heap_kinds) = pack_placed(&items, 1, 512 * MIB, |_, _, _| false);
+        assert_eq!(placed.len(), 2);
+        assert_eq!(heap_kinds, vec![0, 0]);
+        assert_ne!(heap_of[0], heap_of[1]);
+        assert_eq!(heap_of[2], heap_of[0]);
+        assert_eq!(offsets[2], 300 * MIB);
     }
 }

@@ -1323,4 +1323,12 @@ export default {
   "Texture sharpness": "Texture sharpness",
   "16x anisotropic filtering": "16x anisotropic filtering",
   "Full-detail reflections": "Full-detail reflections",
+  "Steadier Sound": "Daha Kararlı Ses",
+  "Decodes audio up to 150 ms ahead and enables Windows Pro Audio MMCSS scheduling to prevent crackling. Custom env overrides take priority.": "Sesi 150 ms önceden çözer ve cızırtıyı önlemek için Windows Pro Audio MMCSS zamanlamasını etkinleştirir. Özel ortam geçersiz kılmaları önceliklidir.",
+  "Simple": "Basit",
+  "Settings menu key": "Ayarlar menüsü tuşu",
+  "First-person key": "Birinci şahıs tuşu",
+  "Performance overlay": "Performans katmanı",
+  "Performance overlay key": "Performans katmanı tuşu",
+  "Enables DLSS multi-frame generation (2x-6x) on RTX 20, 30, 40 and 50 series cards.": "RTX 20, 30, 40 ve 50 serisi kartlarda DLSS çoklu kare oluşturmayı (2x-6x) etkinleştirir.",
 }

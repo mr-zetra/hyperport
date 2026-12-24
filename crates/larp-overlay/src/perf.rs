@@ -246,7 +246,7 @@ mod tests {
         let layout = Layout::new(&v);
         assert!(layout.blocks.iter().any(|(_, b)| matches!(
             b,
-            Block::Meter { label, fraction: Some(f), .. } if *label == "Virtual mem" && *f > 0.24 && *f < 0.26
+            Block::Meter { label, fraction: Some(f), .. } if *label == "Commit" && *f > 0.24 && *f < 0.26
         )));
     }
 }

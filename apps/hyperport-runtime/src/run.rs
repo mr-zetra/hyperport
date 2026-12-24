@@ -447,6 +447,10 @@ pub fn run(
     unsafe { larp_hle::water_order::install(&hash, image.base(), image.info().size_of_image as usize) };
     crate::weather::install(&hash, image.base());
     crate::rain::install(&hash, image.base(), image.info().size_of_image as usize, crate::weather::installed());
+    if larp_hle::settings::trees_asked() && unsafe { crate::tree_quality::install(&hash, image.base()) }? {
+        larp_hle::settings::trees_fixed();
+    }
+    crate::hair::install(image.base(), image.info().size_of_image as usize);
     crate::copyback::install(&hash, image.base()).map_err(anyhow::Error::msg)?;
     crate::hooks::mip_counts(&hash, image.base());
     #[cfg(feature = "diagnostics")]

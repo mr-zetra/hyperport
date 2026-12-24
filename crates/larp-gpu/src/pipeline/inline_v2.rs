@@ -327,6 +327,15 @@ pub(super) fn legacy_pass() -> blake3::Hash {
             "budget_for(max, headroom::sample(headroom::MAX_AGE).map(|(commit, ram, _)| (commit, ram)))",
             "budget_for(max, make::avail_memory_headroom())",
         )
+        .replace("mod repeats;\n", "")
+        .replace(
+            "    let bytes = unsafe { std::slice::from_raw_parts(code.code, code.size) };\n    Some(repeats::container(bytes, || shader(stage, bytes)))",
+            "    Some(shader(stage, unsafe {\n        std::slice::from_raw_parts(code.code, code.size)\n    }))",
+        )
+        .replace(
+            "let host = make::Pending::of_stream(shaders.clone(), graphics, record.state());",
+            "let host = make::Pending::new(shaders.clone(), graphics);",
+        )
         .replace(
             "\n            .or_else(|| inline_v2::specialize(container, hash, host))",
             "",

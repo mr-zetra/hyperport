@@ -883,27 +883,63 @@ fn trim_card_spare(growth: Growth, empty: bool, empty_since: Option<u64>, now: u
     empty && growth.allowed(now) && empty_since.is_some_and(|since| now.saturating_sub(since) >= idle_ms)
 }
 
-/// Releases cold, fully empty DEFAULT heaps under local memory pressure.
-/// The pool lock covers the age check and removal, so a racing allocation
-/// either gets the heap and clears its age or searches for another one.
-pub(crate) fn trim_idle_card_spare() {
-    let Some(f) = crate::cardmem::figures() else { return };
-    let Some(idle_ms) = card_spare_idle_ms(f, crate::cardmem::tight_budget()) else { return };
+/// Runs `work` on a dedicated worker thread so ahead-of-time heap creation
+/// never blocks a command-list recording thread.
+pub(crate) fn ahead(work: fn()) -> bool {
+    use std::sync::{OnceLock, mpsc};
+    static WORKER: OnceLock<Option<mpsc::SyncSender<fn()>>> = OnceLock::new();
+    WORKER
+        .get_or_init(|| {
+            let (tx, rx) = mpsc::sync_channel::<fn()>(8);
+            let run = move || {
+                for work in rx {
+                    work();
+                }
+            };
+            std::thread::Builder::new().name("larp-heaps-ahead".into()).spawn(run).ok().map(|_| tx)
+        })
+        .as_ref()
+        .is_some_and(|tx| tx.try_send(work).is_ok())
+}
+
+/// Releases cold, fully empty DEFAULT heaps under local memory pressure and
+/// returns the total bytes queued for asynchronous destruction.
+pub(crate) fn trim_idle_card_spare() -> u64 {
+    let Some(f) = crate::cardmem::figures() else { return 0 };
+    let urgent = crate::cardmem::take_urgent_trim();
+    let idle_ms = if urgent {
+        0
+    } else {
+        let Some(ms) = card_spare_idle_ms(f, crate::cardmem::tight_budget()) else { return 0 };
+        ms
+    };
+    let over_budget = urgent || f.over_budget();
     let now = crate::host::now_ms();
-    // Start the worker outside the pool lock. Only a nonblocking offer
-    // happens under it, so a refused spare never disappears from the pool.
-    let Some(queue) = crate::host::release_queue() else { return };
+    let Some(queue) = crate::host::release_queue() else { return 0 };
+    let mut offered_bytes = 0u64;
     for kind in CARD_KINDS {
         let mut pool = pool(kind);
         let growth = pool.growth;
-        offer_idle_card_spare(&mut pool.heaps, growth, now, idle_ms, |heap| {
-            let bytes = heap.size;
-            // Keep hostmem charged through destruction. On refusal remove
-            // the heap before ReleaseBatch::drop can uncharge or destroy it.
-            let batch = ReleaseBatch { heaps: vec![(kind, heap)], _reservation: None, relief: false };
-            queue.offer(batch, bytes).map(|mut back| back.heaps.pop().unwrap().1)
-        });
+        loop {
+            let mut released_one = 0u64;
+            offer_idle_card_spare(&mut pool.heaps, growth, now, idle_ms, |heap| {
+                let bytes = heap.size;
+                let batch = ReleaseBatch { heaps: vec![(kind, heap)], _reservation: None, relief: false };
+                match queue.offer(batch, bytes) {
+                    None => {
+                        released_one = bytes;
+                        None
+                    }
+                    Some(mut back) => Some(back.heaps.pop().unwrap().1),
+                }
+            });
+            offered_bytes = offered_bytes.saturating_add(released_one);
+            if released_one == 0 || !over_budget {
+                break;
+            }
+        }
     }
+    offered_bytes
 }
 
 fn offer_idle_card_spare<H>(

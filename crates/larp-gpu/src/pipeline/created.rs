@@ -95,6 +95,11 @@ impl Record {
         self.count += 1;
     }
 
+    /// The stream's recorded subobjects, or `None` for non-stream pipelines.
+    pub(super) fn state(&self) -> Option<&[u8]> {
+        self.state.as_deref()
+    }
+
     /// Takes down a subobject the graphics state read.
     ///
     /// # Safety

@@ -255,6 +255,30 @@ fn state() -> std::sync::MutexGuard<'static, Option<State>> {
     STATE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+const TREES_ABOVE: f64 = 2.0;
+
+static TREES_FIXED: AtomicBool = AtomicBool::new(false);
+
+/// Returns whether this run's settings request `tree_quality` or `imposter_quality` above retail.
+pub fn trees_asked() -> bool {
+    let guard = state();
+    guard.as_ref().is_some_and(|s| {
+        s.opts
+            .iter()
+            .filter(|o| matches!(o.def.key, "tree_quality" | "imposter_quality"))
+            .any(|o| o.written().is_some_and(|v| v >= TREES_ABOVE))
+    })
+}
+
+/// Marks the tree LOD extension patch active so `tree_quality` and `imposter_quality` are unlocked.
+pub fn trees_fixed() {
+    TREES_FIXED.store(true, Ordering::Release);
+}
+
+pub(super) fn trees_are_fixed() -> bool {
+    TREES_FIXED.load(Ordering::Acquire)
+}
+
 /// The choice of `s` whose text is `value` (any case) or whose number it
 /// is; `Some(None)` for `default`, `None` if it is neither.
 fn parse(s: &Setting, value: &str) -> Option<Pick> {

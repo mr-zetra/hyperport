@@ -201,11 +201,11 @@ fn pools(account: &crate::hostmem::Account, used: u64) -> Vec<larp_overlay::Pool
     use crate::hostmem::{Place, Pool};
 
     const LIMIT: usize = 6;
-    const MIN_BYTES: u64 = (1u64 << 30).div_ceil(10);
     let mut other = used.max(account.total(Place::Card));
+    let min_bytes = (other / 12).clamp(16 << 20, 100 << 20);
     let mut entries = Vec::with_capacity(LIMIT);
     for (pool, bytes) in account.largest(Place::Card) {
-        if bytes < MIN_BYTES || entries.len() == LIMIT {
+        if bytes < min_bytes || entries.len() == LIMIT {
             break;
         }
         let name = match pool {
@@ -761,10 +761,12 @@ mod sampler {
                 cpu: super::cpu_percent(),
                 ram: crate::host::private_resident(),
                 ram_total: physical_ram(),
-                virtual_memory: crate::host::system_virtual_memory()
-                    .map(|(_, _, _, avail, total)| (total.saturating_sub(avail), total)),
+                virtual_memory: crate::host::system_virtual_memory().map(|(_, _, _, avail, total)| {
+                    let ceiling = total.saturating_add(crate::overlay::pagefile::growth());
+                    (total.saturating_sub(avail), ceiling)
+                }),
                 vram: groups.map(|[local, _]| super::vram(local)),
-                shared: groups.and_then(|[_, [budget, used, ..]]| (used >= 1 << 29).then_some((used, budget))),
+                shared: groups.and_then(|[_, [budget, used, ..]]| (used >= 1 << 26).then_some((used, budget))),
                 frame_warp: crate::framewarp::overlay_stats().map(frame_warp),
                 pipelines: pipelines(crate::pipeline::host_counts()),
             }
@@ -959,12 +961,13 @@ mod sampler {
             account.pools[Pool::Textures as usize] = [103 * mb, 0];
             account.pools[Pool::Geometry as usize] = [102 * mb, 0];
             account.pools[Pool::Streamed as usize] = [300 * mb, 0];
+            account.pools[Pool::Copies as usize] = [30 * mb, 0];
             account.pools[Pool::Upload as usize] = [0, 900 * mb];
             let parts = |used| super::super::pools(&account, used).into_iter()
                 .map(|p| (p.name, p.bytes / mb)).collect::<Vec<_>>();
-            assert_eq!(parts(600 * mb), [("Streamed".into(), 300), ("Other".into(), 197), ("Textures".into(), 103)]);
+            assert_eq!(parts(600 * mb), [("Streamed".into(), 300), ("Textures".into(), 103), ("Geometry".into(), 102), ("Other".into(), 95)]);
             // DXGI can lag the live accounts.
-            assert_eq!(parts(0), [("Streamed".into(), 300), ("Other".into(), 152), ("Textures".into(), 103)]);
+            assert_eq!(parts(0), [("Streamed".into(), 300), ("Textures".into(), 103), ("Geometry".into(), 102), ("Other".into(), 80)]);
         }
 
         #[test]

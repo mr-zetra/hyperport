@@ -1,0 +1,223 @@
+//! System commit pressure monitoring and adaptive cache shedding
+//! (`LARP_COMMIT_PRESSURE`, default on on Windows, off on Wine/Proton).
+//!
+//! Tracks growable and live commit headroom (including automatic Windows page
+//! file expansion via `crate::overlay::pagefile::growth`) and transitions
+//! between `Normal`, `Tight`, and `Critical` tiers with hysteresis so kept
+//! mip caches, empty pools, and preload work stay safe on 8 GB and 16 GB PCs.
+
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU8, Ordering};
+
+pub(crate) fn enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        let asked = std::env::var("LARP_COMMIT_PRESSURE").ok().and_then(|v| {
+            let v = v.trim().to_ascii_lowercase();
+            match v.as_str() {
+                "1" | "on" | "true" | "yes" => Some(true),
+                "0" | "off" | "false" | "no" => Some(false),
+                _ => None,
+            }
+        });
+        let wine = crate::vendor::runs_under_wine();
+        let vm_asked = std::env::var("HYPERPORT_VIRTUAL_MEMORY").ok().and_then(|v| {
+            match v.trim().to_ascii_lowercase().as_str() {
+                "0" | "off" | "false" | "no" | "disabled" => Some(false),
+                _ => None,
+            }
+        });
+        let on = enabled_for(asked.or(vm_asked), wine);
+        if asked.is_some() || vm_asked.is_some() || wine {
+            let why = if asked.is_some() {
+                "set by LARP_COMMIT_PRESSURE"
+            } else if vm_asked.is_some() {
+                "disabled by HYPERPORT_VIRTUAL_MEMORY"
+            } else {
+                "off by default under Wine"
+            };
+            tracing::info!(enabled = on, wine, "commit pressure: {why}");
+        }
+        on
+    })
+}
+
+fn enabled_for(asked: Option<bool>, wine: bool) -> bool {
+    asked.unwrap_or(!wine)
+}
+
+const GIB: u64 = 1 << 30;
+pub(crate) const TIGHT_BELOW: u64 = 3 << 30;
+pub(crate) const NORMAL_FROM: u64 = 5 << 30;
+const LIVE_TIGHT_GROWABLE_BELOW: u64 = 8 * GIB;
+const LIVE_TIGHT_GROWABLE_FROM: u64 = 10 * GIB;
+pub(crate) const CRITICAL_BELOW: u64 = 3 << 29;
+pub(crate) const TIGHT_FROM: u64 = 5 << 29;
+
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum CommitPressure {
+    Normal = 0,
+    Tight = 1,
+    Critical = 2,
+}
+
+impl CommitPressure {
+    fn from_stored(value: u8) -> Self {
+        match value {
+            1 => Self::Tight,
+            2 => Self::Critical,
+            _ => Self::Normal,
+        }
+    }
+
+    pub(crate) fn after(was: Self, headroom: u64) -> Self {
+        if headroom >= NORMAL_FROM {
+            return Self::Normal;
+        }
+        if headroom < CRITICAL_BELOW {
+            return Self::Critical;
+        }
+        match was {
+            Self::Normal if headroom < TIGHT_BELOW => Self::Tight,
+            Self::Normal => Self::Normal,
+            Self::Tight => Self::Tight,
+            Self::Critical if headroom >= TIGHT_FROM => Self::Tight,
+            Self::Critical => Self::Critical,
+        }
+    }
+
+    fn action(self) -> &'static str {
+        match self {
+            Self::Normal => "kept caches and empty pools restored to normal ceilings",
+            Self::Tight => "halved kept mip ceilings and trimmed idle pools",
+            Self::Critical => "paused optional pre-loads and aggressively trimmed caches",
+        }
+    }
+}
+
+static LEVEL: AtomicU8 = AtomicU8::new(CommitPressure::Normal as u8);
+static WARNED: AtomicU8 = AtomicU8::new(0);
+
+pub(crate) fn current() -> CommitPressure {
+    CommitPressure::from_stored(LEVEL.load(Ordering::Relaxed))
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Reading {
+    pub(crate) used: u64,
+    pub(crate) limit: u64,
+    pub(crate) ceiling: u64,
+}
+
+impl Reading {
+    #[cfg(windows)]
+    pub(crate) fn sample_system() -> Option<Self> {
+        use windows_sys::Win32::System::ProcessStatus::{K32GetPerformanceInfo, PERFORMANCE_INFORMATION};
+        let mut perf = PERFORMANCE_INFORMATION {
+            cb: std::mem::size_of::<PERFORMANCE_INFORMATION>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: valid sized `PERFORMANCE_INFORMATION` buffer.
+        if unsafe { K32GetPerformanceInfo(&mut perf, perf.cb) } == 0 {
+            return None;
+        }
+        let page = perf.PageSize as u64;
+        let used = (perf.CommitTotal as u64).saturating_mul(page);
+        let limit = (perf.CommitLimit as u64).saturating_mul(page);
+        let growth = crate::overlay::pagefile::growth();
+        Some(Self { used, limit, ceiling: limit.saturating_add(growth) })
+    }
+
+    #[cfg(not(windows))]
+    pub(crate) fn sample_system() -> Option<Self> {
+        None
+    }
+
+    pub(crate) fn level_after(self, was: CommitPressure) -> CommitPressure {
+        use CommitPressure::{Normal, Tight};
+        let room = self.growable_headroom();
+        let baseline = CommitPressure::after(was, room);
+        let (live_limit, room_limit) = match was {
+            Normal => (TIGHT_BELOW, LIVE_TIGHT_GROWABLE_BELOW),
+            Tight | CommitPressure::Critical => (NORMAL_FROM, LIVE_TIGHT_GROWABLE_FROM),
+        };
+        if baseline == Normal && room < room_limit && self.live_headroom() < live_limit {
+            Tight
+        } else {
+            baseline
+        }
+    }
+
+    pub(crate) fn live_headroom(self) -> u64 {
+        self.limit.saturating_sub(self.used)
+    }
+
+    pub(crate) fn growable(self) -> u64 {
+        self.ceiling.saturating_sub(self.limit)
+    }
+
+    pub(crate) fn growable_headroom(self) -> u64 {
+        self.ceiling.max(self.limit).saturating_sub(self.used)
+    }
+}
+
+pub(crate) fn note(reading: Reading) {
+    if !enabled() {
+        return;
+    }
+    let moved = LEVEL.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |stored| {
+        let was = CommitPressure::from_stored(stored);
+        let now = reading.level_after(was) as u8;
+        (now != stored).then_some(now)
+    });
+    let Ok(stored) = moved else {
+        return;
+    };
+    let was = CommitPressure::from_stored(stored);
+    let now = reading.level_after(was);
+    let bit = 1u8 << (now as u8);
+    let first = now > was && WARNED.fetch_or(bit, Ordering::Relaxed) & bit == 0;
+    if first {
+        tracing::warn!(
+            used_mib = reading.used >> 20,
+            limit_mib = reading.limit >> 20,
+            growth_mib = reading.growable() >> 20,
+            live_headroom_mib = reading.live_headroom() >> 20,
+            growable_headroom_mib = reading.growable_headroom() >> 20,
+            "commit pressure: {was:?} -> {now:?}: Windows commit headroom low; {}",
+            now.action()
+        );
+    } else {
+        tracing::info!(
+            used_mib = reading.used >> 20,
+            limit_mib = reading.limit >> 20,
+            growth_mib = reading.growable() >> 20,
+            live_headroom_mib = reading.live_headroom() >> 20,
+            growable_headroom_mib = reading.growable_headroom() >> 20,
+            "commit pressure: {was:?} -> {now:?}; {}",
+            now.action()
+        );
+    }
+    if now > was {
+        crate::cardmem::trim::wake();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CommitPressure::{Critical, Normal, Tight};
+    use super::*;
+
+    #[test]
+    fn pressure_hysteresis_respects_growable_and_live_headroom() {
+        let r = Reading { used: 10 * GIB, limit: 12 * GIB, ceiling: 17 * GIB };
+        assert_eq!(r.level_after(Normal), Tight);
+        let ample_growth = Reading { used: 10 * GIB, limit: 12 * GIB, ceiling: 30 * GIB };
+        assert_eq!(ample_growth.level_after(Normal), Normal);
+        let critical = Reading { used: 19 * GIB, limit: 20 * GIB, ceiling: 20 * GIB };
+        assert_eq!(critical.level_after(Normal), Critical);
+        let recovery = Reading { used: 14 * GIB, limit: 20 * GIB, ceiling: 24 * GIB };
+        assert_eq!(recovery.level_after(Critical), Normal);
+    }
+}

@@ -158,7 +158,7 @@ impl Default for LaunchOptions {
             shader_prep_mode: default_shader_prep_mode(),
             resizable_bar: default_resizable_bar(),
             dstorage_nvme: true,
-            submit_ahead: false,
+            submit_ahead: true,
             gpu_crash_auto: true,
             gpu_crash_diagnostics: false,
             discord_rpc: true,

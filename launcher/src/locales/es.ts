@@ -1323,4 +1323,12 @@ export default {
   "Texture sharpness": "Texture sharpness",
   "16x anisotropic filtering": "16x anisotropic filtering",
   "Full-detail reflections": "Full-detail reflections",
+  "Steadier Sound": "Sonido más estable",
+  "Decodes audio up to 150 ms ahead and enables Windows Pro Audio MMCSS scheduling to prevent crackling. Custom env overrides take priority.": "Decodifica audio hasta 150 ms por adelantado y activa la programación Windows Pro Audio MMCSS para evitar chasquidos. Las variables de entorno personalizadas tienen prioridad.",
+  "Simple": "Simple",
+  "Settings menu key": "Tecla del menú de ajustes",
+  "First-person key": "Tecla de primera persona",
+  "Performance overlay": "Superposición de rendimiento",
+  "Performance overlay key": "Tecla de superposición de rendimiento",
+  "Enables DLSS multi-frame generation (2x-6x) on RTX 20, 30, 40 and 50 series cards.": "Activa la generación múltiple de fotogramas DLSS (2x-6x) en tarjetas RTX series 20, 30, 40 y 50.",
 }

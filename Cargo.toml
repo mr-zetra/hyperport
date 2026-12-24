@@ -3,14 +3,14 @@ resolver = "3"
 members = ["crates/*", "apps/*"]
 
 [workspace.package]
-version = "0.3.5"
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.98.1"
 license = "GPL-3.0-or-later"
 publish = false
 
 [workspace.dependencies]
-# Internal crates (unified VODKA + MiniXS + Larp + Hyperport architecture)
+# Internal crates (Hyperport runtime architecture)
 larp-core = { path = "crates/larp-core" }
 larp-pe = { path = "crates/larp-pe" }
 larp-loader = { path = "crates/larp-loader" }

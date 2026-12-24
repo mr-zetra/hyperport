@@ -111,6 +111,23 @@ pub(crate) fn upload_heap_retain() -> bool {
     env_bool(&ON, "LARP_UPLOAD_HEAP_RETAIN", "bounded upload heap reserve")
 }
 
+/// Immediately shed empty card heaps and lower streaming pressure when a paging
+/// wait stalls (`LARP_PAGING_SHED`, default on).
+#[inline]
+pub(crate) fn paging_shed() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(&ON, "LARP_PAGING_SHED", "shed VRAM after paging stalls")
+}
+
+/// Release idle list scratch chunks and card constant slabs under card pressure
+/// (`LARP_TRIM_LIST_BUFFERS`, default on).
+#[inline]
+#[allow(dead_code)]
+pub(crate) fn trim_list_buffers() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(&ON, "LARP_TRIM_LIST_BUFFERS", "idle list buffers trimmed under card pressure")
+}
+
 /// cache-v06 packs for translated shaders and compiled pipeline blobs
 /// (`LARP_CACHE_PACK`, default on; `0` falls back to one loose file per entry).
 #[inline]

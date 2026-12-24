@@ -77,7 +77,16 @@ fn free() -> Free {
 /// The value to put for `key`, given what we wrote (`None`: nothing of
 /// ours) and the title's own; `None` leaves the block as it is.
 pub(super) fn value(key: &str, written: Option<f64>, title: Option<f64>) -> Option<f64> {
-    value_with(key, written, title, free())
+    let f = free();
+    value_with(
+        key,
+        written,
+        title,
+        Free {
+            trees: f.trees || super::trees_are_fixed(),
+            ..f
+        },
+    )
 }
 
 pub(super) fn value_with(

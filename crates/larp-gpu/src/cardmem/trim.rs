@@ -128,6 +128,35 @@ pub(crate) fn wake() {
     }
 }
 
+pub(crate) fn watch_adapter(adapter: &Option<windows::Win32::Graphics::Dxgi::IDXGIAdapter3>) {
+    let Some(adapter) = adapter.clone() else { return };
+    let _ = std::thread::Builder::new().name("larp-dxgi-budget".into()).spawn(move || {
+        use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+        use windows::Win32::System::Threading::{CreateEventW, INFINITE, WaitForSingleObject};
+        // SAFETY: plain unnamed auto-reset event.
+        let Ok(event) = (unsafe { CreateEventW(None, false, false, None) }) else { return };
+        // SAFETY: valid IDXGIAdapter3 and event handle.
+        let Ok(cookie) = (unsafe { adapter.RegisterVideoMemoryBudgetChangeNotificationEvent(event) }) else {
+            // SAFETY: valid event handle.
+            unsafe { let _ = CloseHandle(event); }
+            return;
+        };
+        tracing::info!("card memory: DXGI budget change notification active");
+        loop {
+            // SAFETY: waits until OS updates adapter video memory budget.
+            if unsafe { WaitForSingleObject(event, INFINITE) } != WAIT_OBJECT_0 {
+                break;
+            }
+            wake();
+        }
+        // SAFETY: unregister cookie and close event before exit.
+        unsafe {
+            adapter.UnregisterVideoMemoryBudgetChangeNotification(cookie);
+            let _ = CloseHandle(event);
+        }
+    });
+}
+
 /// Immediately releases empty GPU heaps, spill caches, and cold mips during an
 /// upscaler or frame generator switch to keep transient VRAM spikes minimal.
 pub(crate) fn trim_now_for_switch() {
@@ -161,9 +190,10 @@ impl Sources for Live {
         let card = || crate::hostmem::now().total(crate::hostmem::Place::Card);
         let before = card();
         crate::card_pool::trim(usize::from(tier < Tier::Over));
-        crate::heaps::trim_idle_card_spare();
+        let queued = crate::heaps::trim_idle_card_spare();
         let objects = if tier >= Tier::Over { crate::rt::trim_spare_slabs() } else { 0 };
-        let bytes = before.saturating_sub(card());
+        let direct_bytes = before.saturating_sub(card());
+        let bytes = direct_bytes.saturating_add(queued);
         if bytes == 0 && objects > 0 { 1 } else { bytes }
     }
 
@@ -182,7 +212,11 @@ fn figures_readonly(fresh: bool) -> Option<super::Figures> {
     if fresh {
         return super::fresh_figures();
     }
-    super::LOOK.lock().unwrap_or_else(std::sync::PoisonError::into_inner).figures
+    super::LOOK
+        .try_lock()
+        .ok()
+        .and_then(|g| g.figures)
+        .or_else(super::fresh_figures)
 }
 
 fn periodic_due(next: &mut Instant, now: Instant) -> bool {
@@ -194,13 +228,13 @@ fn periodic_due(next: &mut Instant, now: Instant) -> bool {
 }
 
 fn cold_mips_due(f: super::Figures, tier: Tier, dedicated: impl FnOnce() -> u64) -> bool {
-    f.trim_cold()
-        || (tier >= Tier::Critical && f.budget != 0 && f.budget == f.system && dedicated() > 12 << 30)
+    let _ = dedicated;
+    f.trim_cold() || (tier >= Tier::Critical && f.budget != 0)
 }
 
 fn cold_mips_due_with_shared(f: super::Figures, tier: Tier, dedicated: impl FnOnce() -> u64, shared: u64) -> bool {
     cold_mips_due(f, tier, dedicated)
-        || (f.budget != 0 && (tier >= Tier::Over || (tier >= Tier::Critical && shared >= (768 << 20))))
+        || (f.budget != 0 && (tier >= Tier::Over || (tier >= Tier::Warm && shared >= (256 << 20))))
 }
 
 fn live_tick(at_once: bool, periodic: bool, tiered: bool, said: &mut Said) {
@@ -211,12 +245,13 @@ fn live_tick(at_once: bool, periodic: bool, tiered: bool, said: &mut Said) {
         step(&mut state, load, &mut Live, tiered)
     };
     let tier = tick.tier.unwrap_or(Tier::Calm);
-    if tiered && periodic
-        && let Some(f) = figures.filter(|&f| {
+    if tiered && periodic {
+        crate::coldtargets::tick(figures);
+        if let Some(f) = figures.filter(|&f| {
             cold_mips_due_with_shared(f, tier, super::dedicated_bytes, super::shared_used())
-        })
-    {
-        crate::mips::trim_cold(f);
+        }) {
+            crate::mips::trim_cold(f);
+        }
     }
     TIER.store(tier as u8, Ordering::Relaxed);
     COUNTS[0].fetch_add(1, Ordering::Relaxed);
@@ -297,13 +332,13 @@ mod tests {
     }
 
     #[test]
-    fn critical_dxgi_cut_on_a_large_card_keeps_cold_relief() {
+    fn critical_dxgi_cut_keeps_cold_relief_across_vram_tiers() {
         let f = super::super::Figures { budget: 11 * GIB, system: 11 * GIB, used: 10 * GIB };
         let tier = rules::tier(&Load { used: f.used, budget: f.budget }, Tier::Calm);
         assert_eq!(tier, Tier::Critical);
         assert!(cold_mips_due(f, tier, || 16 * GIB));
-        for dedicated in [0, 8 * GIB, 12 * GIB] {
-            assert!(!cold_mips_due(f, tier, || dedicated));
+        for dedicated in [6 * GIB, 8 * GIB, 12 * GIB] {
+            assert!(cold_mips_due(f, tier, || dedicated));
         }
     }
 

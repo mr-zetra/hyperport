@@ -22,7 +22,10 @@ const SLICE_BYTES: usize = 4 << 20;
 const BUDGET: Duration = Duration::from_millis(2);
 const MIN_VIEW_BYTES: usize = 16 << 20;
 const PASS_INTERVAL: Duration = Duration::from_secs(15);
+const HIGH_RAM_PASS_INTERVAL: Duration = Duration::from_secs(60);
+const HIGH_RAM_TOTAL_MB: u64 = 20 * 1024;
 const LOW_RAM_MB: u64 = 4096;
+const HIGH_RAM_LOW_MB: u64 = 6144;
 
 fn enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
@@ -76,7 +79,8 @@ impl Walk {
     }
 
     fn due(&self, now: Instant, low_ram: impl FnOnce() -> bool) -> bool {
-        self.cursor != 0 || self.pass_done.is_none_or(|t| now.duration_since(t) >= PASS_INTERVAL) || low_ram()
+        let interval = if high_ram_system() { HIGH_RAM_PASS_INTERVAL } else { PASS_INTERVAL };
+        self.cursor != 0 || self.pass_done.is_none_or(|t| now.duration_since(t) >= interval) || low_ram()
     }
 
     fn step(
@@ -135,6 +139,17 @@ pub(crate) fn poke() {
 }
 
 #[cfg(windows)]
+fn high_ram_system() -> bool {
+    static HIGH: OnceLock<bool> = OnceLock::new();
+    *HIGH.get_or_init(|| win::total_ram_mb() >= HIGH_RAM_TOTAL_MB)
+}
+
+#[cfg(not(windows))]
+fn high_ram_system() -> bool {
+    false
+}
+
+#[cfg(windows)]
 fn worker() {
     use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_LOWEST};
     // SAFETY: valid call on current thread.
@@ -153,7 +168,8 @@ fn worker() {
             }
             *pending = false;
         }
-        if pipelines_busy() || !walk.due(Instant::now(), || win::available_ram_mb() < LOW_RAM_MB) {
+        let low_threshold = if high_ram_system() { HIGH_RAM_LOW_MB } else { LOW_RAM_MB };
+        if pipelines_busy() || !walk.due(Instant::now(), || win::available_ram_mb() < low_threshold) {
             continue;
         }
         let began = Instant::now();
@@ -199,6 +215,14 @@ mod win {
         pub(super) fn clear(&mut self) {
             self.0.clear();
         }
+    }
+
+    pub(super) fn total_ram_mb() -> u64 {
+        // SAFETY: plain struct zeroed with `dwLength` initialized.
+        let mut mem: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+        mem.dwLength = size_of::<MEMORYSTATUSEX>() as u32;
+        // SAFETY: valid MEMORYSTATUSEX pointer.
+        if unsafe { GlobalMemoryStatusEx(&mut mem) } != 0 { mem.ullTotalPhys >> 20 } else { 0 }
     }
 
     pub(super) fn available_ram_mb() -> u64 {

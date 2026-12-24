@@ -2966,7 +2966,7 @@ impl Store {
         let candidates: Vec<(u64, Name)> = {
             let mut picked = Vec::with_capacity(COLD_TEXTURES);
             let mut planned_bytes = 0u64;
-            for (&since, &name) in self.kept.iter().take(COLD_TEXTURES * 8) {
+            for (&since, &name) in self.kept.iter().take(COLD_TEXTURES * 32) {
                 let Some(s) = self.by_name.get(&name) else { continue };
                 if s.users != 0
                     || s.since != since
@@ -3016,12 +3016,15 @@ pub(crate) fn cold_dropped_bytes() -> u64 {
 }
 
 pub(crate) fn trim_cold(f: crate::cardmem::Figures) {
-    let shared_pressure = crate::cardmem::shared_used() >= (1024 << 20);
+    let shared_pressure = crate::cardmem::shared_used() >= (256 << 20);
     let over = f.over_budget() || shared_pressure;
+    let small_card = crate::cardmem::dedicated_bytes() <= (12 << 30);
     let floor = if over {
-        64 << 20
+        32 << 20
     } else if f.used >= f.target() / 10 * 9 {
-        128 << 20
+        if small_card { 64 << 20 } else { 128 << 20 }
+    } else if small_card {
+        96 << 20
     } else {
         256 << 20
     };
@@ -3079,7 +3082,12 @@ fn kept_budget(figures: Option<crate::cardmem::Figures>, cap: Option<u64>) -> Op
 
 /// An explicit launch limit takes precedence over the target-based ceiling.
 fn kept_limit(target: u64, cap: Option<u64>) -> u64 {
-    cap.unwrap_or_else(|| (target / 24).clamp(128 << 20, 512 << 20))
+    let base = cap.unwrap_or_else(|| (target / 24).clamp(128 << 20, 512 << 20));
+    match crate::commit_pressure::current() {
+        crate::commit_pressure::CommitPressure::Normal => base,
+        crate::commit_pressure::CommitPressure::Tight => base / 2,
+        crate::commit_pressure::CommitPressure::Critical => 0,
+    }
 }
 
 /// `LARP_KEPT_MIPS_MB=<n>`: an optional override of [`kept_limit`], in MiB.

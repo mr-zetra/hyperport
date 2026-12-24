@@ -380,12 +380,24 @@ fn alloc_slice(host: &crate::host::Host, kind: PoolKind, alloc_len: u64) -> Opti
     let (slab_id, offset, buffer, slab_data, gpu, needs_zero) = match hit {
         Some(h) => h,
         None => {
-            let budget = crate::cardmem::figures().map_or(0, |f| f.budget);
-            let charge = SlabCharge::reserve(&BACKING_BYTES, LIVE_BYTES.load(Relaxed), budget)?;
-            // Allocate a fresh 4 MiB GPU_UPLOAD buffer outside the pool lock.
-            let (buf, data) = host
-                .direct_slab_buffer(SLAB_SIZE)
-                .filter(|(_, data)| !data.is_null())?;
+            static GROWING: Mutex<()> = Mutex::new(());
+            let _grow = GROWING.lock().unwrap_or_else(|e| e.into_inner());
+            let mut dropped_retry = Vec::new();
+            let hit2 = {
+                let mut pool = pool_for(kind).lock().unwrap_or_else(|e| e.into_inner());
+                pool.drain_retired(crate::host::finished(), &mut dropped_retry);
+                pool.try_take(alloc_len)
+            };
+            release_slabs(dropped_retry);
+            if let Some(h) = hit2 {
+                h
+            } else {
+                let budget = crate::cardmem::figures().map_or(0, |f| f.budget);
+                let charge = SlabCharge::reserve(&BACKING_BYTES, LIVE_BYTES.load(Relaxed), budget)?;
+                // Allocate a fresh 4 MiB GPU_UPLOAD buffer outside the pool lock.
+                let (buf, data) = host
+                    .direct_slab_buffer(SLAB_SIZE)
+                    .filter(|(_, data)| !data.is_null())?;
             crate::host::name(&buf, || match kind {
                 PoolKind::Uploaded => "direct slab: uploaded buffer objects (4 MiB)".into(),
                 PoolKind::Taken => "direct slab: taken WC buffers (4 MiB)".into(),
@@ -417,6 +429,7 @@ fn alloc_slice(host: &crate::host::Host, kind: PoolKind, alloc_len: u64) -> Opti
                     },
                 );
                 (slab_id, 0, ret_buf, data, base_gpu, false)
+            }
             }
         }
     };

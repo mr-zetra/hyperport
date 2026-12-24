@@ -38,6 +38,56 @@ const MIB: usize = 1 << 20;
 /// Standard memory the title has handed to the system.
 static TRANSFERRED: AtomicUsize = AtomicUsize::new(0);
 
+/// Title-owned working-set bytes across `XMemAllocDefault`, committed virtual
+/// allocations, and allocated physical pages (separate from host D3D12 heaps).
+static TITLE_DEFAULT_BYTES: AtomicUsize = AtomicUsize::new(0);
+static TITLE_VIRTUAL_BYTES: AtomicUsize = AtomicUsize::new(0);
+static TITLE_GPU_OPTIMAL_VA_BYTES: AtomicUsize = AtomicUsize::new(0);
+static TITLE_PHYSICAL_BYTES: AtomicUsize = AtomicUsize::new(0);
+static TITLE_PHYSICAL_GPU_OPT_BYTES: AtomicUsize = AtomicUsize::new(0);
+
+static VIRTUAL_COMMITS: LazyLock<Mutex<HashMap<usize, (usize, bool)>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn record_virtual_commit(at: usize, size: usize, gpu_optimal: bool) {
+    if size == 0 {
+        return;
+    }
+    let mut commits = VIRTUAL_COMMITS.lock().unwrap_or_else(|e| e.into_inner());
+    let prev = commits.insert(at, (size, gpu_optimal));
+    if let Some((old_size, old_gpu)) = prev {
+        TITLE_VIRTUAL_BYTES.fetch_sub(old_size, Ordering::Relaxed);
+        if old_gpu {
+            TITLE_GPU_OPTIMAL_VA_BYTES.fetch_sub(old_size, Ordering::Relaxed);
+        }
+    }
+    TITLE_VIRTUAL_BYTES.fetch_add(size, Ordering::Relaxed);
+    if gpu_optimal {
+        TITLE_GPU_OPTIMAL_VA_BYTES.fetch_add(size, Ordering::Relaxed);
+    }
+}
+
+fn release_virtual_commit(at: usize) {
+    let mut commits = VIRTUAL_COMMITS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((size, gpu_optimal)) = commits.remove(&at) {
+        TITLE_VIRTUAL_BYTES.fetch_sub(size, Ordering::Relaxed);
+        if gpu_optimal {
+            TITLE_GPU_OPTIMAL_VA_BYTES.fetch_sub(size, Ordering::Relaxed);
+        }
+    }
+}
+
+fn title_working_set_bytes() -> (usize, usize) {
+    let gpu_optimal_used = TITLE_GPU_OPTIMAL_VA_BYTES
+        .load(Ordering::Relaxed)
+        .saturating_add(TITLE_PHYSICAL_GPU_OPT_BYTES.load(Ordering::Relaxed));
+    let total = TITLE_DEFAULT_BYTES
+        .load(Ordering::Relaxed)
+        .saturating_add(TITLE_VIRTUAL_BYTES.load(Ordering::Relaxed))
+        .saturating_add(TITLE_PHYSICAL_BYTES.load(Ordering::Relaxed));
+    (total, gpu_optimal_used)
+}
+
 /// The layout of every live `XMemAllocDefault` block, by the user pointer
 /// handed out: the trusted record a free is checked against (the header
 /// below the pointer is the title's to corrupt and proves nothing).
@@ -297,6 +347,9 @@ pub extern "system" fn XMemVirtualAlloc(
         );
     }
     larp_gpu::regions::reserved(at as usize, size, asked_kind, flags, asked_protect, !base.is_null());
+    if !on_demand && kind & MEM_COMMIT != 0 && protect != PAGE_NOACCESS {
+        record_virtual_commit(at as usize, size, flags & GRAPHICS != 0);
+    }
     if on_demand {
         larp_gpu::wcdemand::reserved(at as usize, size, protect);
     }
@@ -470,6 +523,7 @@ fn alloc_default(
         unsafe { dealloc(block, layout) };
         return std::ptr::null_mut();
     }
+    TITLE_DEFAULT_BYTES.fetch_add(layout.size(), Ordering::Relaxed);
     user.cast()
 }
 
@@ -479,6 +533,7 @@ pub extern "system" fn XMemFreeDefault(address: *mut c_void, attributes: u64) {
         return;
     }
     if attributes & ALLOC_32BIT != 0 {
+        release_virtual_commit(address as usize);
         // SAFETY: the 32-bit path allocates a whole virtual reservation.
         unsafe { VirtualFree(address, 0, MEM_RELEASE) };
         return;
@@ -491,6 +546,7 @@ pub extern "system" fn XMemFreeDefault(address: *mut c_void, attributes: u64) {
         tracing::warn!("xmem: ignoring free of unknown block {address:p}");
         return;
     };
+    TITLE_DEFAULT_BYTES.fetch_sub(layout.size(), Ordering::Relaxed);
     // SAFETY: removing the live entry claims this allocation exactly once.
     unsafe { dealloc(address.cast::<u8>().sub(layout.align()), layout) };
 }
@@ -665,6 +721,7 @@ struct Page {
 struct Physical {
     next_page: usize,
     pages: HashMap<usize, Page>,
+    gpu_optimal_pages: std::collections::HashSet<usize>,
     /// The title's reservations that take physical pages, by base: their
     /// length ([`Physical::wanted`]).
     reservations: BTreeMap<usize, usize>,
@@ -857,11 +914,19 @@ pub extern "system" fn XMemAllocatePhysicalPages(
     let mut physical = physical();
     let first = physical.next_page;
     physical.next_page += n * FRAMES;
+    let gpu_optimal = flags & GRAPHICS != 0;
     for index in 0..n {
         let number = first + index * FRAMES;
         physical.pages.insert(number, Page { section: section.clone(), place: None });
+        if gpu_optimal {
+            physical.gpu_optimal_pages.insert(number);
+        }
         // SAFETY: the title passes room for `n` page numbers.
         unsafe { pages.add(index).write(number) };
+    }
+    TITLE_PHYSICAL_BYTES.fetch_add(size, Ordering::Relaxed);
+    if gpu_optimal {
+        TITLE_PHYSICAL_GPU_OPT_BYTES.fetch_add(size, Ordering::Relaxed);
     }
     1
 }
@@ -877,9 +942,24 @@ pub extern "system" fn XMemFreePhysicalPages(n: usize, pages: *const usize) -> B
         return 0;
     }
     let mut physical = physical();
+    let mut freed_total = 0usize;
+    let mut freed_gpu = 0usize;
     for i in 0..n {
         // SAFETY: the title passes `n` page numbers.
-        physical.pages.remove(&unsafe { *pages.add(i) });
+        let number = unsafe { *pages.add(i) };
+        if physical.pages.remove(&number).is_some() {
+            freed_total = freed_total.saturating_add(PAGE);
+            if physical.gpu_optimal_pages.remove(&number) {
+                freed_gpu = freed_gpu.saturating_add(PAGE);
+            }
+        }
+    }
+    drop(physical);
+    if freed_total != 0 {
+        TITLE_PHYSICAL_BYTES.fetch_sub(freed_total, Ordering::Relaxed);
+    }
+    if freed_gpu != 0 {
+        TITLE_PHYSICAL_GPU_OPT_BYTES.fetch_sub(freed_gpu, Ordering::Relaxed);
     }
     1
 }
@@ -894,42 +974,45 @@ pub extern "system" fn XMemMapPhysicalPages(
     let base = address as usize;
     #[cfg(feature = "diagnostics")]
     count_change(n, !pages.is_null());
-    let mut physical = physical();
-    // Pages already shown where the title maps them are left as they are.
-    // Each change of mapping takes whole views away and maps them again,
-    // and under Wine each of those holds the lock over the process's memory
-    // map across wineserver requests, which every write-watch asking and
-    // protection change of ours waits for. Pages that stay where they are
-    // show the same bytes: nothing is told to the GPU side either.
-    if !pages.is_null() && n > 0 {
-        // SAFETY: the title passes `n` page numbers.
-        let wanted = unsafe { std::slice::from_raw_parts(pages, n) };
-        if shown_already(&physical, base, wanted) {
-            larp_gpu::mapping_note(3, n as u64);
-            return address;
+    let range_of = |physical: &Physical| -> (usize, usize) {
+        let (from, to) = reach(physical, base, n * PAGE);
+        if pages.is_null() { (from, to) } else { joins(physical, from, to) }
+    };
+    let mut waited = {
+        let physical = physical();
+        if !pages.is_null() && n > 0 {
+            // SAFETY: the title passes `n` page numbers.
+            let wanted = unsafe { std::slice::from_raw_parts(pages, n) };
+            if shown_already(&physical, base, wanted) {
+                larp_gpu::mapping_note(3, n as u64);
+                return address;
+            }
         }
-    }
-    // Until the pages are mapped again: `unmap` takes whole views away and
-    // maps what stays of them again, and a mapped view is a reservation
-    // until it is committed. A read of title memory in place must not fall
-    // into that gap (`larp_gpu::title_memory_remapping`); reads of other
-    // bytes go on.
-    //
-    // The table is held across that wait, so a change that waits for a
-    // reader in place stops every other mapping call (and `mapped_pages`
-    // gives nothing) until the read ends. What that costs is the log's
-    // "ms of them waiting for reads in place" on the line of changes of
-    // title memory's mapping. No exception handler needs the table
-    // (`alias_pool_pages`), so a fault never waits on it. When
-    // that figure is no longer zero, the steps that lift it: under the table,
-    // compute the range and whether it is shown already; let the table go;
-    // wait for the readers holding nothing; take the table again and compute
-    // the range again; go on if it lies inside the range waited for, else
-    // wait again over the union of the two. The lock order is then the
-    // spans' wait before the table, never the table and then the wait.
-    let (from, to) = reach(&physical, base, n * PAGE);
-    let (from, to) = if pages.is_null() { (from, to) } else { joins(&physical, from, to) };
-    let changing = larp_gpu::title_memory_remapping(from, to - from);
+        range_of(&physical)
+    };
+    // Lock order: wait for any in-place readers via `title_memory_remapping`
+    // while `PHYSICAL` is unlocked so concurrent mappings and `mapped_pages`
+    // never block on the spans wait.
+    let (mut physical, changing) = loop {
+        let changing = larp_gpu::title_memory_remapping(waited.0, waited.1.saturating_sub(waited.0));
+        let physical = physical();
+        if !pages.is_null() && n > 0 {
+            // SAFETY: the title passes `n` page numbers.
+            let wanted = unsafe { std::slice::from_raw_parts(pages, n) };
+            if shown_already(&physical, base, wanted) {
+                drop(changing);
+                larp_gpu::mapping_note(3, n as u64);
+                return address;
+            }
+        }
+        let now = range_of(&physical);
+        if now.0 >= waited.0 && now.1 <= waited.1 {
+            break (physical, changing);
+        }
+        waited = (waited.0.min(now.0), waited.1.max(now.1));
+        drop(physical);
+        drop(changing);
+    };
     unmap(&mut physical, base, n * PAGE);
     if pages.is_null() {
         return address;
@@ -1630,11 +1713,8 @@ pub struct WorkingSet {
     pub kernel_pool_limit: u32,
 }
 
-/// The title's budget and our process's commit as what it uses. No tools
-/// memory: a retail console.
-// shortcut: all fields are filled whatever the flags ask for, and use is
-// not split by bandwidth class (GPU-optimal use reads 0); track
-// allocations per class if a title budgets from that field.
+/// The title's console budget and its own tracked memory usage (excluding
+/// host D3D12 heaps, Staging/Upload buffers, and layer caches).
 pub extern "system" fn XMemGetWorkingSetStatistics(_which: u32, out: *mut WorkingSet) -> BOOL {
     if out.is_null() {
         return 0;
@@ -1646,20 +1726,21 @@ pub extern "system" fn XMemGetWorkingSetStatistics(_which: u32, out: *mut Workin
     // SAFETY: our own process and a sized structure.
     unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, counters.cb) };
     let (gpu_optimal, standard) = larp_gpu::console::current().title_memory();
+    let title_limit = gpu_optimal + standard - TRANSFERRED.load(Ordering::Relaxed);
+    let (tracked_total, tracked_gpu_opt) = title_working_set_bytes();
+    let process_cap = counters.PagefileUsage;
+    let title_used = if process_cap != 0 {
+        tracked_total.min(process_cap)
+    } else {
+        tracked_total
+    };
     let stats = WorkingSet {
-        title_limit: gpu_optimal + standard - TRANSFERRED.load(Ordering::Relaxed),
-        title_used: counters.PagefileUsage,
+        title_limit,
+        title_used,
         gpu_optimal_limit: gpu_optimal,
+        gpu_optimal_used: tracked_gpu_opt.min(title_used),
         ..Default::default()
     };
-    // What the title is told, logged at the first asking and at every
-    // 1,024th: "used" is all the process has committed, the layer's own
-    // memory and the card's included (27 GB in one run's gameplay against a
-    // limit of 13.5 GB). A title that budgets its streaming from these two
-    // figures believes it is far over its limit.
-    // shortcut: the figure is not yet the title's own memory alone (its
-    // heaps and the pages it mapped); count those if this line shows the
-    // title asking.
     static ASKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let asked = ASKED.fetch_add(1, Ordering::Relaxed);
     if asked.is_multiple_of(1024) {
@@ -1668,6 +1749,8 @@ pub extern "system" fn XMemGetWorkingSetStatistics(_which: u32, out: *mut Workin
             which = _which,
             limit_mb = stats.title_limit >> 20,
             used_mb = stats.title_used >> 20,
+            gpu_optimal_used_mb = stats.gpu_optimal_used >> 20,
+            process_commit_mb = process_cap >> 20,
             "title memory: the title asked how much it uses"
         );
     }

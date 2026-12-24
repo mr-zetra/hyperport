@@ -506,7 +506,10 @@ export const graphicsTabFields: string[] = [
   'first_person_key',
   'perfOverlay',
   'perf_overlay',
+  'panel_position',
   'panel_scale',
+  'overlay_opacity',
+  'menu_scale',
   'panel_key',
   'menu_key',
   'perf_alerts',
@@ -521,7 +524,17 @@ export const hdrSliderFields: string[] = [
 ]
 
 /** DualSense options shown on the Controls page. */
-export const dualsenseFields: string[] = ['psInput', 'dsTriggers', 'dsTriggerStrength', 'dsLightbar', 'dsHaptics']
+export const dualsenseFields: string[] = [
+  'psInput',
+  'dsTriggers',
+  'dsTriggerStrength',
+  'dsLightbar',
+  'dsHaptics',
+  'left_stick_sensitivity',
+  'left_stick_curve',
+  'right_stick_sensitivity',
+  'right_stick_curve',
+]
 
 /** Post-processing & screen effect toggles shown under Graphics. */
 export const postfxFields: string[] = [
@@ -559,7 +572,6 @@ export const gameTabPathKeys: (keyof Paths)[] = ['gameDir', 'larpExe', 'dataDir'
 
 /** Advanced tuning fields moved cleanly out of everyday tabs. */
 export const advancedEngineFields: string[] = [
-  'dstorageNvme',
   'submitAhead',
   'dlssPreset',
   'dlssInt8',

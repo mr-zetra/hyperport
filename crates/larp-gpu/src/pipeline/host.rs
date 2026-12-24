@@ -208,7 +208,14 @@ impl GraphicsState {
     /// of subobject stream order.
     fn apply_d16_s8_depth_bias(&mut self) {
         const D16_TO_D24_BIAS_SCALE: i32 = 256;
-        self.rasterizer.DepthBias = if self.promoted_d16_s8 {
+        static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let on = *ENABLED.get_or_init(|| {
+            !matches!(
+                std::env::var("LARP_D16_BIAS").ok().as_deref().map(str::trim),
+                Some("0" | "off" | "false" | "no" | "OFF" | "FALSE" | "NO")
+            )
+        });
+        self.rasterizer.DepthBias = if self.promoted_d16_s8 && on {
             self.title_depth_bias.saturating_mul(D16_TO_D24_BIAS_SCALE)
         } else {
             self.title_depth_bias

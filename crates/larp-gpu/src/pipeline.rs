@@ -18,6 +18,7 @@
 
 #[cfg(test)]
 mod cache_hardware;
+mod repeats;
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -2642,9 +2643,8 @@ fn copy(stage: &'static str, code: &Bytecode) -> Option<Arc<Shader>> {
         return None;
     }
     // SAFETY: the title passes `size` bytes of shader code.
-    Some(shader(stage, unsafe {
-        std::slice::from_raw_parts(code.code, code.size)
-    }))
+    let bytes = unsafe { std::slice::from_raw_parts(code.code, code.size) };
+    Some(repeats::container(bytes, || shader(stage, bytes)))
 }
 
 fn hand_out(
@@ -2655,7 +2655,7 @@ fn hand_out(
     out: *mut This,
 ) -> HRESULT {
     tracing::trace!(?shaders, "pipeline: created");
-    let host = make::Pending::new(shaders.clone(), graphics);
+    let host = make::Pending::of_stream(shaders.clone(), graphics, record.state());
     let builder = of_builder(&shaders);
     // The structure builder's are never made; every other is queued for
     // the workers now, and listed for the next start.

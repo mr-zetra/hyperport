@@ -1620,4 +1620,12 @@ export default {
   "Texture sharpness": "Texture sharpness",
   "16x anisotropic filtering": "16x anisotropic filtering",
   "Full-detail reflections": "Full-detail reflections",
+  "Steadier Sound": "更穩定的音訊",
+  "Decodes audio up to 150 ms ahead and enables Windows Pro Audio MMCSS scheduling to prevent crackling. Custom env overrides take priority.": "預先解碼最多 150 毫秒音訊並啟用 Windows Pro Audio MMCSS 排程以防止破音。自訂環境變數覆寫優先。",
+  "Simple": "精簡",
+  "Settings menu key": "設定選單快速鍵",
+  "First-person key": "第一人稱快速鍵",
+  "Performance overlay": "效能覆蓋層",
+  "Performance overlay key": "效能覆蓋層快速鍵",
+  "Enables DLSS multi-frame generation (2x-6x) on RTX 20, 30, 40 and 50 series cards.": "在 RTX 20、30、40 和 50 系列顯示卡上啟用 DLSS 多影格生成 (2x-6x)。",
 }

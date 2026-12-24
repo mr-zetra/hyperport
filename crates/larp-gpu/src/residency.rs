@@ -3,8 +3,11 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
+use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Graphics::Direct3D12::*;
+use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 use windows::core::Interface;
 
 // Committed read-only textures can be created before paging completes.
@@ -55,6 +58,15 @@ const T_CPU_WAIT_US: usize = 0;
 const T_GATE_US: usize = 1;
 const T_GATE_BUSY: usize = 2;
 const T_PEAK_PENDING: usize = 3;
+
+const BEAT: Duration = Duration::from_millis(25);
+const SLOW: Duration = Duration::from_millis(50);
+const SAY_EVERY: Duration = Duration::from_secs(30);
+static STALLS: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn paging_stalls() -> u64 {
+    STALLS.load(Ordering::Relaxed)
+}
 
 fn paging() -> std::sync::MutexGuard<'static, Paging> {
     PAGING.lock().unwrap_or_else(|e| e.into_inner())
@@ -255,18 +267,119 @@ fn record_elapsed(timing: &[AtomicU64; 4], slot: usize, elapsed: std::time::Dura
 }
 
 fn wait_for_untimed(fence: &ID3D12Fence, value: u64) {
-    // SAFETY: a null event waits synchronously. On failure, poll until
-    // completion or device removal (GetCompletedValue returns u64::MAX).
-    unsafe {
-        if fence
-            .SetEventOnCompletion(value, windows::Win32::Foundation::HANDLE::default())
-            .is_err()
-        {
-            while fence.GetCompletedValue() < value {
-                std::thread::yield_now();
-            }
+    // SAFETY: a plain query.
+    let done = || unsafe { fence.GetCompletedValue() } >= value;
+    if done() {
+        return;
+    }
+    let began = Instant::now();
+    let event = beat_event();
+    // SAFETY: our fence and this thread's auto-reset event.
+    let armed = event.is_some_and(|e| unsafe { fence.SetEventOnCompletion(value, e) }.is_ok());
+    beat_wait(
+        done,
+        || match event.filter(|_| armed) {
+            // SAFETY: live event; timeout bounds each wait slice.
+            Some(e) => unsafe {
+                WaitForSingleObject(e, BEAT.as_millis() as u32);
+            },
+            None => std::thread::sleep(Duration::from_millis(1)),
+        },
+        || began.elapsed(),
+        || {
+            STALLS.fetch_add(1, Ordering::Relaxed);
+        },
+    );
+    let took = began.elapsed();
+    if took >= SLOW {
+        static SAID: Mutex<Option<Instant>> = Mutex::new(None);
+        let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+        if said.is_none_or(|at| at.elapsed() >= SAY_EVERY) {
+            *said = Some(Instant::now());
+            tracing::warn!(
+                ms = took.as_millis() as u64,
+                stalls = paging_stalls(),
+                "residency: paging wait stalled (VRAM pressure); triggering immediate heap reclaim"
+            );
         }
     }
+}
+
+fn beat_wait(done: impl Fn() -> bool, mut sleep: impl FnMut(), elapsed: impl Fn() -> Duration, mut stalled: impl FnMut()) {
+    let mut said = false;
+    while !done() {
+        sleep();
+        if !said && elapsed() >= BEAT {
+            said = true;
+            stalled();
+        }
+    }
+}
+
+fn beat_event() -> Option<HANDLE> {
+    thread_local! {
+        static EVENT: Option<HANDLE> =
+            // SAFETY: unnamed auto-reset event handle kept for this thread's lifetime.
+            unsafe { CreateEventW(None, false, false, None) }.ok();
+    }
+    EVENT.with(|e| *e)
+}
+
+/// Evicts an idle committed texture's physical backing while preserving views and VA.
+pub(crate) fn evict(resource: &ID3D12Resource) -> bool {
+    let Some(host) = crate::host::host() else { return false };
+    let Ok(pageable) = resource.cast::<ID3D12Pageable>() else { return false };
+    let _driver = larp_tracy::zone!("driver: evict idle texture");
+    // SAFETY: live pageable resource whose alias pool users are idle.
+    let gone = unsafe { host.device.Evict(&[Some(pageable)]) };
+    if let Err(e) = &gone {
+        static SAID: AtomicBool = AtomicBool::new(false);
+        if !SAID.swap(true, Ordering::Relaxed) {
+            tracing::warn!(error = %e, "residency: idle texture eviction refused (said once)");
+        }
+    }
+    gone.is_ok()
+}
+
+/// Requests resident backing back for a previously evicted texture ahead of queue submission.
+pub(crate) fn bring_back(resource: &ID3D12Resource) -> bool {
+    let Some(host) = crate::host::host() else { return false };
+    let Ok(pageable) = resource.cast::<ID3D12Pageable>() else { return false };
+    let _driver = larp_tracy::zone!("driver: restore idle texture");
+    if let Some(Some(paging_device)) = DEVICE.get() {
+        let free = paging().free.pop();
+        let fence = free.or_else(|| {
+            // SAFETY: plain fence creation.
+            let fence = unsafe { host.device.CreateFence::<ID3D12Fence>(0, D3D12_FENCE_FLAG_NONE) }.ok()?;
+            Some(PagingFence { fence, value: 0 })
+        });
+        if let Some(mut f) = fence {
+            let value = f.value + 1;
+            // SAFETY: valid pageable and private fence.
+            let ok = unsafe { paging_device.EnqueueMakeResident(D3D12_RESIDENCY_FLAG_NONE, &[Some(pageable)], &f.fence, value) };
+            let mut p = paging();
+            if ok.is_ok() {
+                f.value = value;
+                p.pending.push(Pending {
+                    resource: resource.clone(),
+                    fence: f.fence,
+                    value,
+                    waited: Vec::new(),
+                });
+                PENDING.store(p.pending.len() as u64, Ordering::Release);
+                TIMING[T_PEAK_PENDING].fetch_max(p.pending.len() as u64, Ordering::Relaxed);
+                return true;
+            }
+            p.free.push(f);
+        }
+    }
+    let Ok(pageable) = resource.cast::<ID3D12Pageable>() else { return false };
+    // SAFETY: synchronous fallback when async paging is unavailable or refused.
+    let back = unsafe { host.device.MakeResident(&[Some(pageable)]) };
+    if let Err(e) = &back {
+        tracing::error!(error = %e, "residency: could not restore evicted texture residency");
+    }
+    back.is_ok()
 }
 
 /// For the line of `crate::made`: textures made resident asynchronously,

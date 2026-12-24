@@ -126,6 +126,8 @@ pub(crate) struct HostHeap {
     /// in `kept`, packed as atomic bitset words so `release()` skips locking
     /// `kept` for single slots held by lists (`make_held`).
     kept_dynamic: Box<[std::sync::atomic::AtomicU64]>,
+    /// Slack slots borrowed from the upper end of the staged region for bundles.
+    lent: Option<super::lent::Lent>,
     /// View heaps: the bytes per element of the buffer view at each title
     /// slot, for shaders that pick a buffer by an index they compute
     /// (`larp_shader::emit::SLOT_STRIDES`): an upload buffer of
@@ -963,10 +965,14 @@ impl HostHeap {
             // (A view heap's first dynamic slot is the heap view's for good:
             // `HostHeap::heap_view`; with the loop report its second is
             // the report's, `crate::loopreport`.)
-            next: Mutex::new(DynamicSlots::new(dynamic, fixed)),
+            next: Mutex::new(DynamicSlots::new(
+                dynamic,
+                fixed + if sampler { 0 } else { super::lent::held_back(dynamic) },
+            )),
             kept_dynamic: (0..(dynamic as usize).div_ceil(64))
                 .map(|_| std::sync::atomic::AtomicU64::new(0))
                 .collect(),
+            lent: (!sampler).then(|| super::lent::Lent::new(dynamic)).flatten(),
             strides,
             shifts,
             buffers: AtomicSlotSet::new(if sampler { 0 } else { count }),
@@ -1733,6 +1739,48 @@ impl HostHeap {
     /// Acquire one contiguous range. A failed speculative batch isn't a dropped
     /// draw. Retry the exact request under the same allocator lock.
     pub(crate) fn dynamic_batch(&self, n: u32, preferred: u32) -> Option<(u32, u32)> {
+        self.dynamic_batch_inner(n, preferred).or_else(|| self.refused(n))
+    }
+
+    /// Acquire one contiguous bundle range, lending staged slack slots once the
+    /// list-owned dynamic pool runs low.
+    pub(crate) fn dynamic_bundle(&self, n: u32, preferred: u32) -> Option<(u32, u32)> {
+        let low = self.lent.as_ref().is_some_and(|lent| {
+            let free = self.next.lock().unwrap_or_else(|e| e.into_inner()).free;
+            lent.low(free)
+        });
+        super::lent::bundle(low, || self.dynamic_batch_inner(n, preferred), || self.take_lent(n))
+            .or_else(|| self.refused(n))
+    }
+
+    fn take_lent(&self, n: u32) -> Option<(u32, u32)> {
+        let at = self.lent.as_ref()?.take(n, || {
+            let first = super::stage::lend(&self.heap, super::lent::LOAN);
+            tracing::info!(
+                slots = first.map_or(0, |_| super::lent::LOAN),
+                staged_used = super::stage::handed_out(),
+                "dynamic descriptor slots: low headroom; staged slack lent to bundles (LARP_DESC_LEND)"
+            );
+            first
+        })?;
+        Some((at, n))
+    }
+
+    #[cold]
+    fn refused(&self, n: u32) -> Option<(u32, u32)> {
+        use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+        static REFUSED: AtomicU64 = AtomicU64::new(0);
+        super::room::note_short();
+        let refused = REFUSED.fetch_add(1, Relaxed) + 1;
+        if refused.is_power_of_two() {
+            let free = self.next.lock().unwrap_or_else(|e| e.into_inner()).free;
+            let (lent, lent_free) = self.lent.as_ref().map_or((0, 0), super::lent::Lent::slots);
+            tracing::warn!(refused, n, free, capacity = self.dynamic, lent, lent_free, "dynamic descriptor slots: no free run");
+        }
+        None
+    }
+
+    fn dynamic_batch_inner(&self, n: u32, preferred: u32) -> Option<(u32, u32)> {
         let _zone = larp_tracy::zone_fine!("tables: take dynamic slots");
         if self.sampler || n == 0 || n > self.dynamic {
             return None;
@@ -1754,8 +1802,6 @@ impl HostHeap {
             note_singles_peak(used, self.dynamic);
         }
         let Some((first, n)) = taken else {
-            static ONCE: std::sync::Once = std::sync::Once::new();
-            ONCE.call_once(|| tracing::warn!(n, free, capacity = self.dynamic, "dynamic descriptor slots: no free run"));
             #[cfg(feature = "diagnostics")]
             {
                 use crate::copystat::{C, add};
@@ -2216,6 +2262,13 @@ impl HostHeap {
     ///
     /// [`dynamic`]: HostHeap::dynamic
     pub(crate) fn release(&self, first: u32, n: u32) {
+        if first >= self.dynamic_base + self.dynamic {
+            if let Some(lent) = &self.lent {
+                lent.give(first, n);
+                super::room::given();
+            }
+            return;
+        }
         let Some(at) = first.checked_sub(self.dynamic_base) else {
             return;
         };
@@ -2228,8 +2281,11 @@ impl HostHeap {
         // Keep extraction and recycling under the same allocator lock so
         // the next owner can install its resource as soon as it takes the slot.
         let old = guard.take_kept(start, end, self.dynamic_base as usize, &self.kept_dynamic, &self.kept);
-        guard.clear_range_count(start, end);
+        let given = guard.clear_range_count(start, end);
         drop(guard);
+        if given > 0 {
+            super::room::given();
+        }
         for resource in old {
             resource.retire();
         }

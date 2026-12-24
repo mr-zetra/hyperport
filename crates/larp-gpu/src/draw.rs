@@ -8533,7 +8533,7 @@ impl State {
             once!("rectangle pipeline: drawn with another topology");
         }
         let (p, hidden) = self.quad_pipeline(p);
-        if !self.bind(list, p, false) {
+        if !self.bind_with_retry(list, p, false) {
             #[cfg(feature = "diagnostics")]
             my_counter_shard().failed(path, PrepFailure::Bind);
             return false;
@@ -8745,6 +8745,24 @@ impl State {
         self.host_heaps = self.heaps;
         self.host_roots = [0; 2];
         true
+    }
+
+    #[inline]
+    fn bind_with_retry(&mut self, list: &HostList, p: &HostPipeline, compute: bool) -> bool {
+        if self.bind(list, p, compute) {
+            return true;
+        }
+        self.bind_again(list, p, compute)
+    }
+
+    #[cold]
+    fn bind_again(&mut self, list: &HostList, p: &HostPipeline, compute: bool) -> bool {
+        use crate::descriptor::room;
+        room::take_short()
+            && room::again(|| {
+                let bound = self.bind(list, p, compute);
+                (bound || !room::take_short()).then_some(bound)
+            })
     }
 
     /// What draws and dispatches share: heaps, our root signature, the
@@ -10406,7 +10424,7 @@ impl State {
             once!("dispatch: dropped, with a graphics pipeline");
             return;
         }
-        if !self.bind(list, p, true) {
+        if !self.bind_with_retry(list, p, true) {
             #[cfg(feature = "diagnostics")]
             my_counter_shard().failed(PrepPath::Direct, PrepFailure::Bind);
             DROPPED.fetch_add(1, Ordering::Relaxed);
@@ -12564,7 +12582,7 @@ impl State {
         {
             return Some(first);
         }
-        let (first, taken) = host.dynamic_batch(n, BUNDLE_SLOTS_AT_ONCE)?;
+        let (first, taken) = host.dynamic_bundle(n, BUNDLE_SLOTS_AT_ONCE)?;
         self.hold_bundle_batch(heap_key, first, n, taken);
         Some(first)
     }
@@ -16044,7 +16062,7 @@ impl State {
                 #[cfg(feature = "diagnostics")]
                 PrepPath::Indirect,
             ),
-            DISPATCH => self.bind(list, p, true),
+            DISPATCH => self.bind_with_retry(list, p, true),
             _ => false,
         };
         if !ran {

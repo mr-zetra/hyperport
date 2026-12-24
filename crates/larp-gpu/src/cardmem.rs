@@ -704,6 +704,12 @@ pub(crate) fn pressure_tick(frame: u64) {
     let sample = look();
     let card = sample.figures;
     check_wddm_spill_guard(card);
+    if crate::commit_pressure::enabled()
+        && frame.is_multiple_of(120)
+        && let Some(commit) = crate::commit_pressure::Reading::sample_system()
+    {
+        crate::commit_pressure::note(commit);
+    }
     // Only this function accesses PRESSURE, always by try_lock. Serialize
     // the sample and elastic step so two ticks cannot consume the same event.
     let Ok(mut g) = PRESSURE.try_lock() else { return };
@@ -711,11 +717,20 @@ pub(crate) fn pressure_tick(frame: u64) {
     let (p, seen, window) = &mut *g;
     let delta = seen.sample(budget_total, space_total);
     let refused = delta.budget.saturating_add(delta.space);
+    let stalls = crate::residency::paging_stalls();
+    let new_stall = stalls > PAGING_SEEN.swap(stalls, Relaxed);
+    let paging_stalled = new_stall
+        && crate::perf_flags::paging_shed()
+        && card.is_some_and(|f| f.budget != 0 && f.used >= f.target());
+    if paging_stalled {
+        URGENT_TRIM.store(true, std::sync::atomic::Ordering::Release);
+        trim::wake();
+    }
     // Without a usable budget, keep the pool size and count real refusals.
     let valid_card = pressure_figures(card);
     let next_budget = valid_card
         .and_then(|f| crate::pager::elastic_tick(f.used, texture_heap_room(), f.target(), delta.budget));
-    let pressure = sample.pressure();
+    let pressure = if paging_stalled { CardPressure::OverBudget } else { sample.pressure() };
     let pool_milli = if budget == 0 { 0 } else { (u128::from(used) * 1000 / u128::from(budget)) as u64 };
     let shortage = shortage(refused, delta.space, budget, next_budget);
     if let Some(level) = p.step(Sample { refused: shortage, pool_milli, card: pressure }) {
@@ -751,6 +766,14 @@ fn texture_heap_room() -> u64 {
     crate::texheap::bytes().map_or(0, |[heaps, taken]| {
         heaps.saturating_sub(taken).saturating_sub(crate::texheap::block())
     })
+}
+
+static URGENT_TRIM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static PAGING_SEEN: AtomicU64 = AtomicU64::new(0);
+
+/// Returns true once if a paging stall requested an immediate heap trim.
+pub(crate) fn take_urgent_trim() -> bool {
+    URGENT_TRIM.swap(false, std::sync::atomic::Ordering::AcqRel)
 }
 
 /// Frames between two [`summary`] lines (about half a minute at 30).
@@ -1205,11 +1228,14 @@ pub(crate) fn line(a: &crate::hostmem::Account, kept: u64) -> String {
             mb(moved_bytes)
         )
     });
+    let [_, _, texslab_live, texslab_bytes, _, _, texslab_slabs] = crate::texslab::summary();
+    let cold = crate::coldtargets::summary();
     format!(
         "; the card's budget: target {} of a budget of {}{}, the use {} it by {}; by class: {classes} (what no pool names \
          is with the required){heaps}; since the last line: {} of {} looks over the target, {} kept textures dropped for \
          it ({} MB), {} textures placed in a heap made past it, {} given a heap of their own; of {} streamed textures \
-         placed {} on 4 KiB, {} MB less than at 64 KiB",
+         placed {} on 4 KiB, {} MB less than at 64 KiB; small-texture slabs: {texslab_live} live ({} MB) across \
+         {texslab_slabs} slabs; idle alias evictions: {} MB away ({} evicted, {} returned)",
         mb(f.target()),
         mb(f.budget),
         if f.budget < f.system { " (--card-budget)" } else { "" },
@@ -1224,6 +1250,10 @@ pub(crate) fn line(a: &crate::hostmem::Account, kept: u64) -> String {
         c[PLACED],
         c[PLACED_SMALL],
         mb(c[PLACED_SMALL_SAVED]),
+        mb(texslab_bytes),
+        cold.away_mb,
+        cold.evicted,
+        cold.returned,
     )
 }
 

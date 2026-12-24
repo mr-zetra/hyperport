@@ -1578,7 +1578,7 @@ function renderMfgBannerOnPlay(): string {
         <div class="mfg-inline-info">
           <span class="dot ${enabled ? 'ok' : 'hollow'}"></span>
           <span>
-            <strong>MFG-Unlocker v1.7.3</strong>
+            <strong>MFG-Unlocker v1.8.1</strong>
             <span class="mfg-inline-sub">${
               enabled
                 ? usingDlssFg
@@ -5544,10 +5544,20 @@ interface ReleaseTimelineItem {
 
 const RELEASE_TIMELINE: ReleaseTimelineItem[] = [
   {
+    id: 'v0.4.0',
+    version: '0.4.0',
+    group: '0.4',
+    latest: true,
+    entries: [
+      { area: 'VRAM Sub-Allocation & 4–16+ GB Card Stability', category: 'improved', text: 'Overhauled VRAM management with `512 MiB` AliasPool sub-heap splitting, `4 MiB` small-texture slabs (`texslab`), idle AliasPool eviction (`coldtargets`), `placedrt` RT isolation on NVIDIA, synchronous card-heap draining, DXGI budget notifications, and cold kept-mip trimming across all `4–16+ GB` GPUs.' },
+      { area: 'System RAM, Commit Telemetry & Frame Pacing', category: 'new', text: 'Fixed `XMemGetWorkingSetStatistics` title-only reporting, vectorized guest memory zero-loop thunks, wired `HYPERPORT_VIRTUAL_MEMORY` + growable Windows pagefile headroom into **`Commit`** overlay telemetry & `64 MiB` shared-memory alerts, and added `wide_small` fan-out, `depthmem` pre-warming, `cardawake`, `descriptor::lent`/`room`, `pipeline::repeats`, and `node_lock` pacing fixes.' },
+      { area: 'Hair Shadows, Tree LOD Quality & Unified Platform', category: 'fixed', text: 'Added **`hair` sun tile shadows** (`LARP_HAIR_TILE_SHADOWS`) and extended **`tree_quality` / `imposter_quality`** LOD distance scaling so trees never vanish above retail quality; unified Launcher Main channel, exposed overlay & stick curve controls, removed dead `LARP_DSTORAGE_NVME`, and updated **Hyperport Server v0.4.0** with per-tag links and rate limiting.' },
+    ],
+  },
+  {
     id: 'v0.3.5',
     version: '0.3.5',
     group: '0.3',
-    latest: true,
     entries: [
       { area: 'Cold-Mip Scanning & Pre-Switch VRAM Release', category: 'fixed', text: 'Fixed **`mips::trim_cold`** skipping cold kept mips behind a recently touched head entry: added urgency-scaled idle gates (`1.5s / 30 frames` under over-budget or `>= 1 GiB` shared pressure, `4s / 60 frames` at `>= 90%`) and immediate `61 MiB` sharpening scratch + spare cache reclamation ahead of **FSR/XeSS/Native** context creation.' },
       { area: 'Sub-Second Switch Recovery & 8 GB Streaming Headroom', category: 'improved', text: 'Tightened WDDM re-promotion detection (`6` frames / `8s` cooldown, streak reset after live re-pinning) and lowered `8 GB` **Series S (`36%` / `2496 MiB`)** and **Series X (`30%` / `2048 MiB`)** streaming targets to keep shared-memory spill low.' },
@@ -5851,7 +5861,6 @@ function renderWhatsNew(): string {
         <div>
           <div class="hp-update-ver-row">
             <h2 class="credits-hero-title">Hyperport v${esc(version)}</h2>
-            ${updateInfo?.isTester ? `<span class="hp-tester-pill">${tx('Tester Build')}</span>` : ''}
           </div>
           <p class="credits-hero-sub">
             ${tx('Client')}: ${esc(clientVer ? `v${clientVer}` : t('Not detected'))} · ${tx('Active channel')}: <strong>${esc(chLabel)}</strong> · ${tx('Saves & shader caches stay preserved across updates')}
