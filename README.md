@@ -28,7 +28,7 @@
 
 ## Supported Hardware & Features
 
-| Component | Support in Hyperport v0.4.8 |
+| Component | Support in Hyperport v0.4.9 |
 | --- | --- |
 | **CPUs** | **Intel** & **AMD** x64 (`SSE4.2`, `AVX`, `AVX2`, `FMA`, `BMI1`, `BMI2`, Hybrid P/Ring-E topology scheduling, `LARP_WDDM_BATCH` submit-ahead, `LARP_PHASE_QUEUE_WAIT`, `LARP_THROTTLE_D3D_BG`) |
 | **GPUs** | **NVIDIA** (GTX 900/10/16 & RTX 20/30/40/50 + `LARP_CVV` + PCI Preset K), **AMD Radeon** (Polaris, Vega & RDNA 1–4 + `LARP_FSR4_MODEL`), & **Intel Arc / Iris Xe / UHD** (`LARP_ARC_ATOMIC64`) |

@@ -20,11 +20,14 @@ use std::time::{Duration, Instant};
 
 const SLICE_BYTES: usize = 4 << 20;
 const BUDGET: Duration = Duration::from_millis(2);
+const PRESSURE_BUDGET: Duration = Duration::from_millis(4);
 const MIN_VIEW_BYTES: usize = 16 << 20;
 const PASS_INTERVAL: Duration = Duration::from_secs(15);
+const PRESSURE_PASS_INTERVAL: Duration = Duration::from_secs(5);
 const HIGH_RAM_PASS_INTERVAL: Duration = Duration::from_secs(60);
 const HIGH_RAM_TOTAL_MB: u64 = 20 * 1024;
 const LOW_RAM_MB: u64 = 4096;
+const PRESSURE_RAM_MB: u64 = 2048;
 const HIGH_RAM_LOW_MB: u64 = 6144;
 
 fn enabled() -> bool {
@@ -168,19 +171,28 @@ fn worker() {
             }
             *pending = false;
         }
+        let avail_mb = win::available_ram_mb();
         let low_threshold = if high_ram_system() { HIGH_RAM_LOW_MB } else { LOW_RAM_MB };
-        if pipelines_busy() || !walk.due(Instant::now(), || win::available_ram_mb() < low_threshold) {
+        let acute_pressure = avail_mb < PRESSURE_RAM_MB;
+        if pipelines_busy() || !walk.due(Instant::now(), || avail_mb < low_threshold) {
             continue;
         }
+        let budget = if acute_pressure { PRESSURE_BUDGET } else { BUDGET };
         let began = Instant::now();
         let tick = walk.step(
-            || began.elapsed() >= BUDGET,
+            || began.elapsed() >= budget,
             pipelines_busy,
             |at| win::region(at, &mut names),
             |at, len| win::unlock(at, len),
         );
         if tick.wrapped {
-            walk.pass_done = Some(Instant::now());
+            // Re-arm quicker under acute (<2 GiB) RAM pressure by aging pass_done back.
+            let done_at = Instant::now();
+            walk.pass_done = Some(if acute_pressure {
+                done_at.checked_sub(PASS_INTERVAL - PRESSURE_PASS_INTERVAL).unwrap_or(done_at)
+            } else {
+                done_at
+            });
             names.clear();
         }
         if tick.unlocked > 0 {

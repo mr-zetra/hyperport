@@ -17149,10 +17149,14 @@ impl Host {
         let mut copies = SUBMIT_COPIES.take();
         prepare_copies(runs, late, &mut copies);
         crate::submitzones::to(crate::submitzones::Place::Blocked);
+        let mut pre_settled_us = 0u64;
         if !late {
+            let settle_t0 = std::time::Instant::now();
             self.settle(&mut submitted, WHY_SYNC);
+            pre_settled_us += settle_t0.elapsed().as_micros() as u64;
         } else if let Some(why) = late_blocked(&copies) {
             sendprep::blocked();
+            let settle_t0 = std::time::Instant::now();
             if why == WHY_READ {
                 #[cfg(feature = "diagnostics")]
                 let read_settle = ReadSettle::begin(runs);
@@ -17164,6 +17168,7 @@ impl Host {
             } else {
                 self.settle(&mut submitted, why);
             }
+            pre_settled_us += settle_t0.elapsed().as_micros() as u64;
         }
         crate::submitzones::to(crate::submitzones::Place::Sweep);
         tick();
@@ -17172,7 +17177,9 @@ impl Host {
             // both queues once per reset, under the submission lock, before
             // touching descriptors or starting this submission. No pool,
             // view or slot lock is held while waiting for the relay.
+            let settle_t0 = std::time::Instant::now();
             self.settle(&mut submitted, WHY_SYNC);
+            pre_settled_us += settle_t0.elapsed().as_micros() as u64;
             if let Some(keys) = crate::poolheap::reset_views() {
                 let slots = crate::descriptor::unmake_reset_views(&keys);
                 tracing::debug!(slots, "alias pool: cleared stale object views after a frame reset");
@@ -17180,7 +17187,9 @@ impl Host {
         }
         let now_pools = now_ms();
         if let Some(heaps) = crate::poolheap::replaced_due(now_pools) {
+            let settle_t0 = std::time::Instant::now();
             self.settle(&mut submitted, WHY_SYNC);
+            pre_settled_us += settle_t0.elapsed().as_micros() as u64;
             let cleared = crate::descriptor::unmake_placed_in(&heaps);
             let purged = crate::descriptor::stage::purge_placed_in(&heaps);
             bury(finished());
@@ -17191,7 +17200,6 @@ impl Host {
             }
         }
         if crate::poolheap::repromote_due(now_pools) {
-            self.settle(&mut submitted, WHY_SYNC);
             crate::poolheap::repromote_live_heaps("sustained shared-memory GPU wait");
         }
         let behind = late && flying();
@@ -17265,7 +17273,10 @@ impl Host {
         // The ranges shaders write are counted for it (with the relay).
         crate::shadow::preparing(this_submission);
         let started = std::time::Instant::now();
-        note_hitch_us(HITCH_PRE_PREP, (started - locked).as_micros() as u64);
+        note_hitch_us(
+            HITCH_PRE_PREP,
+            ((started - locked).as_micros() as u64).saturating_sub(pre_settled_us),
+        );
         #[cfg(feature = "diagnostics")]
         let (lock, before) = ((locked - called).as_micros() as u64, (started - locked).as_micros() as u64);
         #[cfg(feature = "diagnostics")]

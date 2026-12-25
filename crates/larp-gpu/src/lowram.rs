@@ -20,7 +20,7 @@ const TIGHT_HEADROOM: u64 = 4 << 30;
 
 /// Free physical RAM floor below which idle retention tightens to 2 s even when
 /// Windows reports large pagefile-backed commit headroom.
-const TIGHT_PHYS_FREE: u64 = 2 << 30;
+const TIGHT_PHYS_FREE: u64 = 3 << 30;
 
 /// Commit headroom check interval during background sweeps.
 const LOOK_EVERY_MS: u64 = 5_000;

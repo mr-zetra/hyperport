@@ -279,7 +279,7 @@ let modProgress: { id: string; message: string; bytes: number; total: number | n
 type ReleaseCategory = 'new' | 'improved' | 'changed' | 'fixed'
 type ReleaseFilter = 'all' | ReleaseCategory
 
-let selectedReleaseId = 'v0.4.8'
+let selectedReleaseId = 'v0.4.9'
 let releaseFilter: ReleaseFilter = 'all'
 let creditsSubTab: 'credits' | 'licenses' = 'credits'
 let githubStats: GithubCommunityStats | null = null
@@ -2183,11 +2183,11 @@ function renderUpscalingCallout(): string {
         <div class="callout-body">
           <span class="callout-icon">${icons.info}</span>
           <p class="callout-text">
-            ${t('Stable 30 FPS baseline with FSR or XeSS Quality upscaling and 2× frame generation.')}
+            ${t('Smooth 60 FPS target with FSR or XeSS Quality upscaling and 2× frame generation.')}
           </p>
         </div>
         <div class="callout-actions">
-          <button type="button" class="btn sm primary" data-action="apply-best-preset">${tx('Apply 30 FPS + FSR 2× Setup')}</button>
+          <button type="button" class="btn sm primary" data-action="apply-best-preset">${tx('Apply 60 FPS + FSR 2× Setup')}</button>
         </div>
       </div>`
   }
@@ -2198,7 +2198,7 @@ function renderUpscalingCallout(): string {
       <div class="callout-body">
         <span class="callout-icon">${icons.spark}</span>
         <p class="callout-text">
-          ${t('Stable 30 FPS baseline with DLSS, FSR, or XeSS upscaling and 2×–6× Frame Generation / MFG.')}
+          ${t('Smooth 60 FPS target with DLSS, FSR, or XeSS upscaling and 2×–6× Frame Generation / MFG.')}
         </p>
       </div>
       <div class="callout-actions">
@@ -2207,7 +2207,7 @@ function renderUpscalingCallout(): string {
             ? `<button type="button" class="btn sm primary" data-action="install-dlss-fg">${icons.download}<span>${tx('Install DLSS FG + MFG')}</span></button>`
             : ''
         }
-        <button type="button" class="btn sm ${needsInstall ? '' : 'primary'}" data-action="apply-best-preset">${tx('Apply 30 FPS + RTX FG Setup')}</button>
+        <button type="button" class="btn sm ${needsInstall ? '' : 'primary'}" data-action="apply-best-preset">${tx('Apply 60 FPS + RTX FG Setup')}</button>
       </div>
     </div>`
 }
@@ -2963,12 +2963,12 @@ function drawSettingsTabContent(): void {
           <div class="setting-row">
             <div class="setting-info">
               <div class="setting-label-row">
-                <span class="setting-label">${tx('Stable 30 FPS + Upscaler & FG Preset')}</span>
+                <span class="setting-label">${tx('Smooth 60 FPS + Upscaler & FG Preset')}</span>
               </div>
-              <p class="setting-desc">${tx('Locks a smooth 30 FPS base cadence with Quality upscaling (DLSS / FSR / XeSS) and 2×–6× Frame Generation / MFG enabled.')}</p>
+              <p class="setting-desc">${tx('Targets a smooth 60 FPS cadence with Quality upscaling (DLSS / FSR / XeSS) and 2×–6× Frame Generation / MFG enabled.')}</p>
             </div>
             <div class="setting-control-cell">
-              <button type="button" class="btn sm primary" data-action="apply-best-preset">${icons.spark}<span>${tx('Apply 30 FPS + FG Preset')}</span></button>
+              <button type="button" class="btn sm primary" data-action="apply-best-preset">${icons.spark}<span>${tx('Apply 60 FPS + FG Preset')}</span></button>
             </div>
           </div>
         </div>
@@ -4700,8 +4700,8 @@ function applyBestPreset(): void {
   if (rebarSupported) {
     config.launch.resizableBar = 'on'
   }
-  pendingSettingWrites.frame_rate = '30'
-  values.frame_rate = '30'
+  pendingSettingWrites.frame_rate = '60'
+  values.frame_rate = '60'
   if (nvidia) {
     config.launch.useMfgUnlocker = true
     void saveConfig(t('MFG-Unlocker: On')).catch(() => undefined)
@@ -4715,7 +4715,7 @@ function applyBestPreset(): void {
     values.frame_generation = '2x'
     values.frame_generator = 'dlss'
     values.reflex = 'on'
-    void flushSettingWrites(t('Stable 30 FPS + DLSS Quality + FG 2× (3×–6× selectable)'))
+    void flushSettingWrites(t('Smooth 60 FPS + DLSS Quality + FG 2× (3×–6× selectable)'))
   } else {
     void saveConfig(t('Performance preset updated')).catch(() => undefined)
     pendingSettingWrites.upscaler = 'fsr'
@@ -4726,7 +4726,7 @@ function applyBestPreset(): void {
     values.upscaler_mode = 'quality'
     values.frame_generation = '2x'
     values.frame_generator = 'fsr'
-    void flushSettingWrites(t('Stable 30 FPS + FSR Quality + FG 2×'))
+    void flushSettingWrites(t('Smooth 60 FPS + FSR Quality + FG 2×'))
   }
   updateFactsBar()
   refreshSettingsViewPreservingFocus()
@@ -4906,6 +4906,9 @@ async function autoApplyInitialSetup(): Promise<void> {
   if (!config.paths.larpExe) return
   if (!setupChecks.length) {
     await refreshSetup()
+  }
+  if (setupChecks.some(c => c.id === 'rebar' && c.status === 'ok')) {
+    config.launch.resizableBar = 'on'
   }
   // Never silently override the user's chosen console profile / texture preset during auto-setup.
   const fixable = setupChecks.filter(c => c.status !== 'ok' && isBulkSetupFix(c) && c.id !== 'preset')
@@ -5621,18 +5624,18 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
  * ============================================================================ */
 
 const BUILTIN_WHATS_NEW = {
-  version: '0.4.8',
+  version: '0.4.9',
   launcherNotes: [
-    'Hyperport v0.4.8 — Lazy Commit, Full-Pool VRAM Recovery, CPU Queue & Multi-Vendor GPU Boost: Slashed upfront Windows commit charge on 16 GiB RAM systems via SEC_RESERVE demand paging, bounded idle auxiliary command lists, gated copy-slab expansion under <=12 GiB VRAM, added zero-alloc GPU FenceCall + WDDM batching + OMSetRenderTargets dedup, and added NVAPI CVV, Intel Arc Atomic64, FSR4 model selection, and Startup Rules 1–9',
-    'Complete v0.4.7 & v0.4.6 Foundation: Includes multi-pool WDDM spill recovery, 4–12 GB D3D12MA 16/32 MiB blocks, universal GTX/RTX/Radeon/Arc placedrt coverage, Intel & AMD x64 CPU advisor support, UPI (mushi@junio) Portal integration, and non-blocking switch isolation',
+    'Hyperport v0.4.9 — Non-Blocking Residency Recovery, Physical-RAM Pager Caps & Copy-Slab Budget Gating: Eliminates synchronous queue-drain & Evict/MakeResident frame hitches, enforces physical RAM + commit headroom on <=16 GiB PCs, fixes pre-adapter copy-slab budget latching, accelerates DXCache working-set trimming below 2 GiB free RAM, and updates the 1-click preset to 60 FPS + auto-ReBAR',
+    'Complete v0.4.8 Foundation: Includes lazy SEC_RESERVE commit, aux list caps, full-pool spill recovery, WDDM batching, OM dedup, multi-vendor GPU support (GTX/RTX/Radeon/Arc), and Startup Rules 1–9',
   ],
   clientNotes: [
-    'Demand-Paged Commit, Aux List Caps & Full-Pool Spill Recovery: Enables lazy SEC_RESERVE xmem commit on <=20 GiB RAM with commit-limit retry backoff, sweeps idle small/compute/copy command lists (cap 32) and copy slabs, registers AliasPool/Textures/placedrt/FedHeap/FrameGen/Sharpen for instant empty-heap release and OOM retry, and monitors live PDH GPU Local Usage against card budget',
-    'CPU Submission, OM Dedup & Multi-Vendor GPU Compatibility: Adds render-phase ring capacity gating, 128-slot allocation-free FenceCall submission with split condvars and EcoQoS timer boost, idle D3D background thread throttling, redundant OMSetRenderTargets elision, PCI-ID NVIDIA arch classification, NVAPI CPU-Visible VRAM (LARP_CVV), Intel Arc Atomic64 emulation + DXIL umax filtering, and RDNA 2/3/4 FSR4 model selection',
+    'Frame Hitch Elimination, Dynamic Copy-Slab Gating & Physical RAM Protection: Switched residency recovery (poolheap::repromote_live_heaps) to non-blocking SetResidencyPriority + cold spill trimming without blocking submission drains, subtracted settled waits from pre_prep_ms telemetry, fixed LARP_COPY_SLAB_BUDGET latching before DXGI budget initialization on 4–8 GB cards, enforced commit.min(physical) WarmPool caps + low_ram elastic growth clamp on <=16 GiB RAM PCs, and raised acute DXCache trim throughput (<2 GiB free)',
+    'Advisor Accuracy & Multi-Vendor CI Hygiene: Fixed false Neural Rendering warnings in overlay::advisor when NR is inactive (using epoch/reserve_active and live alert fix updates), and routed fsr4model/igdext/nvapi_cvv cleanly through crate::vendor policy helpers',
   ],
   fixes: [
-    'Fixed ~6.1 GiB upfront Windows commit inflation on 16 GiB systems, unbounded auxiliary command-list growth, and copy-slab growth bypassing VRAM budget limits on 8 GB GPUs',
-    'Fixed GTX/Turing/Ampere/Ada/Blackwell PCI-ID classification gaps in Advisor, Arc Alchemist Atomic64/umax pipeline failures, legacy NVIDIA ReBAR fallback via NVAPI CVV, and idle runtime update/telemetry sync rules in Launcher & Server',
+    'Fixed multi-hundred-millisecond synchronous pipeline drains during shared-memory residency recovery, inflated copies_owned_mb from pre-adapter LARP_COPY_SLAB_BUDGET latching, and WarmPool keeping 512 MiB on 16 GiB RAM PCs with large pagefiles',
+    'Fixed false "Turn off Neural Rendering" advisor banner when NR is off, updated recommended launcher preset from 30 FPS to 60 FPS with auto-ReBAR on verified hardware, and resolved vendor::tests::only_vendor_module_selects_host_policy CI failure',
   ],
   contributors: ['Zetra (mr-zetra) — Creator, Architecture, Integration, Build & Verification'],
 }
@@ -5656,10 +5659,20 @@ interface ReleaseTimelineItem {
 
 const RELEASE_TIMELINE: ReleaseTimelineItem[] = [
   {
+    id: 'v0.4.9',
+    version: '0.4.9',
+    group: '0.4',
+    latest: true,
+    entries: [
+      { area: 'Hitch Elimination & Non-Blocking Residency Recovery', category: 'fixed', text: 'Replaced blocking queue-draining `Evict` + `EnqueueMakeResident` stalls in `repromote_live_heaps` with non-blocking `SetResidencyPriority(HIGH)` + cold spill cache trimming without `self.settle()` submission stalls, and separated settled wait time from `pre_prep_ms` hitch telemetry.' },
+      { area: 'Physical RAM, Commit & Copy-Slab VRAM Gating', category: 'improved', text: 'Fixed `LARP_COPY_SLAB_BUDGET` latching `false` before DXGI adapter figures initialized (curbing `805 MiB+` owned copy growth on 4–8 GB GPUs) with faster `4 s` tight-VRAM sweeps, enforced `commit.min(physical)` `WarmPool` headroom caps + `low_ram` elastic growth clamping on `<= 16 GiB` RAM PCs, raised `lowram` physical floor to `3 GiB`, and doubled `ramtrim` DXCache slice budget below `2 GiB` free RAM.' },
+      { area: 'Overlay Advisor, 60 FPS Preset & Vendor Policy CI', category: 'fixed', text: 'Fixed false "Turn off Neural Rendering" advisor warnings when NR is inactive (`nr::epoch() != 0 && nr::reserve_active()`), updated the one-click Optimal Preset to `60 FPS` with automatic ReBAR on verified adapters, and resolved `vendor::tests::only_vendor_module_selects_host_policy` across `fsr4model`, `igdext`, and `nvapi_cvv` with zero `larp-gpu` warnings.' },
+    ],
+  },
+  {
     id: 'v0.4.8',
     version: '0.4.8',
     group: '0.4',
-    latest: true,
     entries: [
       { area: 'Demand-Paged Commit, Aux List Bounds & Full-Pool Spill Recovery', category: 'fixed', text: 'Enabled lazy `SEC_RESERVE` demand-paged `xmem` commit on `<= 20 GiB` systems with `ERROR_COMMITMENT_LIMIT` retry backoff, capped idle auxiliary command lists at `32` with post-spill sweeping, gated `ownedslab` expansion on `<= 12 GiB` VRAM, added OOM retry wrappers + instant empty-heap release across `AliasPool`/`Textures`/`placedrt`/`FedHeap`/`FrameGen`/`Sharpen`, tightened 8 GB `pager` budgets, and added live PDH `cardheld` GPU memory caps.' },
       { area: 'CPU Pacing, OM Dedup & Multi-Vendor GPU Upgrades', category: 'improved', text: 'Added 128-slot render-phase ring capacity waits (`phase_room`), allocation-free `FenceCall` WDDM submission batching with split condvars and EcoQoS timer boost, idle D3D background throttling, redundant `OMSetRenderTargets` elision, PCI-ID NVIDIA arch classification, NVAPI CPU-Visible VRAM (`LARP_CVV`), Intel Arc `Atomic64` + DXIL `umax` compatibility, and RDNA 2/3/4 FSR 4 model selection.' },

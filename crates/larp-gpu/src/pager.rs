@@ -163,12 +163,25 @@ fn keep_commit() -> bool {
     }
 }
 
-fn warm_cap_for_headroom(headroom: Option<u64>) -> u64 {
-    match headroom {
-        None => WARM_CAP_NORMAL,
-        Some(h) if h < HEADROOM_CRITICAL => WARM_CAP_CRITICAL,
-        Some(h) if h < HEADROOM_LOW => WARM_CAP_LOW,
-        Some(_) => WARM_CAP_NORMAL,
+fn small_host(installed: Option<u64>) -> bool {
+    installed.is_none_or(|bytes| bytes <= KEEP_INSTALLED)
+}
+
+fn warm_cap_for_headroom(headroom: Option<(u64, u64)>, installed: Option<u64>) -> u64 {
+    let Some((commit, physical)) = headroom else {
+        return WARM_CAP_NORMAL;
+    };
+    let h = if small_host(installed) {
+        commit.min(physical)
+    } else {
+        commit
+    };
+    if h < HEADROOM_CRITICAL {
+        WARM_CAP_CRITICAL
+    } else if h < HEADROOM_LOW {
+        WARM_CAP_LOW
+    } else {
+        WARM_CAP_NORMAL
     }
 }
 
@@ -190,8 +203,8 @@ fn installed_memory() -> Option<u64> {
 /// The warm pool's cap for the host's installed memory and its commit and
 /// physical headroom.
 fn warm_cap_for(keep: bool, installed: Option<u64>, headroom: Option<(u64, u64)>) -> u64 {
-    let cap = warm_cap_for_headroom(headroom.map(|(commit, _)| commit));
-    if !keep || cap < WARM_CAP_NORMAL || installed.is_none_or(|bytes| bytes <= KEEP_INSTALLED) {
+    let cap = warm_cap_for_headroom(headroom, installed);
+    if !keep || cap < WARM_CAP_NORMAL || small_host(installed) {
         return cap;
     }
     // Both, as kept pages are resident: a large page file is no spare RAM.
@@ -2495,7 +2508,7 @@ pub(crate) fn elastic_tick(card: u64, room: u64, target: u64, refused: u64) -> O
     } else {
         ELASTIC_CALM_FRAMES.fetch_add(1, Relaxed) + 1
     };
-    let most = ELASTIC_MOST.load(Relaxed);
+    let most = if crate::heaps::low_ram() { 0 } else { ELASTIC_MOST.load(Relaxed) };
     let next = |used, budget| elastic_next(budget, base, most, used, refused, calm, card, room, target);
     let (used, budget) = title_use();
     if next(used, budget) == budget {
@@ -3187,13 +3200,18 @@ mod tests {
 
     #[test]
     fn warm_cap_scales_with_system_commit_headroom() {
-        assert_eq!(warm_cap_for_headroom(None), WARM_CAP_NORMAL);
-        assert_eq!(warm_cap_for_headroom(Some(16 << 30)), WARM_CAP_NORMAL);
-        assert_eq!(warm_cap_for_headroom(Some(HEADROOM_LOW)), WARM_CAP_NORMAL);
-        assert_eq!(warm_cap_for_headroom(Some(HEADROOM_LOW - 1)), WARM_CAP_LOW);
-        assert_eq!(warm_cap_for_headroom(Some(HEADROOM_CRITICAL)), WARM_CAP_LOW);
-        assert_eq!(warm_cap_for_headroom(Some(HEADROOM_CRITICAL - 1)), WARM_CAP_CRITICAL);
-        assert_eq!(warm_cap_for_headroom(Some(0)), WARM_CAP_CRITICAL);
+        let large = Some(32 << 30);
+        assert_eq!(warm_cap_for_headroom(None, large), WARM_CAP_NORMAL);
+        assert_eq!(warm_cap_for_headroom(Some((16 << 30, 16 << 30)), large), WARM_CAP_NORMAL);
+        assert_eq!(warm_cap_for_headroom(Some((HEADROOM_LOW, 16 << 30)), large), WARM_CAP_NORMAL);
+        assert_eq!(warm_cap_for_headroom(Some((HEADROOM_LOW - 1, 16 << 30)), large), WARM_CAP_LOW);
+        assert_eq!(warm_cap_for_headroom(Some((HEADROOM_CRITICAL, 16 << 30)), large), WARM_CAP_LOW);
+        assert_eq!(warm_cap_for_headroom(Some((HEADROOM_CRITICAL - 1, 16 << 30)), large), WARM_CAP_CRITICAL);
+        assert_eq!(warm_cap_for_headroom(Some((0, 0)), large), WARM_CAP_CRITICAL);
+        // On <= 16 GiB hosts, tight physical RAM shrinks the cap even with ample pagefile commit.
+        let small = Some(16 << 30);
+        assert_eq!(warm_cap_for_headroom(Some((40 << 30, HEADROOM_CRITICAL - 1)), small), WARM_CAP_CRITICAL);
+        assert_eq!(warm_cap_for_headroom(Some((40 << 30, HEADROOM_LOW - 1)), small), WARM_CAP_LOW);
     }
 
     #[test]

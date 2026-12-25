@@ -19,7 +19,6 @@ use windows_sys::Win32::System::LibraryLoader::{
     LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
 };
 
-const INTEL: u32 = 0x8086;
 const SWITCH: &str = "LARP_ARC_ATOMIC64";
 
 fn a_series(device: u32) -> bool {
@@ -30,7 +29,7 @@ fn typed_atomic64_for(env: Option<&str>, vendor: u32, device: u32, native: bool)
     let asked = env
         .map(|v| v.trim().to_ascii_lowercase())
         .is_some_and(|v| matches!(v.as_str(), "1" | "on" | "true" | "yes"));
-    asked && vendor == INTEL && native && a_series(device)
+    asked && crate::vendor::is_intel_id(vendor) && native && a_series(device)
 }
 
 #[allow(dead_code)]
@@ -145,7 +144,7 @@ unsafe fn function<T: Copy>(module: HMODULE, symbol: &CStr) -> Option<T> {
 pub(crate) fn before_host_device(adapter: &IDXGIAdapter1, desc: Option<&DXGI_ADAPTER_DESC1>) {
     let Some(desc) = desc else { return };
     let env = std::env::var(SWITCH).ok();
-    if !typed_atomic64_for(env.as_deref(), desc.VendorId, desc.DeviceId, !crate::host::on_wine()) {
+    if !typed_atomic64_for(env.as_deref(), desc.VendorId, desc.DeviceId, !crate::vendor::runs_under_wine()) {
         return;
     }
     match ask(adapter) {
@@ -315,6 +314,7 @@ mod tests {
 
     #[test]
     fn a_series_arc_gating_and_umax_filter() {
+        const INTEL: u32 = crate::vendor::INTEL;
         assert!(typed_atomic64_for(Some("1"), INTEL, 0x56a1, true));
         assert!(!typed_atomic64_for(Some("1"), INTEL, 0xe20b, true));
         assert!(!typed_atomic64_for(Some("1"), INTEL, 0x7d55, true));

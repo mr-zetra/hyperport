@@ -1657,4 +1657,13 @@ export default {
   "Configure Hyperport.exe first to import legacy runtime data.": "Сначала укажите Hyperport.exe для импорта данных предыдущей среды выполнения.",
   "Select your previous runtime folder": "Выберите папку предыдущей среды выполнения",
   "Select your legacy save folder": "Выберите папку предыдущих сохранений",
+  "Smooth 60 FPS target with FSR or XeSS Quality upscaling and 2× frame generation.": "Smooth 60 FPS target with FSR or XeSS Quality upscaling and 2× frame generation.",
+  "Apply 60 FPS + FSR 2× Setup": "Apply 60 FPS + FSR 2× Setup",
+  "Smooth 60 FPS target with DLSS, FSR, or XeSS upscaling and 2×–6× Frame Generation / MFG.": "Smooth 60 FPS target with DLSS, FSR, or XeSS upscaling and 2×–6× Frame Generation / MFG.",
+  "Apply 60 FPS + RTX FG Setup": "Apply 60 FPS + RTX FG Setup",
+  "Smooth 60 FPS + Upscaler & FG Preset": "Smooth 60 FPS + Upscaler & FG Preset",
+  "Targets a smooth 60 FPS cadence with Quality upscaling (DLSS / FSR / XeSS) and 2×–6× Frame Generation / MFG enabled.": "Targets a smooth 60 FPS cadence with Quality upscaling (DLSS / FSR / XeSS) and 2×–6× Frame Generation / MFG enabled.",
+  "Apply 60 FPS + FG Preset": "Apply 60 FPS + FG Preset",
+  "Smooth 60 FPS + DLSS Quality + FG 2× (3×–6× selectable)": "Smooth 60 FPS + DLSS Quality + FG 2× (3×–6× selectable)",
+  "Smooth 60 FPS + FSR Quality + FG 2×": "Smooth 60 FPS + FSR Quality + FG 2×",
 }

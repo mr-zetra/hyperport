@@ -1641,4 +1641,13 @@ export default {
   "Configure Hyperport.exe first to import legacy runtime data.": "請先設定 Hyperport.exe 以匯入舊版執行時期資料。",
   "Select your previous runtime folder": "選擇先前的執行時期資料夾",
   "Select your legacy save folder": "選擇舊版存檔資料夾",
+  "Smooth 60 FPS target with FSR or XeSS Quality upscaling and 2× frame generation.": "Smooth 60 FPS target with FSR or XeSS Quality upscaling and 2× frame generation.",
+  "Apply 60 FPS + FSR 2× Setup": "Apply 60 FPS + FSR 2× Setup",
+  "Smooth 60 FPS target with DLSS, FSR, or XeSS upscaling and 2×–6× Frame Generation / MFG.": "Smooth 60 FPS target with DLSS, FSR, or XeSS upscaling and 2×–6× Frame Generation / MFG.",
+  "Apply 60 FPS + RTX FG Setup": "Apply 60 FPS + RTX FG Setup",
+  "Smooth 60 FPS + Upscaler & FG Preset": "Smooth 60 FPS + Upscaler & FG Preset",
+  "Targets a smooth 60 FPS cadence with Quality upscaling (DLSS / FSR / XeSS) and 2×–6× Frame Generation / MFG enabled.": "Targets a smooth 60 FPS cadence with Quality upscaling (DLSS / FSR / XeSS) and 2×–6× Frame Generation / MFG enabled.",
+  "Apply 60 FPS + FG Preset": "Apply 60 FPS + FG Preset",
+  "Smooth 60 FPS + DLSS Quality + FG 2× (3×–6× selectable)": "Smooth 60 FPS + DLSS Quality + FG 2× (3×–6× selectable)",
+  "Smooth 60 FPS + FSR Quality + FG 2×": "Smooth 60 FPS + FSR Quality + FG 2×",
 }

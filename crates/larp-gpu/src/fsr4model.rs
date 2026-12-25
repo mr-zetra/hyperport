@@ -217,8 +217,7 @@ pub(crate) fn install() {
         let Some(desc) = crate::host::host().and_then(|h| h.nr_adapter()) else {
             return;
         };
-        let amd = desc.VendorId == crate::vendor::AMD;
-        let generation = amd.then(|| crate::amdgen::generation(desc.DeviceId)).flatten();
+        let (amd, generation) = crate::vendor::nr_amd_generation(desc.VendorId, desc.DeviceId);
         if !applies(amd, generation) {
             return;
         }

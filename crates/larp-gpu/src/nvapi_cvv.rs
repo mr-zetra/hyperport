@@ -59,10 +59,10 @@ fn cvv_enabled() -> bool {
             return false;
         }
         if matches!(lower.as_str(), "1" | "on" | "true" | "yes") {
-            return !crate::host::on_wine();
+            return !crate::vendor::runs_under_wine();
         }
     }
-    !crate::host::on_wine()
+    !crate::vendor::runs_under_wine()
 }
 
 fn api() -> Option<&'static NvApi> {

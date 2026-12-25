@@ -521,15 +521,28 @@ pub(crate) fn reserved() -> u64 {
 }
 
 fn budget_gate_enabled() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
-        let on = match std::env::var("LARP_COPY_SLAB_BUDGET") {
-            Ok(v) if matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on") => true,
-            Ok(v) if matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no" | "off") => false,
-            _ => crate::cardmem::tight_budget(),
+    static ENV: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    let asked = *ENV.get_or_init(|| {
+        let override_val = match std::env::var("LARP_COPY_SLAB_BUDGET") {
+            Ok(v) if matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on") => Some(true),
+            Ok(v) if matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no" | "off") => Some(false),
+            _ => None,
         };
-        tracing::info!(on, "perf: gate copy slab growth on card budget (LARP_COPY_SLAB_BUDGET)");
-        on
+        if let Some(on) = override_val {
+            tracing::info!(on, "perf: gate copy slab growth on card budget (LARP_COPY_SLAB_BUDGET)");
+        }
+        override_val
+    });
+    asked.unwrap_or_else(|| {
+        static LOGGED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let tight = crate::cardmem::tight_budget();
+        if tight && LOGGED.get().is_none() {
+            LOGGED.get_or_init(|| {
+                tracing::info!(on = true, "perf: gate copy slab growth on card budget (LARP_COPY_SLAB_BUDGET)");
+                true
+            });
+        }
+        tight
     })
 }
 
@@ -554,9 +567,9 @@ pub(crate) fn sweep() {
     let (ms, frames) = if f.used > f.target() {
         (2_000, 60)
     } else if crate::cardmem::tight_budget() {
-        (10_000, 300)
+        (4_000, 120)
     } else if crate::lowram::on() {
-        (6_000, 180)
+        (3_000, 90)
     } else {
         return;
     };
@@ -619,7 +632,8 @@ pub(crate) fn log_env_mode() {
 
 pub(crate) fn log_mode() {
     log_env_mode();
-    budget_gate_enabled();
+    let on = budget_gate_enabled();
+    tracing::info!(on, "perf: gate copy slab growth on card budget (LARP_COPY_SLAB_BUDGET)");
 }
 
 fn local_place(size: u64, kind: Kind) -> Option<(ID3D12Heap, u64, Placed)> {

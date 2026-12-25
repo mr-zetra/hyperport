@@ -623,7 +623,7 @@ fn current_arch() -> &'static str {
     let Some(desc) = crate::host::host().and_then(|h| h.nr_adapter()) else {
         return "unknown";
     };
-    if desc.VendorId == crate::vendor::NVIDIA
+    if crate::vendor::is_nvidia_id(desc.VendorId)
         && let Some(arch) = nvidia_arch_by_device_id(desc.DeviceId)
     {
         return arch;
@@ -824,10 +824,11 @@ impl Alerts {
 
     fn step_sample(&mut self, now: Instant, sample: &AdvisorSample, mode: Mode) {
         self.step(now, conditions(sample), mode);
-        // Turning off a feature may itself relieve pressure. While the
-        // warning recovers, keep its figures but drop advice to turn it off.
+        // Turning off a feature may itself relieve pressure. Refresh the fix
+        // recommendation on any active or recovering VRAM alert so stale advice
+        // (like turning off Neural Rendering after it is disabled) never persists.
         let vram = &mut self.tracks[AlertKind::Vram as usize];
-        if vram.off_since.is_some() && let Some(Cause::Vram { fix, .. }) = &mut vram.cause {
+        if let Some(Cause::Vram { fix, .. }) = &mut vram.cause {
             *fix = vram_fix(sample);
         }
     }
@@ -1148,7 +1149,7 @@ fn gather(fps: Option<f32>) -> AdvisorSample {
         compiling: waiting,
         startup: crate::pipeline::startup_active(),
         cap: Some(FRAME_CAP.load(Ordering::Relaxed)).filter(|&c| c > 0),
-        neural_rendering: crate::dlss::nr::asked(),
+        neural_rendering: crate::dlss::nr::epoch() != 0 && crate::dlss::nr::reserve_active(),
         ray_reconstruction: crate::rr::ready() && crate::rr::switching(false),
         frame_generation: crate::dlssfg::generated_each() > 0 || crate::xefg::status().is_some(),
         upscaling: crate::dlss::on(),

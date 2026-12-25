@@ -66,6 +66,7 @@ pub(super) struct Claim {
     /// is known to do so.
     pub(super) bounded: bool,
     /// What the crash log has of it.
+    #[allow(dead_code)]
     pub(super) saved: String,
 }
 

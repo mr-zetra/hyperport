@@ -32,7 +32,7 @@ pub(crate) fn is_memory_hr(hr: windows::core::HRESULT) -> bool {
     hr.0 == E_OUTOFMEMORY || hr.0 == ERROR_COMMITMENT_LIMIT_HR
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
+#[allow(dead_code)]
 pub(crate) fn counts() -> (u64, u64) {
     (RETRIES.load(Relaxed), RECOVERED.load(Relaxed))
 }

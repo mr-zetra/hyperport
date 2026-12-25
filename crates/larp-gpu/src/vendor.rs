@@ -525,6 +525,11 @@ pub(crate) fn is_nvidia_id(vendor_id: u32) -> bool {
     vendor_id == NVIDIA
 }
 
+/// Returns whether a listed DXGI adapter ID matches Intel.
+pub(crate) fn is_intel_id(vendor_id: u32) -> bool {
+    vendor_id == INTEL
+}
+
 /// Returns whether a listed DXGI adapter ID is AMD or Intel.
 pub(crate) fn is_amd_or_intel_id(vendor_id: u32) -> bool {
     matches!(vendor_id, AMD | INTEL)
@@ -560,6 +565,14 @@ pub(crate) fn log_hyperport_adapter(policy: &HostPolicy) {
         }
         _ => {}
     }
+}
+
+/// Returns `(amd, generation)` for an adapter descriptor so callers do not
+/// match raw vendor constants directly outside `vendor`.
+pub(crate) fn nr_amd_generation(vendor_id: u32, device_id: u32) -> (bool, Option<crate::amdgen::AmdGen>) {
+    let amd = vendor_id == AMD;
+    let generation = amd.then(|| crate::amdgen::generation(device_id)).flatten();
+    (amd, generation)
 }
 
 /// Before any worker, heap probe or cache key (vodka-rdna 830c64b, 48f5910).

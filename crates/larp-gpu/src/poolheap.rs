@@ -582,7 +582,7 @@ static LAST_REPROMOTE_MS: AtomicU64 = AtomicU64::new(0);
 /// starvation after transient VRAM spikes.
 pub(crate) fn note_gpu_wait(gpu_wait_us: u64) {
     if gpu_wait_us >= 50_000 && crate::cardmem::shared_used() >= (512 << 20) {
-        if GPU_SPILL_STREAK.fetch_add(1, Relaxed) + 1 >= 6 {
+        if GPU_SPILL_STREAK.fetch_add(1, Relaxed) + 1 >= 12 {
             GPU_SPILL_STREAK.store(0, Relaxed);
             REPROMOTE_NEEDED.store(true, Release);
         }
@@ -593,7 +593,7 @@ pub(crate) fn note_gpu_wait(gpu_wait_us: u64) {
 
 fn repromote_headroom_ok(now_ms: u64) -> bool {
     let last = LAST_REPROMOTE_MS.load(Relaxed);
-    if last != 0 && now_ms.saturating_sub(last) < 30_000 {
+    if last != 0 && now_ms.saturating_sub(last) < 60_000 {
         return false;
     }
     let Some(f) = crate::cardmem::fresh_figures() else {
@@ -639,25 +639,26 @@ pub(crate) fn on_replaced_pool_freed(_now_ms: u64) {
     REPROMOTE_NEEDED.store(false, Release);
 }
 
-/// Trims cold caches and re-pins live `HIGH`-priority heaps and committed
-/// targets in dedicated VRAM. Caller must drain all GPU queues first.
+/// Trims cold caches and re-asserts `HIGH` residency priority on live alias heaps
+/// without blocking GPU queue drains or synchronous Evict/MakeResident stalls.
 pub(crate) fn repromote_live_heaps(why: &'static str) {
     crate::cardmem::trim::trim_now_for_spill_recovery();
     let heaps = live_alias_heaps();
     let Some(host) = crate::host::host() else {
         return;
     };
-    let (repromoted, bytes) = crate::residency_priority::repromote_live_all(&host.device, &heaps);
+    let repromoted = crate::residency_priority::reassert_high_heaps(&host.device, &heaps);
     if repromoted != 0 {
         GPU_SPILL_STREAK.store(0, Relaxed);
         REPROMOTE_NEEDED.store(false, Release);
         LAST_REPROMOTE_MS.store(crate::host::now_ms(), Relaxed);
+        let bytes: u64 = heaps.iter().map(|h| unsafe { h.GetDesc() }.SizeInBytes).sum();
         tracing::info!(
             why,
             objects = repromoted,
             alias_heaps = heaps.len(),
             total_mb = bytes >> 20,
-            "residency recovery: re-pinned every-frame heaps and targets to dedicated VRAM"
+            "residency recovery: re-asserted HIGH priority on live alias heaps"
         );
     }
 }
