@@ -4067,8 +4067,8 @@ impl DeviceFailure {
 }
 
 fn host_for(usage: HostUse) -> Result<&'static Host, &'static str> {
-    initialize_once(&HOST, || {
-        crate::ownedslab::log_mode();
+    crate::ownedslab::log_env_mode();
+    let host = initialize_once(&HOST, || {
         if usage == HostUse::Gameplay {
             crate::stall::start_writer();
             ending::prepare();
@@ -4079,7 +4079,9 @@ fn host_for(usage: HostUse) -> Result<&'static Host, &'static str> {
             crate::ram::start();
         }
         Ok(host)
-    })
+    })?;
+    crate::ownedslab::log_mode();
+    Ok(host)
 }
 
 fn initialize_once<T>(

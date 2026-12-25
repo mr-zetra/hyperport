@@ -611,10 +611,14 @@ fn bins_enabled() -> bool {
     })
 }
 
-pub(crate) fn log_mode() {
+pub(crate) fn log_env_mode() {
     enabled();
     reuse_enabled();
     bins_enabled();
+}
+
+pub(crate) fn log_mode() {
+    log_env_mode();
     budget_gate_enabled();
 }
 
