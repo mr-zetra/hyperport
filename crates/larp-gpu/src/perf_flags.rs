@@ -88,6 +88,14 @@ pub(crate) fn heap_grow_one() -> bool {
     )
 }
 
+/// Coalesces consecutive submit-ahead calls in the worker line under a single
+/// wake-and-lock cycle (`LARP_WDDM_BATCH`, default on).
+#[inline]
+pub(crate) fn wddm_batch() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(&ON, "LARP_WDDM_BATCH", "coalesce queued submit-ahead calls")
+}
+
 /// Read-only title textures committed not resident and made resident by the
 /// paging queue, the host queues waiting for it (`crate::residency`,
 /// `LARP_ASYNC_RESIDENT`, default on).

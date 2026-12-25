@@ -631,6 +631,8 @@ struct InputCopies {
     depth: ID3D12Resource,
     vectors: ID3D12Resource,
     made_for: [D3D12_RESOURCE_DESC; 2],
+    #[allow(dead_code)]
+    reclaim: [Option<crate::residency_priority::ReclaimHandle>; 2],
 }
 
 /// A frame's inputs, from its dispatch to its present.
@@ -818,10 +820,16 @@ fn input_copies(epoch: u64, depth: &ID3D12Resource, vectors: &ID3D12Resource) ->
         }
         None => return None,
     };
+    let est_bytes = |d: &D3D12_RESOURCE_DESC| d.Width.saturating_mul(u64::from(d.Height)).saturating_mul(4);
+    let reclaim = [
+        crate::residency_priority::register_reclaimable_resource(&depth_tex, est_bytes(&made_for[0])),
+        crate::residency_priority::register_reclaimable_resource(&vectors_tex, est_bytes(&actual_vec_desc)),
+    ];
     let made = Arc::new(InputCopies {
         depth: depth_tex,
         vectors: vectors_tex,
         made_for: [made_for[0], actual_vec_desc],
+        reclaim,
     });
     COPIES_MADE.fetch_add(1, Relaxed);
     tracing::debug!(

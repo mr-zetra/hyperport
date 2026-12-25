@@ -393,6 +393,7 @@ pub fn run(
     crate::subrender::recording_threads(&hash, image.base());
     crate::hooks::install_instance_list_guard(&hash, image.base(), image.info().size_of_image as usize);
     crate::record_room::install(&hash, image.base());
+    crate::phase_room::install(&hash, image.base());
     bvh_builder(&image, &hash)?;
     crate::hooks::constant_uploads(&hash, image.base());
     larp_loader::install_title_cpu_optimizations(&hash, image.base());

@@ -851,6 +851,55 @@ fn physical() -> MutexGuard<'static, Physical> {
     PHYSICAL.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Physical host RAM in GiB (0 if unknown).
+fn physical_ram_gib() -> u64 {
+    let mut info: PERFORMANCE_INFORMATION = unsafe { std::mem::zeroed() };
+    info.cb = size_of::<PERFORMANCE_INFORMATION>() as u32;
+    // SAFETY: valid struct of size `cb`.
+    if unsafe { K32GetPerformanceInfo(&mut info, info.cb) } == 0 || info.PhysicalTotal == 0 {
+        return 0;
+    }
+    ((info.PhysicalTotal as u64).saturating_mul(info.PageSize as u64)) >> 30
+}
+
+fn lazy_commit_for(ram_gib: u64, env: Option<&str>) -> bool {
+    if let Some(raw) = env {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "1" | "true" | "yes" | "on" => return true,
+            "0" | "false" | "no" | "off" => return false,
+            _ => {}
+        }
+    }
+    ram_gib == 0 || ram_gib <= 20
+}
+
+/// Reserve physical sections lazily (`SEC_RESERVE`) and commit pages on map
+/// (`LARP_XMEM_LAZY_COMMIT`), avoiding a ~6.1 GiB upfront commit charge on
+/// <= 20 GiB RAM PCs.
+fn lazy_commit() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let ram_gib = physical_ram_gib();
+        let env = std::env::var("LARP_XMEM_LAZY_COMMIT").ok();
+        let on = lazy_commit_for(ram_gib, env.as_deref());
+        tracing::info!(on, ram_gib, "physical pages: lazy commit (LARP_XMEM_LAZY_COMMIT)");
+        on
+    })
+}
+
+fn commit_retry_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let env = std::env::var("LARP_COMMIT_RETRY").ok();
+        !matches!(
+            env.as_deref().map(str::trim).map(str::to_ascii_lowercase).as_deref(),
+            Some("0" | "false" | "no" | "off")
+        )
+    })
+}
+
+const COMMIT_RETRY_BACKOFF_MS: &[u64] = &[25, 50, 100, 150, 200, 300, 400, 500, 750, 1000, 1500, 2000];
+
 /// `count` is in and out (pages wanted, pages given); all or nothing here.
 pub extern "system" fn XMemAllocatePhysicalPages(
     flags: u64,
@@ -885,9 +934,10 @@ pub extern "system" fn XMemAllocatePhysicalPages(
         }
     };
     let pool = n == ALIAS_POOL_PAGES.load(std::sync::atomic::Ordering::Relaxed);
-    let mut handle = if pool { make(SEC_RESERVE) } else { make(SEC_COMMIT) };
-    let whole = !pool && !handle.is_null();
-    if !whole && !pool {
+    let eager = !pool && !lazy_commit();
+    let mut handle = if eager { make(SEC_COMMIT) } else { make(SEC_RESERVE) };
+    let whole = eager && !handle.is_null();
+    if eager && !whole {
         let error = std::io::Error::last_os_error();
         tracing::warn!(
             n,
@@ -1554,15 +1604,37 @@ fn commit(base: usize, len: usize, slice: &Slice) -> Result<(), u32> {
     if pages.clone().all(|i| committed[i / 64].load(Acquire) >> (i % 64) & 1 != 0) {
         return Ok(());
     }
+    let try_commit = || !unsafe { VirtualAlloc(base as *const c_void, len, MEM_COMMIT, PAGE_READWRITE) }.is_null();
     // SAFETY: `[base, base + len)` is a view of a reserved section.
-    if !unsafe { VirtualAlloc(base as *const c_void, len, MEM_COMMIT, PAGE_READWRITE) }.is_null() {
+    if try_commit() {
         for i in pages {
             committed[i / 64].fetch_or(1 << (i % 64), Release);
         }
         return Ok(());
     }
     // SAFETY: VirtualAlloc just failed on this thread.
-    let code = unsafe { GetLastError() };
+    let mut code = unsafe { GetLastError() };
+    if code == ERROR_COMMITMENT_LIMIT && commit_retry_enabled() {
+        for (attempt, &delay_ms) in COMMIT_RETRY_BACKOFF_MS.iter().enumerate() {
+            tracing::warn!(
+                attempt = attempt + 1,
+                delay_ms,
+                len,
+                "physical pages: commit limit reached; waiting before retry"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+            if try_commit() {
+                for i in pages {
+                    committed[i / 64].fetch_or(1 << (i % 64), Release);
+                }
+                return Ok(());
+            }
+            code = unsafe { GetLastError() };
+            if code != ERROR_COMMITMENT_LIMIT {
+                break;
+            }
+        }
+    }
     let error = std::io::Error::from_raw_os_error(code as i32);
     if code == ERROR_COMMITMENT_LIMIT {
         let mut info = PERFORMANCE_INFORMATION {
@@ -1571,6 +1643,7 @@ fn commit(base: usize, len: usize, slice: &Slice) -> Result<(), u32> {
         };
         // SAFETY: the buffer and size describe a writable PERFORMANCE_INFORMATION.
         let queried = unsafe { K32GetPerformanceInfo(&mut info, info.cb) } != 0;
+        tracing::error!(len, %error, "physical pages: Windows commit limit reached");
         larp_loader::log_crash(&commit_limit_message(len, &error, queried.then_some(&info)));
     } else {
         tracing::warn!(len, %error, "physical pages: committing failed");
@@ -1584,7 +1657,7 @@ fn commit_limit_message(
     info: Option<&PERFORMANCE_INFORMATION>,
 ) -> String {
     let mut message = format!(
-        "larp: Windows commit limit reached while committing {len} bytes of physical pages: {error}.\n"
+        "Hyperport: Windows commit limit reached while committing {len} bytes of physical pages: {error}.\n"
     );
     if let Some(info) = info {
         use std::fmt::Write;
@@ -2325,5 +2398,15 @@ mod default_allocator_tests {
     fn an_allocation_whose_registration_fails_is_null() {
         let block = alloc_default(1000, 0, |_, _| false);
         assert!(block.is_null());
+    }
+
+    #[test]
+    fn lazy_commit_defaults_on_for_systems_up_to_20_gib_and_honors_overrides() {
+        assert!(lazy_commit_for(16, None));
+        assert!(lazy_commit_for(8, None));
+        assert!(lazy_commit_for(0, None));
+        assert!(!lazy_commit_for(32, None));
+        assert!(!lazy_commit_for(16, Some("0")));
+        assert!(lazy_commit_for(64, Some("1")));
     }
 }

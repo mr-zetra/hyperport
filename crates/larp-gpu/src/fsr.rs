@@ -110,6 +110,7 @@ pub fn prepare() -> Result<String, String> {
     PREPARED
         .get_or_init(|| {
             let line = ffx::prepare()?;
+            crate::fsr4model::install();
             if ffx::versions(ffx::CREATE_UPSCALE).is_empty() {
                 return Err(format!("the FidelityFX runtime offers no upscaler on this device ({line})"));
             }
@@ -281,7 +282,14 @@ pub(crate) fn create(desc: *const u8) -> (Context, u32) {
     memory("right before the FSR context is made");
     // SAFETY: the runtime's call with a chain of our descriptions, alive
     // for the call.
-    let result = unsafe { (api.create)(&mut context, &mut create.header, std::ptr::null()) };
+    let mut result = unsafe { (api.create)(&mut context, &mut create.header, std::ptr::null()) };
+    if (result != ffx::OK || context.is_null()) && crate::fsr4model::chosen().is_some() {
+        tracing::warn!(result, "FSR 4 model selection failed; falling back to FidelityFX default");
+        crate::fsr4model::disarm();
+        context = std::ptr::null_mut();
+        // SAFETY: retrying creation with the runtime's default provider selection.
+        result = unsafe { (api.create)(&mut context, &mut create.header, std::ptr::null()) };
+    }
     memory("right after the FSR context is made");
     if result != ffx::OK || context.is_null() {
         return refused("the runtime refused it", result);

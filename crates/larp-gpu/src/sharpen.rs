@@ -656,7 +656,7 @@ struct Pass {
     // Lazy so a sampler/signature failure affects only NIS, never RCAS replay.
     nis_root: OnceLock<windows::core::Result<ID3D12RootSignature>>,
     pipelines: [OnceLock<Option<ID3D12PipelineState>>; 6],
-    copy: Mutex<Option<(ID3D12Resource, Mode)>>,
+    copy: Mutex<Option<(ID3D12Resource, Mode, Option<crate::residency_priority::ReclaimHandle>)>>,
 }
 
 // SAFETY: D3D12 objects are free-threaded.
@@ -830,7 +830,7 @@ impl Pass {
             give_up(mode, format!("the output is no plain 2D texture ({desc:?})"));
             return None;
         }
-        if let Some((c, checked)) = copy.as_mut() {
+        if let Some((c, checked, _)) = copy.as_mut() {
             // SAFETY: a live resource.
             let d = unsafe { c.GetDesc() };
             if (d.Width, d.Height, d.Format) == (desc.Width, desc.Height, desc.Format) {
@@ -886,7 +886,11 @@ impl Pass {
             "sharpening: {} on the upscaled picture; scratch target made",
             mode.label(),
         );
-        *copy = Some((made.clone(), mode));
+        let reclaim = crate::residency_priority::register_reclaimable_resource(
+            &made,
+            made_desc.Width.saturating_mul(u64::from(made_desc.Height)).saturating_mul(8),
+        );
+        *copy = Some((made.clone(), mode, reclaim));
         Some(made)
     }
 }

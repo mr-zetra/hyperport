@@ -3081,6 +3081,26 @@ pub(crate) fn trim_cold(f: crate::cardmem::Figures) {
     drop(gone);
 }
 
+/// Immediately drops all unpinned kept mip textures during emergency spill
+/// recovery so WDDM VRAM frees synchronously before repromoting live heaps.
+pub(crate) fn drop_kept_now() -> u64 {
+    if kept_bytes() == 0 {
+        return 0;
+    }
+    let Ok(mut guard) = MIPS.try_write() else { return 0 };
+    let Some(m) = guard.as_mut() else { return 0 };
+    let frame = crate::frame::current();
+    let mut dropped = 0u64;
+    while let Some(bytes) = m.store.drop_oldest(frame) {
+        dropped = dropped.saturating_add(bytes);
+    }
+    if dropped != 0 {
+        sync_kept_bytes(m);
+        COLD_DROPPED.fetch_add(dropped, Relaxed);
+    }
+    dropped
+}
+
 /// Keep legacy hole credit on by default on all cards; disabling it on 8 GB
 /// cards drained the kept-mip cache and regressed nine1nine-night (-4% FPS,
 /// 3x more hitches). `LARP_KEPT_HOLES_CREDIT=0` opts into stricter trimming

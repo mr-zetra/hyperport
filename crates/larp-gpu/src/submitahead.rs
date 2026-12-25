@@ -4,58 +4,29 @@
 //! title's `ExecuteCommandLists` return as soon as host-side command lists are
 //! detached.
 //!
-//! Ported from LarpCity PR #5706 (`LARP_SUBMIT_AHEAD`, GPL-3.0-or-later) and
-//! adapted to VODKA's queue (`VecDeque<Held>`, `WAITING_LEN` mirror,
-//! `Releaser::Queue` pass accounting).
-//!
-//! What runs where:
-//! - On the title's thread, at `ExecuteCommandLists`: what touches the title's
-//!   lists (`crate::list::detach`, `detach_parts` from the first list cut at a
-//!   memory-value wait, and frame-generation's note of an upscaler dispatch).
-//!   The title may reset its lists immediately once the call returns: the
-//!   detached host sides (`crate::list::Detached`: its `HostList`, upload
-//!   memory and draw state) are owned by the queued call, exactly as with a
-//!   submission a waiting queue holds (`Held::Run`, "the title may reset the
-//!   list meanwhile").
-//! - On `larp-submit-ahead`, in the order of the title's calls across all
-//!   queues: submission preparation and host `ExecuteCommandLists`
-//!   (`crate::queue::Ahead::run`), plus any queue `Signal` or `Wait` made while
-//!   queued calls are still pending.
-//!
-//! Drain points ([`drain`]) where the title thread waits until every call
-//! queued so far has executed: `PresentX`, final queue `Release`, blocking
-//! `SetEventOnCompletion` with no event handle, and a null-queue
-//! `ExecuteCommandLists`. (Upstream also drains on queue `Suspend`; this tree
-//! has no queue suspend method, so there is no such drain point here.)
-//! Fences still signal when their flights land after the worker submits them,
-//! so title fence waits remain ordered.
-//!
-//! Lease lifetimes are thread-independent: [`keep_small`](crate::host)'s
-//! `(lease, list)` holds and `Deferred::copies_held` travel with the
-//! detached lists and are kept until the flight the worker's `execute_late`
-//! starts lands, whichever thread started it. `cardzones::frame()` runs on
-//! the title's present after the present drain, so no detached list can race
-//! it.
-//!
 //! Disabled automatically when `LARP_GPU_TIMING` is enabled (no late flights).
 //! Logs a periodic summary line alongside the frame line ([`line`]).
 
 use std::cell::Cell;
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed, Ordering::SeqCst};
+use std::sync::atomic::{AtomicU64, Ordering::{Acquire, Relaxed, Release}};
 use std::sync::{Condvar, Mutex, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Maximum queued calls before the title thread waits for room (counted).
-const MOST_QUEUED: usize = 64;
+const MOST_QUEUED: usize = 128;
+/// Maximum consecutive queued calls coalesced per worker take when WDDM batching is on.
+const CALL_GROUP_MOST: usize = MOST_QUEUED;
+/// Brief spin window before parking on empty queue or drain wait to avoid Win32 wakeup latency.
+const IDLE_SPIN: Duration = Duration::from_micros(100);
+const DRAIN_SPIN: Duration = Duration::from_micros(50);
 
-/// Whether an opt-in switch value enables the feature (`1`, `on`, `true`).
 fn opted_value(v: &str) -> bool {
     let v = v.trim();
     v == "1" || v.eq_ignore_ascii_case("on") || v.eq_ignore_ascii_case("true")
 }
 
-/// Whether `LARP_SUBMIT_AHEAD=1` is active (opt-in, default off).
+/// Whether `LARP_SUBMIT_AHEAD=1` is active (opt-in, default off unless enabled).
 pub(crate) fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
@@ -63,7 +34,9 @@ pub(crate) fn on() -> bool {
             return false;
         }
         if !crate::host::late() {
-            tracing::warn!("submit ahead (LARP_SUBMIT_AHEAD): requires late submission, and LARP_GPU_TIMING is set; off");
+            tracing::warn!(
+                "submit ahead (LARP_SUBMIT_AHEAD): requires late submission, and LARP_GPU_TIMING is set; off"
+            );
             return false;
         }
         tracing::info!(
@@ -78,46 +51,60 @@ pub(crate) fn on() -> bool {
 enum Work {
     /// A detached title submission.
     Lists(crate::queue::Ahead),
-    /// A queue `Signal` or `Wait`.
+    /// Allocation-free queue `Signal` or `Wait`.
+    Fence(crate::queue::FenceCall),
+    #[cfg(test)]
     Call(Box<dyn FnOnce() + Send>),
 }
 
-/// Pending calls in FIFO order, plus monotonic pushed/done counters.
+/// Pending calls in FIFO order, plus monotonic pushed/done counters and waiter flags.
 struct Line {
     queue: VecDeque<(Work, Instant)>,
     pushed: u64,
     done: u64,
+    parked: bool,
+    blocked_producers: usize,
+    blocked_drains: usize,
 }
 
-static LINE: Mutex<Line> = Mutex::new(Line { queue: VecDeque::new(), pushed: 0, done: 0 });
-/// Signalled when work is pushed to [`LINE`].
+static LINE: Mutex<Line> = Mutex::new(Line {
+    queue: VecDeque::new(),
+    pushed: 0,
+    done: 0,
+    parked: false,
+    blocked_producers: 0,
+    blocked_drains: 0,
+});
 static GIVEN: Condvar = Condvar::new();
-/// Signalled when the worker completes work (wakes drains and full-queue waiters).
+static ROOM: Condvar = Condvar::new();
 static RAN: Condvar = Condvar::new();
-/// Lock-free mirror of [`Line::pushed`] and [`Line::done`] for [`busy`] (updated under [`LINE`]).
+
 static PUSHED: AtomicU64 = AtomicU64::new(0);
 static DONE: AtomicU64 = AtomicU64::new(0);
+static DRAIN_AT: AtomicU64 = AtomicU64::new(0);
+static OUTSTANDING: AtomicU64 = AtomicU64::new(0);
 
 thread_local! {
-    /// True on the `larp-submit-ahead` worker thread.
     static WORKER: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Whether the caller is running on the `larp-submit-ahead` worker thread.
 pub(crate) fn on_worker() -> bool {
     WORKER.get()
+}
+
+#[allow(dead_code)]
+pub(crate) fn outstanding() -> u64 {
+    OUTSTANDING.load(Relaxed)
 }
 
 fn lock() -> std::sync::MutexGuard<'static, Line> {
     LINE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Whether any queued calls have not yet finished running. False when off.
 pub(crate) fn busy() -> bool {
-    on() && PUSHED.load(SeqCst) != DONE.load(SeqCst)
+    on() && PUSHED.load(Acquire) != DONE.load(Acquire)
 }
 
-/// Reason the title thread drained the worker ([`drain`]).
 #[derive(Clone, Copy)]
 pub(crate) enum Drain {
     Present = 0,
@@ -126,7 +113,6 @@ pub(crate) enum Drain {
     Other = 3,
 }
 
-// Per-interval telemetry counters.
 const CALLS: usize = 0;
 const LISTS: usize = 1;
 const OTHER: usize = 2;
@@ -138,13 +124,10 @@ const QUEUED_MOST: usize = 7;
 const FULL: usize = 8;
 const FULL_US: usize = 9;
 const RUNS: usize = 10;
-/// Drains that waited, and their microseconds, by [`Drain`] (2 slots each).
 const DRAINS: usize = 11;
-/// Runs begun more than [`LATE_US`] after enqueue.
 const LATE: usize = DRAINS + 8;
 const N: usize = LATE + 1;
 
-/// Threshold (8 ms, half a 60 FPS frame) past which a queued run is counted late ([`LATE`]).
 const LATE_US: u64 = 8_000;
 
 static STATS: [AtomicU64; N] = [const { AtomicU64::new(0) }; N];
@@ -153,7 +136,6 @@ fn add(i: usize, n: u64) {
     STATS[i].fetch_add(n, Relaxed);
 }
 
-/// Spawns `larp-submit-ahead` once; returns false if spawning failed (calls run inline).
 fn started() -> bool {
     static STARTED: OnceLock<bool> = OnceLock::new();
     *STARTED.get_or_init(|| match std::thread::Builder::new().name("larp-submit-ahead".into()).spawn(worker) {
@@ -165,7 +147,6 @@ fn started() -> bool {
     })
 }
 
-/// Enqueues `work` in FIFO order behind previously queued calls.
 fn push(work: Work) {
     if !started() {
         run(work);
@@ -174,21 +155,27 @@ fn push(work: Work) {
     let mut line = lock();
     if line.queue.len() >= MOST_QUEUED {
         let began = Instant::now();
+        line.blocked_producers += 1;
         while line.queue.len() >= MOST_QUEUED {
-            line = RAN.wait(line).unwrap_or_else(|e| e.into_inner());
+            line = ROOM.wait(line).unwrap_or_else(|e| e.into_inner());
         }
+        line.blocked_producers -= 1;
         add(FULL, 1);
         add(FULL_US, began.elapsed().as_micros() as u64);
     }
     line.queue.push_back((work, Instant::now()));
     line.pushed += 1;
-    PUSHED.store(line.pushed, SeqCst);
-    STATS[QUEUED_MOST].fetch_max(line.queue.len() as u64, Relaxed);
+    let queued = line.queue.len() as u64;
+    PUSHED.store(line.pushed, Release);
+    OUTSTANDING.store(line.pushed.saturating_sub(line.done), Relaxed);
+    let wake_worker = std::mem::replace(&mut line.parked, false);
+    STATS[QUEUED_MOST].fetch_max(queued, Relaxed);
     drop(line);
-    GIVEN.notify_one();
+    if wake_worker {
+        GIVEN.notify_one();
+    }
 }
 
-/// Enqueues a detached title submission (taken starting at `began`).
 pub(crate) fn push_lists(ahead: crate::queue::Ahead, began: Instant) {
     add(CALLS, 1);
     add(LISTS, ahead.lists() as u64);
@@ -196,14 +183,17 @@ pub(crate) fn push_lists(ahead: crate::queue::Ahead, began: Instant) {
     add(TAKE_US, began.elapsed().as_micros() as u64);
 }
 
-/// Enqueues a queue `Signal` or `Wait` behind pending calls ([`busy`]).
+pub(crate) fn push_fence(call: crate::queue::FenceCall) {
+    add(OTHER, 1);
+    push(Work::Fence(call));
+}
+
+#[cfg(test)]
 pub(crate) fn push_call(call: impl FnOnce() + Send + 'static) {
     add(OTHER, 1);
     push(Work::Call(Box::new(call)));
 }
 
-/// Waits until every call enqueued before this point has run.
-/// No-op on the worker thread itself or when the switch is off.
 pub(crate) fn drain(why: Drain) {
     if !busy() || WORKER.get() {
         return;
@@ -211,17 +201,33 @@ pub(crate) fn drain(why: Drain) {
     wait_all(why);
 }
 
+fn spin_until(limit: Duration, mut ready: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + limit;
+    while !ready() {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::hint::spin_loop();
+    }
+    true
+}
+
 fn wait_all(why: Drain) {
     let began = Instant::now();
-    let mut line = lock();
-    let target = line.pushed;
-    if line.done >= target {
-        return;
+    let target = PUSHED.load(Acquire);
+    DRAIN_AT.fetch_max(target, Release);
+    if !spin_until(DRAIN_SPIN, || DONE.load(Acquire) >= target) {
+        let mut line = lock();
+        let exact = line.pushed;
+        DRAIN_AT.fetch_max(exact, Release);
+        if line.done < exact {
+            line.blocked_drains += 1;
+            while line.done < exact {
+                line = RAN.wait(line).unwrap_or_else(|e| e.into_inner());
+            }
+            line.blocked_drains -= 1;
+        }
     }
-    while line.done < target {
-        line = RAN.wait(line).unwrap_or_else(|e| e.into_inner());
-    }
-    drop(line);
     add(DRAINS + 2 * why as usize, 1);
     add(DRAINS + 2 * why as usize + 1, began.elapsed().as_micros() as u64);
 }
@@ -229,49 +235,103 @@ fn wait_all(why: Drain) {
 fn run(work: Work) {
     match work {
         Work::Lists(ahead) => ahead.run(),
+        Work::Fence(call) => call.run(),
+        #[cfg(test)]
         Work::Call(call) => call(),
+    }
+}
+
+fn take_group(queue: &mut VecDeque<(Work, Instant)>, batch: bool, out: &mut Vec<(Work, Instant)>) {
+    out.clear();
+    if !batch {
+        if let Some(item) = queue.pop_front() {
+            out.push(item);
+        }
+        return;
+    }
+    let count = queue.len().min(CALL_GROUP_MOST);
+    out.extend(queue.drain(..count));
+}
+
+fn boost() {
+    crate::host::frame_thread();
+    crate::host::disable_thread_power_throttling();
+    // SAFETY: GetCurrentThread returns a valid pseudo-handle for this thread.
+    unsafe {
+        use windows::Win32::System::Threading::*;
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+    }
+}
+
+fn finish_batch(done_inc: u64) {
+    if done_inc == 0 {
+        return;
+    }
+    let (wake_room, wake_drains) = {
+        let mut line = lock();
+        line.done += done_inc;
+        DONE.store(line.done, Release);
+        OUTSTANDING.store(line.pushed.saturating_sub(line.done), Relaxed);
+        (line.blocked_producers > 0, line.blocked_drains > 0)
+    };
+    if wake_room {
+        ROOM.notify_all();
+    }
+    if wake_drains {
+        RAN.notify_all();
     }
 }
 
 /// Worker loop for `larp-submit-ahead`: executes queued calls in strict FIFO order.
 fn worker() {
     WORKER.set(true);
-    crate::host::frame_thread();
-    // Match the title's submit thread priority so queued submissions are not delayed behind bulk workers.
-    // SAFETY: GetCurrentThread returns a valid pseudo-handle for this thread.
-    unsafe {
-        use windows::Win32::System::Threading::*;
-        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
-    }
+    boost();
+    let batch = crate::perf_flags::wddm_batch();
+    let mut group: Vec<(Work, Instant)> = Vec::with_capacity(if batch { 32 } else { 1 });
     loop {
-        let (work, at) = {
+        let mut done_base = {
             let mut line = lock();
-            while line.queue.is_empty() {
-                line = GIVEN.wait(line).unwrap_or_else(|e| e.into_inner());
+            if line.queue.is_empty() {
+                drop(line);
+                let woke_by_spin = spin_until(IDLE_SPIN, || PUSHED.load(Acquire) != DONE.load(Acquire));
+                line = lock();
+                if line.queue.is_empty() && !woke_by_spin {
+                    while line.queue.is_empty() {
+                        line.parked = true;
+                        line = GIVEN.wait(line).unwrap_or_else(|e| e.into_inner());
+                    }
+                    line.parked = false;
+                }
             }
-            let Some((work, at)) = line.queue.pop_front() else { continue };
-            (work, at)
+            take_group(&mut line.queue, batch, &mut group);
+            line.done
         };
-        let delay = at.elapsed().as_micros() as u64;
-        add(RUNS, 1);
-        add(DELAY_US, delay);
-        STATS[DELAY_MOST_US].fetch_max(delay, Relaxed);
-        if delay > LATE_US {
-            add(LATE, 1);
+        if group.is_empty() {
+            continue;
         }
-        let began = Instant::now();
-        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(work))).is_err() {
-            // Mirror the title-thread FFI boundary where unwinding is impossible.
-            tracing::error!("submit ahead (LARP_SUBMIT_AHEAD): a queued title call panicked on larp-submit-ahead; aborting");
-            std::process::abort();
+        let mut completed_since_publish = 0u64;
+        for (work, at) in group.drain(..) {
+            let delay = at.elapsed().as_micros() as u64;
+            add(RUNS, 1);
+            add(DELAY_US, delay);
+            STATS[DELAY_MOST_US].fetch_max(delay, Relaxed);
+            if delay > LATE_US {
+                add(LATE, 1);
+            }
+            let began = Instant::now();
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(work))).is_err() {
+                tracing::error!("submit ahead (LARP_SUBMIT_AHEAD): a queued title call panicked on larp-submit-ahead; aborting");
+                std::process::abort();
+            }
+            add(RUN_US, began.elapsed().as_micros() as u64);
+            completed_since_publish += 1;
+            done_base += 1;
+            if DRAIN_AT.load(Acquire) >= done_base {
+                finish_batch(completed_since_publish);
+                completed_since_publish = 0;
+            }
         }
-        add(RUN_US, began.elapsed().as_micros() as u64);
-        {
-            let mut line = lock();
-            line.done += 1;
-            DONE.store(line.done, SeqCst);
-        }
-        RAN.notify_all();
+        finish_batch(completed_since_publish);
     }
 }
 
@@ -334,7 +394,6 @@ mod tests {
         assert!(!opted_value("2"));
     }
 
-    /// Calls run in strict FIFO order even past a full line, and `wait_all` waits for completion.
     #[test]
     fn calls_run_in_order_and_a_drain_waits_for_them() {
         let seen = Arc::new(Mutex::new(Vec::new()));

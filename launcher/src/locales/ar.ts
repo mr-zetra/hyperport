@@ -1338,4 +1338,10 @@ export default {
   "Copy UPI ID": "نسخ معرّف UPI",
   "Open UPI App": "فتح تطبيق UPI",
   "UPI ID copied: {0}": "تم نسخ معرّف UPI: {0}",
+  "Report on PortWatch": "الإبلاغ عبر PortWatch",
+  "Installing required runtimes before launch…": "جارٍ تثبيت ملفات التشغيل المطلوبة قبل التشغيل…",
+  "First launch on this build or after PC restart/power-on: preparing shaders & pipeline cache first, then launching automatically…": "أول تشغيل لهذا الإصدار أو بعد إعادة تشغيل/تشغيل الكمبيوتر: يتم تجهيز ذاكرة التظليل وخطوط المعالجة أولاً، ثم التشغيل تلقائياً…",
+  "Configure Hyperport.exe first to import legacy runtime data.": "قم بإعداد Hyperport.exe أولاً لاستيراد بيانات التشغيل القديمة.",
+  "Select your previous runtime folder": "اختر مجلد ملفات التشغيل السابق",
+  "Select your legacy save folder": "اختر مجلد الحفظ القديم",
 }

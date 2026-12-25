@@ -29,7 +29,7 @@ pub(crate) fn stop() {
     STOP_PRUNE.store(true, Relaxed);
 }
 
-fn exiting() -> bool {
+pub(crate) fn exiting() -> bool {
     STOP_PRUNE.load(Relaxed)
 }
 

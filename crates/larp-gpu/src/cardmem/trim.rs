@@ -184,6 +184,10 @@ pub(crate) fn trim_now_for_spill_recovery() {
         return;
     }
     crate::sharpen::trim_disabled();
+    crate::host::reclaim_idle_aux_lists();
+    let _ = crate::heaps::let_go_empty_now();
+    let _ = crate::ownedslab::trim_all_idle();
+    let _ = crate::mips::drop_kept_now();
     let mut live = Live;
     live.release_empty_heaps(Tier::Over);
     let _ = crate::cardmem::trim_spill_caches();

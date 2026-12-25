@@ -250,7 +250,11 @@ pub(crate) fn pressure_figures(card: Option<Figures>) -> Option<Figures> {
 
 /// The system's local-memory budget as limited by the launch setting.
 pub(crate) fn effective_budget(system: u64) -> u64 {
-    capped_budget(system, ASKED.load(Relaxed))
+    let base = capped_budget(system, ASKED.load(Relaxed));
+    match crate::cardheld::budget_cap(dedicated_bytes(), system) {
+        Some(cap) => base.min(cap),
+        None => base,
+    }
 }
 
 fn capped_budget(system: u64, asked: u64) -> u64 {
@@ -720,6 +724,7 @@ pub(crate) fn pressure_tick(frame: u64) {
         return;
     }
     trim::start();
+    crate::cardheld::start();
     let sample = look();
     let card = sample.figures;
     check_wddm_spill_guard(card);

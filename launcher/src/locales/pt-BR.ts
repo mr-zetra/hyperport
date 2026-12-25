@@ -1338,4 +1338,10 @@ export default {
   "Copy UPI ID": "Copiar ID UPI",
   "Open UPI App": "Abrir app UPI",
   "UPI ID copied: {0}": "ID UPI copiado: {0}",
+  "Report on PortWatch": "Reportar no PortWatch",
+  "Installing required runtimes before launch…": "Instalando os runtimes necessários antes de iniciar…",
+  "First launch on this build or after PC restart/power-on: preparing shaders & pipeline cache first, then launching automatically…": "Primeira execução nesta compilação ou após reiniciar/ligar o PC: preparando cache de shaders e pipelines primeiro e iniciando automaticamente em seguida…",
+  "Configure Hyperport.exe first to import legacy runtime data.": "Configure o Hyperport.exe primeiro para importar dados de runtime anteriores.",
+  "Select your previous runtime folder": "Selecione sua pasta de runtime anterior",
+  "Select your legacy save folder": "Selecione sua pasta de saves anterior",
 }

@@ -173,6 +173,7 @@ let updateProgress: UpdateProgress | undefined
 let updateDismissed = false
 let updatePanelOpen = false
 let pendingPlayAfterShaders: string | null = null
+let lastAutoTelemetryAt = 0
 let packages: Package[] = []
 let runtimesChecked = false
 let runtimeUpdates: RuntimeUpdateStatus[] = []
@@ -278,7 +279,7 @@ let modProgress: { id: string; message: string; bytes: number; total: number | n
 type ReleaseCategory = 'new' | 'improved' | 'changed' | 'fixed'
 type ReleaseFilter = 'all' | ReleaseCategory
 
-let selectedReleaseId = 'v0.4.7'
+let selectedReleaseId = 'v0.4.8'
 let releaseFilter: ReleaseFilter = 'all'
 let creditsSubTab: 'credits' | 'licenses' = 'credits'
 let githubStats: GithubCommunityStats | null = null
@@ -562,9 +563,14 @@ function updateReportModal(): void {
           </div>
         </div>
         <div class="hp-modal-foot">
-          <button type="button" class="btn sm" data-action="copy-github-report"${reportSubmitting ? ' disabled' : ''}>
-            ${icons.github}<span>${tx('Open GitHub Issues')}</span>
-          </button>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button type="button" class="btn sm" data-action="copy-github-report"${reportSubmitting ? ' disabled' : ''}>
+              ${icons.github}<span>${tx('Open GitHub Issues')}</span>
+            </button>
+            <button type="button" class="btn sm" data-action="open-link" data-link="portwatch-report"${reportSubmitting ? ' disabled' : ''}>
+              ${icons.shieldCheck}<span>${tx('Report on PortWatch')}</span>
+            </button>
+          </div>
           <div class="hp-modal-actions">
             <button type="button" class="btn sm ghost" data-action="close-report-modal"${reportSubmitting ? ' disabled' : ''}>${tx('Cancel')}</button>
             <button type="button" class="btn sm primary" data-action="submit-server-report"${reportSubmitting ? ' disabled' : ''}>
@@ -4357,6 +4363,26 @@ async function launchProcess(kind: ProcessKind, skipShaderAutoGate = false): Pro
     await flushSettingWrites()
     await Promise.all([configQueue, settingsQueue])
 
+    if (kind === 'play' && config.paths.larpExe) {
+      if (!runtimesChecked) {
+        await refreshRuntimes(false)
+      }
+      if (packages.some(pkg => pkg.id !== 'dlss-nr' && pkg.id !== 'dlss-nr-compat' && pkg.id !== 'dlss-latewarp' && pkg.status === 'Missing')) {
+        runtimeBusy = true
+        updateChrome()
+        setNotice(t('Installing required runtimes before launch…'))
+        try {
+          packages = await invoke<Package[]>('install_runtimes', { larpExe: config.paths.larpExe, id: null }).catch(() => packages)
+          runtimesChecked = true
+        } finally {
+          runtimeBusy = false
+        }
+      }
+      if (!config.autoSetupDone) {
+        await autoApplyInitialSetup()
+      }
+    }
+
     let effectiveKind = kind
     if (kind === 'play' && !skipShaderAutoGate) {
       const stamp = await invoke<string>('runtime_stamp', { larpExe: config.paths.larpExe }).catch(() => '')
@@ -4364,7 +4390,7 @@ async function launchProcess(kind: ProcessKind, skipShaderAutoGate = false): Pro
         pendingPlayAfterShaders = stamp
         effectiveKind = 'shaders'
         resetLiveMetrics('shaders')
-        setNotice(t('First launch on this Hyperport build: preparing shaders & pipeline cache first, then launching automatically…'))
+        setNotice(t('First launch on this build or after PC restart/power-on: preparing shaders & pipeline cache first, then launching automatically…'))
       }
     }
 
@@ -4874,6 +4900,19 @@ async function applySetupFix(id: string): Promise<boolean> {
 // Opening links, removing files, and runtime downloads require an explicit click on their own row.
 function isBulkSetupFix(check: SetupCheck): boolean {
   return Boolean(check.fix) && !['gpu', 'driver', 'shaders', 'vcredist', 'agility'].includes(check.id)
+}
+
+async function autoApplyInitialSetup(): Promise<void> {
+  if (!config.paths.larpExe) return
+  if (!setupChecks.length) {
+    await refreshSetup()
+  }
+  const fixable = setupChecks.filter(c => c.status !== 'ok' && isBulkSetupFix(c))
+  for (const check of fixable) {
+    await applySetupFix(check.id).catch(() => false)
+  }
+  config.autoSetupDone = true
+  await saveConfig().catch(() => undefined)
 }
 
 async function applyAllSetupFixes(): Promise<void> {
@@ -5458,10 +5497,10 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
     }
     case 'vodka-import': {
       if (!config.paths.larpExe) {
-        setNotice(t('Configure Hyperport.exe first to import VODKA data.'), true)
+        setNotice(t('Configure Hyperport.exe first to import legacy runtime data.'), true)
         break
       }
-      const chosen = await open({ title: t('Select your copied VODKA folder (e.g. app.skuza.vodka)'), directory: true, multiple: false })
+      const chosen = await open({ title: t('Select your previous runtime folder'), directory: true, multiple: false })
       if (typeof chosen === 'string') {
         setupBusy = 'vodka'
         renderPane()
@@ -5532,7 +5571,7 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       await applyAllSetupFixes()
       break
     case 'saves-browse': {
-      const chosen = await open({ title: t('Select your LarpCity folder'), directory: true, multiple: false })
+      const chosen = await open({ title: t('Select your legacy save folder'), directory: true, multiple: false })
       if (typeof chosen === 'string') {
         savesExtra = chosen
         await refreshSetup()
@@ -5578,18 +5617,18 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
  * ============================================================================ */
 
 const BUILTIN_WHATS_NEW = {
-  version: '0.4.7',
+  version: '0.4.8',
   launcherNotes: [
-    'Hyperport v0.4.7 — Multi-Pool WDDM Spill Recovery, 4–12 GB VRAM Pacing & FSR/Readback Sync: Eliminated post-switch 4–6 FPS WDDM shared-memory lockups by recovering AliasPool, Textures, placedrt, and FedHeap together, switched D3D12MA to 16/32 MiB blocks below 13 GiB, accelerated DXCache trimming below 3 GiB free RAM, flushed FSR barriers before dispatch, and upgraded readbacks to enhanced copy barriers',
-    'Complete v0.4.6 Foundation: Includes universal GTX/RTX/Radeon/Arc placedrt coverage, Intel & AMD x64 CPU advisor support, UPI (mushi@junio) Portal integration, non-blocking switch isolation, <2 GiB RAM guard, CPU spin/CAS/WaitOnAddress patches, and 3x3 HDR NaN recovery',
+    'Hyperport v0.4.8 — Lazy Commit, Full-Pool VRAM Recovery, CPU Queue & Multi-Vendor GPU Boost: Slashed upfront Windows commit charge on 16 GiB RAM systems via SEC_RESERVE demand paging, bounded idle auxiliary command lists, gated copy-slab expansion under <=12 GiB VRAM, added zero-alloc GPU FenceCall + WDDM batching + OMSetRenderTargets dedup, and added NVAPI CVV, Intel Arc Atomic64, FSR4 model selection, and Startup Rules 1–9',
+    'Complete v0.4.7 & v0.4.6 Foundation: Includes multi-pool WDDM spill recovery, 4–12 GB D3D12MA 16/32 MiB blocks, universal GTX/RTX/Radeon/Arc placedrt coverage, Intel & AMD x64 CPU advisor support, UPI (mushi@junio) Portal integration, and non-blocking switch isolation',
   ],
   clientNotes: [
-    'All-Pool WDDM Recovery & Tighter 4–12 GB VRAM Footprints: Tracks live AliasPool, committed Textures, placedrt heaps, and FedHeap safely for batch Evict + EnqueueMakeResident recovery on drained queues, flushes cold mips down to 0 during spill recovery, pauses texheap growth under >=192 MiB shared spill, and uses 16/32 MiB D3D12MA blocks on 4–12 GB GPUs',
-    'FSR Barrier Flush, Enhanced Readbacks & FG Telemetry: Flushes queued HostList transitions ahead of FidelityFX Dispatch, replaces legacy UAV readback barriers with around_buffer_reads enhanced barriers, accelerates DXCache trimming below 3 GiB free RAM, and adds fg_lock_ms / fg_submit_ms / fg_present_ms hitch reporting',
+    'Demand-Paged Commit, Aux List Caps & Full-Pool Spill Recovery: Enables lazy SEC_RESERVE xmem commit on <=20 GiB RAM with commit-limit retry backoff, sweeps idle small/compute/copy command lists (cap 32) and copy slabs, registers AliasPool/Textures/placedrt/FedHeap/FrameGen/Sharpen for instant empty-heap release and OOM retry, and monitors live PDH GPU Local Usage against card budget',
+    'CPU Submission, OM Dedup & Multi-Vendor GPU Compatibility: Adds render-phase ring capacity gating, 128-slot allocation-free FenceCall submission with split condvars and EcoQoS timer boost, idle D3D background thread throttling, redundant OMSetRenderTargets elision, PCI-ID NVIDIA arch classification, NVAPI CPU-Visible VRAM (LARP_CVV), Intel Arc Atomic64 emulation + DXIL umax filtering, and RDNA 2/3/4 FSR4 model selection',
   ],
   fixes: [
-    'Fixed permanent 4–6 FPS (80–278 ms GPU wait) lockup after live upscaler / Frame Generation switching on 6–8 GB GPUs when WDDM pushed active every-frame heaps into shared memory',
-    'Fixed missing pending-barrier flush before FidelityFX FSR dispatch and replaced legacy UAV readback barriers with scoped COPY_SOURCE enhanced barriers across NVIDIA, AMD, and Intel GPUs',
+    'Fixed ~6.1 GiB upfront Windows commit inflation on 16 GiB systems, unbounded auxiliary command-list growth, and copy-slab growth bypassing VRAM budget limits on 8 GB GPUs',
+    'Fixed GTX/Turing/Ampere/Ada/Blackwell PCI-ID classification gaps in Advisor, Arc Alchemist Atomic64/umax pipeline failures, legacy NVIDIA ReBAR fallback via NVAPI CVV, and idle runtime update/telemetry sync rules in Launcher & Server',
   ],
   contributors: ['Zetra (mr-zetra) — Creator, Architecture, Integration, Build & Verification'],
 }
@@ -5613,10 +5652,20 @@ interface ReleaseTimelineItem {
 
 const RELEASE_TIMELINE: ReleaseTimelineItem[] = [
   {
+    id: 'v0.4.8',
+    version: '0.4.8',
+    group: '0.4',
+    latest: true,
+    entries: [
+      { area: 'Demand-Paged Commit, Aux List Bounds & Full-Pool Spill Recovery', category: 'fixed', text: 'Enabled lazy `SEC_RESERVE` demand-paged `xmem` commit on `<= 20 GiB` systems with `ERROR_COMMITMENT_LIMIT` retry backoff, capped idle auxiliary command lists at `32` with post-spill sweeping, gated `ownedslab` expansion on `<= 12 GiB` VRAM, added OOM retry wrappers + instant empty-heap release across `AliasPool`/`Textures`/`placedrt`/`FedHeap`/`FrameGen`/`Sharpen`, tightened 8 GB `pager` budgets, and added live PDH `cardheld` GPU memory caps.' },
+      { area: 'CPU Pacing, OM Dedup & Multi-Vendor GPU Upgrades', category: 'improved', text: 'Added 128-slot render-phase ring capacity waits (`phase_room`), allocation-free `FenceCall` WDDM submission batching with split condvars and EcoQoS timer boost, idle D3D background throttling, redundant `OMSetRenderTargets` elision, PCI-ID NVIDIA arch classification, NVAPI CPU-Visible VRAM (`LARP_CVV`), Intel Arc `Atomic64` + DXIL `umax` compatibility, and RDNA 2/3/4 FSR 4 model selection.' },
+      { area: 'Launcher & Server Startup Rules 1–9', category: 'new', text: 'Enforced automatic runtime pre-install before Play, Windows reboot-aware build caching, one-time optimal settings/shader setup, automatic background telemetry uploads, unified Main Server online counts, 30-minute idle auto-update checks, and PortWatch report links.' },
+    ],
+  },
+  {
     id: 'v0.4.7',
     version: '0.4.7',
     group: '0.4',
-    latest: true,
     entries: [
       { area: 'All-Pool WDDM Spill Recovery & 4–12 GB VRAM Optimization', category: 'fixed', text: 'Tracked all live every-frame `HIGH`-priority heaps and targets (`AliasPool`, committed `Textures`, standalone `placedrt` heaps, and `FedHeap`) for COM-safe batch `Evict` + `EnqueueMakeResident` recovery on drained queues, added `trim_cold_for_spill` zero-floor mip flushing, paused `texheap` block growth during active shared-memory spills (`>= 192 MiB`), and switched D3D12MA pools to `16 MiB` (`< 9 GiB`) / `32 MiB` (`9–13 GiB`) top blocks to eliminate post-switch `4–6 FPS` lockups.' },
       { area: 'Host RAM Trim, FSR Barrier Flush & Enhanced Readback Sync', category: 'improved', text: 'Lowered NVIDIA DXCache retrim threshold to `3 GiB` free RAM (`25 s` cooldown), flushed queued `HostList` resource barriers ahead of `ffxDispatch` in `fsr.rs`, replaced legacy UAV readback barriers with scoped `ACCESS_COPY_SOURCE` enhanced barriers (`around_buffer_reads`), and added `fg_lock_ms` / `fg_submit_ms` / `fg_present_ms` hitch telemetry in `dlssfg.rs` & `host.rs`.' },
@@ -6186,6 +6235,8 @@ async function checkForUpdates(manual: boolean): Promise<void> {
       if (!info.updateAvailable && !info.stableRelease?.updateAvailable && !info.rcRelease?.updateAvailable) {
         setNotice(t('HYPERPORT v{0} is up to date.', info.currentVersion))
       }
+    } else if (info.updateAvailable && info.assetUrl && !updateDismissed && !isBusyProcess() && !runtimeBusy && !updateInstalling) {
+      void installUpdate()
     }
   } catch (error) {
     if (manual) setNotice(error, true)
@@ -6994,6 +7045,8 @@ async function main(): Promise<void> {
       if (process.active && !wasActive) resetLiveMetrics(process.kind)
       if (!process.active) {
         const finishedElapsed = telemetry.startedAt ? formatDuration(Date.now() - telemetry.startedAt) : '00:00'
+        const snapFps = telemetry.fps
+        const snapFrameMs = telemetry.frameMs
         stopping = false
         telemetry.startedAt = null
         if (process.failed && process.message) {
@@ -7014,6 +7067,37 @@ async function main(): Promise<void> {
           void refreshSettings()
           void refreshBindings()
           void refreshVramObserved()
+          const nowMs = Date.now()
+          if (config.telemetryOptIn && (process.failed || logLines.length > 0) && nowMs - lastAutoTelemetryAt > 90_000) {
+            lastAutoTelemetryAt = nowMs
+            const failedRun = process.failed
+            const consoleSnapshot = logLines
+              .slice(-600)
+              .map(l => `[${l.timestamp}] [${l.source}] ${l.text}`)
+              .join('\n')
+            void (async () => {
+              try {
+                const extracted = await invoke<ExtractedErrorsResult>('extract_error_logs', {
+                  extraLines: logLines.map(l => `[${l.source}] ${l.text}`),
+                })
+                const crashSummary = extracted.lines.slice(-40).join('\n')
+                const perfLine = `Duration ${finishedElapsed}${snapFps !== null ? ` · Avg FPS ${snapFps.toFixed(1)}` : ''}${snapFrameMs !== null ? ` · Frame Time ${snapFrameMs.toFixed(2)} ms` : ''}`
+                const title = failedRun
+                  ? `Auto Crash/Error Report (${config.launch.console})`
+                  : `Session Telemetry & Frame-Time Report (${config.launch.console})`
+                const desc = `Automatic session telemetry\n${perfLine}\nStatus: ${failedRun ? 'Failed/Crashed' : 'Completed'}`
+                await invoke<ReportReceipt>('submit_bug_report', {
+                  config,
+                  title,
+                  description: desc,
+                  consoleText: consoleSnapshot,
+                  crashSummary: crashSummary || perfLine,
+                })
+              } catch {
+                // Non-blocking background telemetry: ignore offline/rate-limit errors.
+              }
+            })()
+          }
         }
         if (process.kind === 'shaders' && !process.failed) {
           lastShaderPrepResult = {
@@ -7116,8 +7200,11 @@ async function main(): Promise<void> {
   window.setTimeout(() => {
     void checkForUpdates(false)
   }, 1200)
+  window.setInterval(() => {
+    if (!document.hidden) void checkForUpdates(false)
+  }, 1_800_000)
 
-  // First start: open PC Setup once so new users see the recommended fixes.
+  // First start: apply safe PC checks automatically and open PC Setup once.
   let setupSeen = true
   try {
     setupSeen = localStorage.getItem('hyperport.setupSeen') === '1'
@@ -7126,7 +7213,9 @@ async function main(): Promise<void> {
     // No storage: skip the first-run jump.
   }
   if (!setupSeen) selectTab('Setup')
-  else void refreshSetup()
+  void refreshSetup().then(() => {
+    if (!config.autoSetupDone) void autoApplyInitialSetup()
+  })
 
   void invoke<DiscordStatus>('discord_status')
     .then(s => {

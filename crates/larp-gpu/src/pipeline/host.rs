@@ -1649,6 +1649,9 @@ impl HostPipeline {
         if compute.is_none() && g.is_none() {
             return refuse("graphics state not kept (plain description)", shaders);
         }
+        if let Some(op) = crate::igdext::unemulated_atomic64(stages.iter().map(|&(s, _, _)| s.container.as_slice())) {
+            return refuse(op, shaders);
+        }
         let host = host()?;
         let any_stage_stores = stages
             .iter()

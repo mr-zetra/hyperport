@@ -1651,4 +1651,10 @@ export default {
   "Copy UPI ID": "Копировать UPI ID",
   "Open UPI App": "Открыть UPI",
   "UPI ID copied: {0}": "UPI ID скопирован: {0}",
+  "Report on PortWatch": "Сообщить в PortWatch",
+  "Installing required runtimes before launch…": "Установка необходимых компонентов перед запуском…",
+  "First launch on this build or after PC restart/power-on: preparing shaders & pipeline cache first, then launching automatically…": "Первый запуск этой сборки или после перезапуска/включения ПК: сначала подготовка кэша шейдеров и пайплайнов, затем автоматический запуск…",
+  "Configure Hyperport.exe first to import legacy runtime data.": "Сначала укажите Hyperport.exe для импорта данных предыдущей среды выполнения.",
+  "Select your previous runtime folder": "Выберите папку предыдущей среды выполнения",
+  "Select your legacy save folder": "Выберите папку предыдущих сохранений",
 }

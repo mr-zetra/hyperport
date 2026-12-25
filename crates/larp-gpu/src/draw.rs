@@ -785,6 +785,63 @@ fn every_rebound_stride_table_lives_until_the_list_is_released() {
 }
 
 /// What one title list has set, and what its host list was last given.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct OmTargetKey {
+    host_resource: usize,
+    described: u32,
+    desc: [u32; 6],
+}
+
+#[derive(Default)]
+struct HostOmState {
+    valid: bool,
+    rtv_count: u8,
+    rtvs: [OmTargetKey; 8],
+    dsv: Option<OmTargetKey>,
+}
+
+impl HostOmState {
+    fn clear(&mut self) {
+        self.valid = false;
+    }
+
+    fn set_empty(&mut self) {
+        self.valid = true;
+        self.rtv_count = 0;
+        self.dsv = None;
+    }
+
+    fn needs_bind(&mut self, rtvs: &[OmTargetKey], dsv: Option<OmTargetKey>) -> bool {
+        if rtvs.len() > self.rtvs.len() {
+            self.clear();
+            return true;
+        }
+        let unchanged = self.valid
+            && usize::from(self.rtv_count) == rtvs.len()
+            && self.dsv == dsv
+            && &self.rtvs[..rtvs.len()] == rtvs;
+        if unchanged {
+            return false;
+        }
+        self.valid = true;
+        self.rtv_count = rtvs.len() as u8;
+        self.rtvs[..rtvs.len()].copy_from_slice(rtvs);
+        self.dsv = dsv;
+        true
+    }
+}
+
+fn om_dedup_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        !std::env::var("LARP_V2_BIND_DEDUP")
+            .ok()
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|v| v == "0" || v.eq_ignore_ascii_case("off") || v.eq_ignore_ascii_case("false"))
+    })
+}
+
 #[derive(Default)]
 pub(crate) struct State {
     pipeline: usize,
@@ -885,6 +942,8 @@ pub(crate) struct State {
     host_roots: [usize; 2],
     /// The root arguments the host list has under those root signatures.
     sent: Sent,
+    /// Last OM render target + depth binding applied to this host list.
+    om: HostOmState,
     host_heaps: [usize; 2],
     /// The host list ([`HostList::id`]) and the view heap's table (its GPU
     /// address) that [`State::heap_buffers`] and [`State::view_shifts`] last
@@ -7138,6 +7197,7 @@ impl State {
             host_pipeline,
             host_roots,
             sent: _,
+            om,
             host_heaps,
             heap_tables,
             dynamic,
@@ -7255,6 +7315,7 @@ impl State {
         views.reuse();
         *host_pipeline = 0;
         *host_roots = [0; 2];
+        om.clear();
         *host_heaps = [0; 2];
         *heap_tables = [(0, 0); 2];
         dynamic.reuse();
@@ -7488,7 +7549,9 @@ impl State {
             indirect_args_pin: _,
             indirect_count_pin: _,
             mesh_drained: _,
+            om,
         } = self;
+        om.clear();
         // What the recording before may have left on the host list: what the
         // title set there, and what a pass of the layer's put in its place.
         *inherited |= inherited_from(FixedSet {
@@ -8039,22 +8102,22 @@ impl State {
         rtvs.clear();
         let collect_rr = crate::rr::gbuffer::active(self.target_handles.len(), self.depth_view.is_some());
         let mut gb_slots = smallvec::SmallVec::<[(usize, u32); 8]>::new();
+        let mut om_rtvs = smallvec::SmallVec::<[OmTargetKey; 8]>::new();
+        let mut om_complete = true;
         for record in &self.target_views {
             let Some(texture) = crate::resource::host_resource(record.resource) else {
                 if collect_rr {
                     gb_slots.push((0, 0));
                 }
-                // A typed null view (or a target without a host copy) still
-                // takes its slot: left out, the next live target would move
-                // into it and the pixel shader's outputs reach the wrong
-                // targets.
-                // shortcut: a view without a description or a format has no
-                // null view to stand for it and is left out, as before.
                 let null = record
                     .desc()
                     .filter(|d| d.Format.0 != 0 && d.ViewDimension.0 != 0);
                 if let Some(desc) = null {
                     rtvs.push(host.rtv(rtvs.len() as u32, None, Some(&desc)));
+                    let (described, raw_desc) = record.om_key_parts();
+                    om_rtvs.push(OmTargetKey { host_resource: 0, described, desc: raw_desc });
+                } else {
+                    om_complete = false;
                 }
                 continue;
             };
@@ -8066,11 +8129,14 @@ impl State {
             self.targets.push(record.resource as usize);
             #[cfg(feature = "diagnostics")]
             crate::capture::note_target(record.resource);
+            let (described, raw_desc) = record.om_key_parts();
+            om_rtvs.push(OmTargetKey { host_resource: texture.as_raw() as usize, described, desc: raw_desc });
             rtvs.push(host.rtv(rtvs.len() as u32, Some(texture), desc.as_ref()));
         }
         self.depth = 0;
         self.depth_state = DEPTH_WRITE;
         let mut gb_depth_fmt = 0u32;
+        let mut om_dsv: Option<OmTargetKey> = None;
         let dsv = self.depth_view.and_then(|record| {
             let texture = crate::resource::host_resource(record.resource)?;
             self.depth = record.resource as usize;
@@ -8079,24 +8145,35 @@ impl State {
             self.depth_state = depth_state(texture, dd.as_ref());
             #[cfg(feature = "diagnostics")]
             crate::capture::note_target(record.resource);
+            let (described, raw_desc) = record.om_key_parts();
+            om_dsv = Some(OmTargetKey { host_resource: texture.as_raw() as usize, described, desc: raw_desc });
             Some(host.dsv(texture, dd.as_ref()))
         });
+        if self.depth_view.is_some() && om_dsv.is_none() {
+            om_complete = false;
+        }
         if collect_rr {
-            // Missing records and unrepresentable null views shift the host slots.
-            // Still show the binding to a probe, but never use it as a mapped pass.
             let complete = rtvs.len() == self.target_handles.len();
             crate::rr::gbuffer::bound(&gb_slots, self.depth, gb_depth_fmt, complete);
         }
         self.targets_key = self.targets.iter().fold(self.depth as u64, |key, &t| key.rotate_left(17) ^ t as u64) << 2 | 2;
-        // SAFETY: an open list; the views were just made.
-        unsafe {
-            list.list.OMSetRenderTargets(
-                rtvs.len() as u32,
-                (!rtvs.is_empty()).then_some(rtvs.as_ptr()),
-                false,
-                dsv.as_ref().map(std::ptr::from_ref),
-            )
+        let should_bind = if !om_dedup_enabled() || !om_complete {
+            self.om.clear();
+            true
+        } else {
+            self.om.needs_bind(&om_rtvs, om_dsv)
         };
+        if should_bind {
+            // SAFETY: an open list; the views were just made.
+            unsafe {
+                list.list.OMSetRenderTargets(
+                    rtvs.len() as u32,
+                    (!rtvs.is_empty()).then_some(rtvs.as_ptr()),
+                    false,
+                    dsv.as_ref().map(std::ptr::from_ref),
+                )
+            };
+        }
         self.scratch.rtvs = rtvs;
     }
 
@@ -8239,6 +8316,7 @@ impl State {
             // A pass with targets of its own set its viewport, scissor
             // rectangle and topology with them.
             self.pass_dirtied |= PASS_DIRTIES;
+            self.om.clear();
         }
     }
 
@@ -8258,6 +8336,7 @@ impl State {
             // The title set none: clear any foreign/plane-pass depth target.
             // SAFETY: an open list.
             unsafe { list.list.OMSetRenderTargets(0, None, false, None) };
+            self.om.set_empty();
         }
         self.dirty_targets = false;
         if !self.viewports.is_empty() {

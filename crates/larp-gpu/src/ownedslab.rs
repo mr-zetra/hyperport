@@ -523,7 +523,11 @@ pub(crate) fn reserved() -> u64 {
 fn budget_gate_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var("LARP_COPY_SLAB_BUDGET").is_ok_and(|v| v.trim() == "1");
+        let on = match std::env::var("LARP_COPY_SLAB_BUDGET") {
+            Ok(v) if matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on") => true,
+            Ok(v) if matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no" | "off") => false,
+            _ => crate::cardmem::tight_budget(),
+        };
         tracing::info!(on, "perf: gate copy slab growth on card budget (LARP_COPY_SLAB_BUDGET)");
         on
     })
@@ -565,6 +569,25 @@ pub(crate) fn sweep() {
     } else {
         let gone = trim_idle(&SLABS, idle);
         crate::host::release_each(gone, |h| h.book.capacity);
+    }
+}
+
+/// Immediately releases all completely empty copy slabs without waiting for
+/// the idle cooldown, returning total bytes queued for release.
+pub(crate) fn trim_all_idle() -> u64 {
+    if !enabled() {
+        return 0;
+    }
+    if reuse_enabled() {
+        let gone = REUSE_SLABS.sweep(|_| true);
+        let bytes: u64 = gone.iter().map(|h| h.size).sum();
+        crate::host::release_each(gone, |h| h.size);
+        bytes
+    } else {
+        let gone = trim_idle(&SLABS, |_| true);
+        let bytes: u64 = gone.iter().map(|h| h.book.capacity).sum();
+        crate::host::release_each(gone, |h| h.book.capacity);
+        bytes
     }
 }
 

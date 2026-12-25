@@ -2669,6 +2669,7 @@ fn progress(baseline: ProgressCounts) {
                 let since = *empty_since.get_or_insert_with(Instant::now);
                 if hold && !phases_pending(&LISTING, &WAITING) && since.elapsed() >= HOLD_EMPTY {
                     end_startup();
+                    crate::bg_throttle::mark_warmup_done();
                     sync_driver_compiler_priority(false);
                     super::blobs::startup_drained();
                     tracing::info!(

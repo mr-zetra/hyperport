@@ -1605,4 +1605,10 @@ export default {
   "Copy UPI ID": "UPI ID 복사",
   "Open UPI App": "UPI 앱 열기",
   "UPI ID copied: {0}": "UPI ID 복사됨: {0}",
+  "Report on PortWatch": "PortWatch에 보고",
+  "Installing required runtimes before launch…": "실행 전 필수 런타임을 설치하는 중…",
+  "First launch on this build or after PC restart/power-on: preparing shaders & pipeline cache first, then launching automatically…": "이 빌드 첫 실행 또는 PC 재시작/전원 켜기 후 첫 실행: 셰이더 및 파이프라인 캐시를 먼저 준비한 다음 자동으로 실행합니다…",
+  "Configure Hyperport.exe first to import legacy runtime data.": "이전 런타임 데이터를 가져오려면 먼저 Hyperport.exe를 설정하세요.",
+  "Select your previous runtime folder": "이전 런타임 폴더 선택",
+  "Select your legacy save folder": "이전 저장 폴더 선택",
 }

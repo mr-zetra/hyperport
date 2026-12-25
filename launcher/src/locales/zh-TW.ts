@@ -1635,4 +1635,10 @@ export default {
   "Copy UPI ID": "複製 UPI ID",
   "Open UPI App": "開啟 UPI 應用程式",
   "UPI ID copied: {0}": "已複製 UPI ID：{0}",
+  "Report on PortWatch": "在 PortWatch 上回報",
+  "Installing required runtimes before launch…": "正在啟動前安裝所需執行時期元件…",
+  "First launch on this build or after PC restart/power-on: preparing shaders & pipeline cache first, then launching automatically…": "此版本首次啟動或電腦重新啟動/開機後首次啟動：正先準備著色器與管線快取，隨後將自動啟動…",
+  "Configure Hyperport.exe first to import legacy runtime data.": "請先設定 Hyperport.exe 以匯入舊版執行時期資料。",
+  "Select your previous runtime folder": "選擇先前的執行時期資料夾",
+  "Select your legacy save folder": "選擇舊版存檔資料夾",
 }

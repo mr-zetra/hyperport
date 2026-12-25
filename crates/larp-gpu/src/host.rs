@@ -338,6 +338,76 @@ static SMALL_COMPUTE_LISTS: Mutex<Vec<SmallList>> = Mutex::new(Vec::new());
 type CopyList = (u64, Option<crate::allocators::Lease>, ID3D12GraphicsCommandList);
 static COPY_LISTS: Mutex<Vec<CopyList>> = Mutex::new(Vec::new());
 
+const MAX_IDLE_AUX_LISTS: usize = 32;
+
+fn drain_finished_small_entries(
+    pool: &mut Vec<SmallList>,
+    finished: u64,
+    keep_idle: usize,
+) -> (Vec<crate::allocators::Lease>, Vec<Vec<std::sync::Arc<crate::shadow::Shadow>>>, Vec<SmallList>) {
+    let leases = completed_leases(pool.iter_mut().map(|(n, lease, ..)| (*n, lease)), finished);
+    let mut freed_held = Vec::new();
+    let mut excess = Vec::new();
+    let mut idle_kept = 0usize;
+    let mut i = pool.len();
+    while i > 0 {
+        i -= 1;
+        if pool[i].0 <= finished {
+            if !pool[i].3.is_empty() {
+                freed_held.push(std::mem::take(&mut pool[i].3));
+            }
+            if idle_kept < keep_idle {
+                idle_kept += 1;
+            } else {
+                excess.push(pool.swap_remove(i));
+            }
+        }
+    }
+    (leases, freed_held, excess)
+}
+
+fn drain_finished_copy_entries(
+    pool: &mut Vec<CopyList>,
+    finished: u64,
+    keep_idle: usize,
+) -> (Vec<crate::allocators::Lease>, Vec<CopyList>) {
+    let leases = completed_leases(pool.iter_mut().map(|(n, lease, _)| (*n, lease)), finished);
+    let mut excess = Vec::new();
+    let mut idle_kept = 0usize;
+    let mut i = pool.len();
+    while i > 0 {
+        i -= 1;
+        if pool[i].0 <= finished {
+            if idle_kept < keep_idle {
+                idle_kept += 1;
+            } else {
+                excess.push(pool.swap_remove(i));
+            }
+        }
+    }
+    (leases, excess)
+}
+
+fn sweep_finished_aux_lists(finished: u64, keep_idle: usize) {
+    let (leases_g, held_g, excess_g) = {
+        let mut pool = SMALL_LISTS.lock().unwrap_or_else(|e| e.into_inner());
+        drain_finished_small_entries(&mut pool, finished, keep_idle)
+    };
+    let (leases_c, held_c, excess_c) = {
+        let mut pool = SMALL_COMPUTE_LISTS.lock().unwrap_or_else(|e| e.into_inner());
+        drain_finished_small_entries(&mut pool, finished, keep_idle)
+    };
+    let (leases_cp, excess_cp) = {
+        let mut pool = COPY_LISTS.lock().unwrap_or_else(|e| e.into_inner());
+        drain_finished_copy_entries(&mut pool, finished, keep_idle)
+    };
+    drop((leases_g, held_g, excess_g, leases_c, held_c, excess_c, leases_cp, excess_cp));
+}
+
+pub(crate) fn reclaim_idle_aux_lists() {
+    sweep_finished_aux_lists(FINISHED.load(Ordering::Acquire), 0);
+}
+
 /// Keeps `small`, closed and sent ahead of submission `number`, with the
 /// copies it names ([`SMALL_LISTS`]).
 fn keep_small(number: u64, small: Small, held: Vec<std::sync::Arc<crate::shadow::Shadow>>) {
@@ -2314,6 +2384,7 @@ fn sweep() {
     crate::ownedslab::sweep();
     trim_idle_bind_spares();
     let finished = finished();
+    sweep_finished_aux_lists(finished, MAX_IDLE_AUX_LISTS);
     crate::shadow::trim_uploads(finished, now);
     crate::heapfeed::trim_uploads(finished, now);
     crate::ramtrim::poke();
@@ -4119,7 +4190,7 @@ fn select_device(usage: HostUse) -> Result<SelectedDevice, DeviceFailure> {
 
     let mut last_error = None;
     let usable = adapters.into_iter().filter_map(|(adapter, desc)| {
-        match checked_device(&adapter, desc.VendorId, usage) {
+        match checked_device(&adapter, &desc, usage) {
             Ok((device, integrated)) => Some(((device, adapter, desc), integrated)),
             Err(error) => {
                 tracing::warn!(vendor = desc.VendorId, device = desc.DeviceId, attempted_luid = %adapter_luid(&desc),
@@ -4163,9 +4234,11 @@ fn hybrid_adapter_selection_prefers_discrete_and_preserves_dxgi_order() {
 
 fn checked_device(
     adapter: &IDXGIAdapter1,
-    vendor: u32,
+    desc: &DXGI_ADAPTER_DESC1,
     usage: HostUse,
 ) -> Result<(ID3D12Device, bool), DeviceFailure> {
+    crate::igdext::before_host_device(adapter, Some(desc));
+    let vendor = desc.VendorId;
     if crate::vendor::Vendor::from(vendor) == crate::vendor::Vendor::Nvidia {
         // NVIDIA's interposers and profile must be ready before its device.
         static PREPARE: std::sync::Once = std::sync::Once::new();
@@ -4231,7 +4304,7 @@ pub(crate) fn amd_test_device() -> windows::core::Result<ID3D12Device> {
                 desc.AdapterLuid
             );
             let (device, integrated) =
-                checked_device(&adapter, desc.VendorId, HostUse::ShaderPreparation).map_err(|e| e.error)?;
+                checked_device(&adapter, &desc, HostUse::ShaderPreparation).map_err(|e| e.error)?;
             assert_eq!(device.GetAdapterLuid(), desc.AdapterLuid);
             let mut arch = D3D12_FEATURE_DATA_ARCHITECTURE1::default();
             let mut rt = D3D12_FEATURE_DATA_D3D12_OPTIONS5::default();
@@ -13569,14 +13642,14 @@ impl Host {
         let kind = crate::queues::allocator_kind(compute);
         let is_compute = kind == crate::allocators::COMPUTE;
         let finished = FINISHED.load(Ordering::Acquire);
-        let (leases, kept) = {
+        let (leases, held, excess, kept) = {
             let pool_lock = if is_compute { &SMALL_COMPUTE_LISTS } else { &SMALL_LISTS };
             let mut pool = pool_lock.lock().unwrap_or_else(|e| e.into_inner());
-            let leases = completed_leases(pool.iter_mut().map(|(n, lease, ..)| (*n, lease)), finished);
+            let (leases, held, excess) = drain_finished_small_entries(&mut pool, finished, MAX_IDLE_AUX_LISTS);
             let kept = pool.iter().position(|(n, ..)| *n <= finished).map(|i| pool.swap_remove(i));
-            (leases, kept)
+            (leases, held, excess, kept)
         };
-        drop(leases);
+        drop((leases, held, excess));
         let list = match kept {
             Some((_, _, list, held)) => {
                 drop(held);
@@ -14229,13 +14302,13 @@ impl Host {
     /// a new one. [`keep_copy`] keeps it once it is closed and sent.
     fn copy_list(&self) -> Option<Small> {
         let finished = FINISHED.load(Ordering::Acquire);
-        let (leases, kept) = {
+        let (leases, excess, kept) = {
             let mut pool = COPY_LISTS.lock().unwrap_or_else(|e| e.into_inner());
-            let leases = completed_leases(pool.iter_mut().map(|(n, lease, _)| (*n, lease)), finished);
+            let (leases, excess) = drain_finished_copy_entries(&mut pool, finished, MAX_IDLE_AUX_LISTS);
             let kept = pool.iter().position(|(n, ..)| *n <= finished).map(|i| pool.swap_remove(i).2);
-            (leases, kept)
+            (leases, excess, kept)
         };
-        drop(leases);
+        drop((leases, excess));
         let list = match kept {
             Some(list) => list,
             None => self.closed_list(crate::allocators::COPY)?,
@@ -22784,6 +22857,7 @@ impl Host {
         if dlssfg_presented {
             crate::frame::hold_to_vblanks(None);
             p.meter.frame(p.hwnd);
+            crate::bg_throttle::tick_present();
             return Some(false);
         }
         // SAFETY: our swap chain, list and a live source texture.
@@ -22974,6 +23048,7 @@ impl Host {
                 }
             }
             p.meter.frame(p.hwnd);
+            crate::bg_throttle::tick_present();
             #[cfg(feature = "diagnostics")]
             return Some(probe.is_some_and(|b| crate::capture::black(&b)));
             #[cfg(not(feature = "diagnostics"))]
@@ -23727,9 +23802,9 @@ impl Host {
         self.card_mapped_buffer_as(pool, size, false)
     }
 
-    pub(crate) fn card_mapped_supported(&self) -> bool {
-        static SUPPORTED: OnceLock<bool> = OnceLock::new();
-        *SUPPORTED.get_or_init(|| {
+    fn native_gpu_upload_supported(&self) -> bool {
+        static NATIVE: OnceLock<bool> = OnceLock::new();
+        *NATIVE.get_or_init(|| {
             let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS16::default();
             // SAFETY: a plain query into a struct of its size.
             let asked = unsafe {
@@ -23740,6 +23815,17 @@ impl Host {
                 )
             };
             asked.is_ok() && options.GPUUploadHeapSupported.as_bool()
+        })
+    }
+
+    pub(crate) fn card_mapped_supported(&self) -> bool {
+        static SUPPORTED: OnceLock<bool> = OnceLock::new();
+        *SUPPORTED.get_or_init(|| {
+            if self.native_gpu_upload_supported() {
+                return true;
+            }
+            crate::nvapi_cvv::cpu_visible_vidmem(&self.device)
+                .is_some_and(crate::nvapi_cvv::has_expanded_bar)
         })
     }
 
@@ -23785,28 +23871,38 @@ impl Host {
         let mut buffer: Option<ID3D12Resource> = None;
         let mut data = std::ptr::null_mut();
         // SAFETY: plain creation and mapping of a CPU-visible buffer.
-        let made = unsafe {
-            if let Some(device) = enhanced {
-                let desc = D3D12_RESOURCE_DESC1 {
-                    Dimension: desc.Dimension,
-                    Width: desc.Width,
-                    Height: desc.Height,
-                    DepthOrArraySize: desc.DepthOrArraySize,
-                    MipLevels: desc.MipLevels,
-                    SampleDesc: desc.SampleDesc,
-                    Layout: desc.Layout,
-                    Flags: desc.Flags,
-                    ..Default::default()
-                };
-                device.CreateCommittedResource3(
-                    &heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_BARRIER_LAYOUT_UNDEFINED,
-                    None, None, None, &mut buffer,
-                )
-            } else {
-                self.device.CreateCommittedResource(
-                    &heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, None, &mut buffer,
-                )
-            }.and_then(|()| {
+        let made = if self.native_gpu_upload_supported() {
+            unsafe {
+                if let Some(device) = enhanced {
+                    let desc = D3D12_RESOURCE_DESC1 {
+                        Dimension: desc.Dimension,
+                        Width: desc.Width,
+                        Height: desc.Height,
+                        DepthOrArraySize: desc.DepthOrArraySize,
+                        MipLevels: desc.MipLevels,
+                        SampleDesc: desc.SampleDesc,
+                        Layout: desc.Layout,
+                        Flags: desc.Flags,
+                        ..Default::default()
+                    };
+                    device.CreateCommittedResource3(
+                        &heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_BARRIER_LAYOUT_UNDEFINED,
+                        None, None, None, &mut buffer,
+                    )
+                } else {
+                    self.device.CreateCommittedResource(
+                        &heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, None, &mut buffer,
+                    )
+                }.and_then(|()| {
+                    let b = buffer.as_ref().ok_or_else(windows::core::Error::empty)?;
+                    b.Map(0, None, Some(&mut data))
+                })
+            }
+        } else {
+            crate::nvapi_cvv::create_cpu_visible_heap(&self.device, size).and_then(|cvv_heap| unsafe {
+                self.device.CreatePlacedResource(
+                    &cvv_heap, 0, &desc, D3D12_RESOURCE_STATE_COMMON, None, &mut buffer,
+                )?;
                 let b = buffer.as_ref().ok_or_else(windows::core::Error::empty)?;
                 b.Map(0, None, Some(&mut data))
             })
@@ -24014,19 +24110,24 @@ impl Host {
         crate::made::at("card buffer", size);
         MADE[4].fetch_add(1, Ordering::Relaxed);
         MADE[5].fetch_add(size, Ordering::Relaxed);
-        let desc = D3D12_HEAP_DESC {
-            SizeInBytes: size.max(1),
-            Properties: D3D12_HEAP_PROPERTIES {
-                Type: D3D12_HEAP_TYPE_GPU_UPLOAD,
-                ..Default::default()
-            },
-            Alignment: 0,
-            Flags: D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS,
+        let heap = if self.native_gpu_upload_supported() {
+            let desc = D3D12_HEAP_DESC {
+                SizeInBytes: size.max(1),
+                Properties: D3D12_HEAP_PROPERTIES {
+                    Type: D3D12_HEAP_TYPE_GPU_UPLOAD,
+                    ..Default::default()
+                },
+                Alignment: 0,
+                Flags: D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS,
+            };
+            let mut heap: Option<ID3D12Heap> = None;
+            // SAFETY: plain creation.
+            let made = unsafe { self.device.CreateHeap(&desc, &mut heap) };
+            made.ok().and(heap)
+        } else {
+            crate::nvapi_cvv::create_cpu_visible_heap(&self.device, size).ok()
         };
-        let mut heap: Option<ID3D12Heap> = None;
-        // SAFETY: plain creation.
-        let made = unsafe { self.device.CreateHeap(&desc, &mut heap) };
-        let Some(heap) = made.ok().and(heap) else {
+        let Some(heap) = heap else {
             tracing::warn!(size, "host buffers: no heap in card memory the CPU maps for an unordered-access buffer");
             return None;
         };

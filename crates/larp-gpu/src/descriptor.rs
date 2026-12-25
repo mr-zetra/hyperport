@@ -596,6 +596,10 @@ const RTV_TAG: u32 = u32::from_le_bytes(*b"vRTV");
 const _: () = assert!(size_of::<RtvRecord>() <= 112);
 
 impl RtvRecord {
+    pub(crate) fn om_key_parts(&self) -> (u32, [u32; 6]) {
+        (self.described, self.desc)
+    }
+
     /// The view description in the host's type (the same layout).
     pub(crate) fn desc(
         &self,

@@ -91,6 +91,7 @@ export interface Config {
   language: Language
   updateChannel: UpdateChannel
   preparedRuntimeStamp: string
+  autoSetupDone?: boolean
   serverEnv: ServerEnv
   serverUrl: string
   telemetryOptIn: boolean

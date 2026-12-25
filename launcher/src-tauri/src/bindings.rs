@@ -542,7 +542,7 @@ pub fn format_ini(b: &Bindings) -> String {
     out.push_str("# A-Z, 0-9, named keys (CapsLock, Shift, Ctrl, Alt, Mouse1..5, WheelUp/WheelDown, F1..F12,\n");
     out.push_str("# Num0..Num9, Arrows), or Windows virtual key codes such as 0xA2.\n");
     out.push_str("# Live hotkeys: F5 = on-foot mode, F6 = cursor lock, F7 = first-person, F8 = auto-center, [/] = AimSensitivity\n");
-    out.push_str("# Enabled = 0 disables VODKA's mouse and keyboard input.\n");
+    out.push_str("# Enabled = 0 disables Hyperport's mouse and keyboard input.\n");
     out.push_str(&format!("Enabled = {}\n", u8::from(b.enabled)));
     out.push_str(&format!("Sensitivity = {}\n", b.sensitivity));
     out.push_str(&format!("NativeAim = {}\n", u8::from(b.native_aim)));
@@ -672,7 +672,7 @@ fn scan_enabled(text: &str) -> Option<bool> {
 
 /// Restores the default keybinds but keeps the on-disk `Enabled` switch: the
 /// Keybinds tab neither shows nor owns it, so a reset must not silently turn
-/// VODKA's mouse and keyboard back on for TrueKeys / input-mod users.
+/// Hyperport's mouse and keyboard back on for input-mod users.
 pub fn reset(path: &Path) -> Result<BindingsPayload> {
     let mut defaults = Bindings::default();
     if let Some(enabled) = scan_enabled(&settings::read_optional(path)?) {
@@ -703,7 +703,7 @@ mod tests {
 
     #[test]
     fn enabled_off_survives_load_save_and_reset() {
-        // TrueKeys / input-mod users turn VODKA's mouse and keyboard off by
+        // Input-mod users turn Hyperport's mouse and keyboard off by
         // hand; saving from the Keybinds tab must not turn it back on.
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("bindings.ini");

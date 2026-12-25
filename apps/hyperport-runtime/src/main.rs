@@ -14,6 +14,7 @@ mod hooks;
 mod inspect;
 mod mips;
 mod mods;
+mod phase_room;
 mod pieces;
 mod rain;
 mod record_room;
@@ -104,9 +105,9 @@ fn tune_allocator() {
         .to_ascii_lowercase()
         .as_str()
     {
-        "balanced" | "low" => 60,
-        "high" | "allot" => if ram_gib <= 16 { 120 } else { 260 },
-        _ => if ram_gib <= 16 { 60 } else { 150 },
+        "balanced" | "low" => 20,
+        "high" | "allot" => if ram_gib <= 16 { 90 } else { 260 },
+        _ => if ram_gib <= 16 { 10 } else { 150 },
     };
     // SAFETY: writes mimalloc's option table for valid v3 option ids only.
     unsafe {

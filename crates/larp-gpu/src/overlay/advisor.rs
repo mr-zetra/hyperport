@@ -607,10 +607,28 @@ fn current_fit() -> Option<(Config, Usage, &'static str)> {
     Some((config, Usage { used, budget }, current_arch()))
 }
 
+fn nvidia_arch_by_device_id(device_id: u32) -> Option<&'static str> {
+    match device_id {
+        0x1300..=0x14FF => Some("maxwell"),
+        0x1500..=0x1DFF => Some("pascal"),
+        0x1E00..=0x21FF => Some("turing"),
+        0x2200..=0x25FF => Some("ampere"),
+        0x2600..=0x28FF => Some("ada"),
+        0x2900..=0x2FFF => Some("blackwell"),
+        _ => None,
+    }
+}
+
 fn current_arch() -> &'static str {
-    crate::host::host()
-        .and_then(|h| h.nr_adapter())
-        .map_or("unknown", |desc| architecture(&String::from_utf16_lossy(&desc.Description)))
+    let Some(desc) = crate::host::host().and_then(|h| h.nr_adapter()) else {
+        return "unknown";
+    };
+    if desc.VendorId == crate::vendor::NVIDIA
+        && let Some(arch) = nvidia_arch_by_device_id(desc.DeviceId)
+    {
+        return arch;
+    }
+    architecture(&String::from_utf16_lossy(&desc.Description))
 }
 
 /// Whether the card is not one known to have FP8, which DLSS presets L and M are made for: an RTX

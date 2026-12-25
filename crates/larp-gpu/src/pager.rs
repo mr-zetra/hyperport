@@ -572,9 +572,9 @@ fn auto_category_target_for_pool(
     // Series S (~3977 MB); give streamed categories a tighter cap on <=8 GB GPUs so upscaling,
     // frame generation, and upscaler switches keep enough VRAM headroom without spilling.
     if own_pool > (4800 << 20) {
-        (avail * 30 / 100).min(2048 << 20) & !0xFFFF
+        (avail * 24 / 100).min(1664 << 20) & !0xFFFF
     } else {
-        (avail * 36 / 100).min(2496 << 20) & !0xFFFF
+        (avail * 34 / 100).min(2304 << 20) & !0xFFFF
     }
 }
 
@@ -2741,7 +2741,7 @@ mod tests {
     fn eight_gb_auto_target_reserves_small_categories_before_scaling() {
         const MIB: u64 = 1 << 20;
         let target = auto_category_target(0, 7200 * MIB, 8 << 30, false);
-        assert_eq!(target, 2496 * MIB);
+        assert_eq!(target, 2304 * MIB);
         // A 6000 MiB native pool leaves 5976 MiB after the small categories.
         with_map_pool(6000 * MIB, 1, |t, _| {
             let mut categories = [3984, 1992, 16, 8, 0, 0, 0, 0, 0, 0].map(|mb| mb * MIB);
@@ -2759,10 +2759,10 @@ mod tests {
     #[test]
     fn eight_gb_auto_target_scales_series_s_without_cutting_small_categories() {
         const MIB: u64 = 1 << 20;
-        // 36% of 6629 MiB rounded down to 64 KiB granularity; 7200 MiB hits the 2496 MiB cap.
+        // 34% of 6629 MiB rounded down to 64 KiB granularity; 7200 MiB hits the 2304 MiB cap.
         for (available, expected, pages) in [
-            (6629, (6629 * MIB * 36 / 100) & !0xFFFF, [9810, 915, 953, 762, 953]),
-            (7200, 2496 * MIB, [10269, 958, 997, 798, 997]),
+            (6629, (6629 * MIB * 34 / 100) & !0xFFFF, [9256, 863, 899, 719, 899]),
+            (7200, 2304 * MIB, [9465, 883, 919, 735, 919]),
         ] {
             let target = auto_category_target(0, available * MIB, 8 << 30, false);
             assert_eq!(target, expected);
@@ -2954,9 +2954,9 @@ mod tests {
         assert_eq!(auto_category_target(2000 * MIB, 8 << 30, 8 << 30, false), 2000 * MIB);
         assert_eq!(auto_category_target(2000 * MIB, 16 << 30, 16 << 30, false), 2000 * MIB);
         assert_eq!(auto_category_target(4000 * MIB, 7200 * MIB, 8 << 30, false), 4000 * MIB);
-        assert_eq!(auto_category_target(0, 8 << 30, 8 << 30, false), 2496 * MIB);
-        assert_eq!(auto_category_target(0, 6000 * MIB, 8 << 30, false), (6000 * MIB * 36 / 100) & !0xFFFF);
-        assert_eq!(auto_category_target_for_pool(0, 6952 * MIB, 7895 * MIB, false, 6236 * MIB), 2048 * MIB);
+        assert_eq!(auto_category_target(0, 8 << 30, 8 << 30, false), 2304 * MIB);
+        assert_eq!(auto_category_target(0, 6000 * MIB, 8 << 30, false), (6000 * MIB * 34 / 100) & !0xFFFF);
+        assert_eq!(auto_category_target_for_pool(0, 6952 * MIB, 7895 * MIB, false, 6236 * MIB), 1664 * MIB);
         assert_eq!(auto_category_target(0, 5600 * MIB, 6 << 30, false), 2048 * MIB);
         assert_eq!(auto_category_target(0, 3600 * MIB, 4 << 30, false), 1200 * MIB);
         assert_eq!(auto_category_target(0, 0, 8 << 30, false), 0);

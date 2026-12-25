@@ -225,6 +225,8 @@ struct Heap<H = ID3D12Heap> {
     free_bytes: u64,
     /// When a DEFAULT or upload heap became completely free, cleared on reuse.
     empty_since: Option<u64>,
+    #[allow(dead_code)]
+    reclaim: Option<crate::residency_priority::ReclaimHandle>,
 }
 
 impl<H> Heap<H> {
@@ -763,8 +765,11 @@ fn grow(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
         Flags: D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS,
     };
     let mut heap: Option<ID3D12Heap> = None;
-    // SAFETY: plain creation.
-    let made = unsafe { device.CreateHeap(&desc, &mut heap) };
+    let made = crate::oomretry::retry_on_oom("buffer-heap", || {
+        heap = None;
+        // SAFETY: plain creation.
+        unsafe { device.CreateHeap(&desc, &mut heap) }
+    });
     let error = made.as_ref().err().map(|e| e.code());
     let Some(heap) = made.ok().and(heap) else {
         if len == 0 {
@@ -787,7 +792,19 @@ fn grow(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
     if free_bytes > 0 {
         free.insert(len, free_bytes);
     }
-    let made = Heap { heap: heap.clone(), size, free, free_bytes, empty_since: (len == 0).then(crate::host::now_ms) };
+    let reclaim = if kind.on_card() {
+        crate::residency_priority::register_reclaimable_heap(&heap, size)
+    } else {
+        None
+    };
+    let made = Heap {
+        heap: heap.clone(),
+        size,
+        free,
+        free_bytes,
+        empty_since: (len == 0).then(crate::host::now_ms),
+        reclaim,
+    };
     let mut pool = pool(kind);
     // A sweep may have run while a speculative CreateHeap was in the driver.
     if len == 0 && kind == Kind::Upload && !upload_growth_allowed() {
@@ -942,6 +959,29 @@ pub(crate) fn trim_idle_card_spare() -> u64 {
     offered_bytes
 }
 
+/// Synchronously releases every completely empty card heap (`Kind::Card`,
+/// `Kind::CardTilesFixed`, `Kind::CardGeometryTiles`) without waiting for the
+/// idle cooldown. Called during spill recovery when GPU queues are drained.
+pub(crate) fn let_go_empty_now() -> u64 {
+    let mut freed = Vec::new();
+    let mut bytes = 0u64;
+    for kind in CARD_KINDS {
+        let mut pool = pool(kind);
+        for slot in &mut pool.heaps {
+            if slot.as_ref().is_some_and(Heap::empty)
+                && let Some(heap) = slot.take()
+            {
+                bytes = bytes.saturating_add(heap.size);
+                freed.push((kind, heap));
+            }
+        }
+    }
+    for (kind, heap) in freed {
+        release(kind, Some(heap));
+    }
+    bytes
+}
+
 fn offer_idle_card_spare<H>(
     heaps: &mut [Option<Heap<H>>],
     growth: Growth,
@@ -998,7 +1038,7 @@ mod tests {
     fn free_mb_sums_fragments_and_spares_before_rounding_and_skips_released_heaps() {
         let fragmented = || {
             let mut h = Heap {
-                heap: (), size: 2 << 20, free: BTreeMap::new(), free_bytes: 0, empty_since: None,
+                heap: (), size: 2 << 20, free: BTreeMap::new(), free_bytes: 0, empty_since: None, reclaim: None,
             };
             h.give_back(0, 384 << 10);
             h.give_back(1 << 20, 384 << 10);
@@ -1006,7 +1046,7 @@ mod tests {
         };
         let spare = Heap {
             heap: (), size: FIXED_TILE_HEAP, free: BTreeMap::from([(0, FIXED_TILE_HEAP)]),
-            free_bytes: FIXED_TILE_HEAP, empty_since: Some(0),
+            free_bytes: FIXED_TILE_HEAP, empty_since: Some(0), reclaim: None,
         };
         assert_eq!(free_mb(&[fragmented(), None, fragmented(), Some(spare)]), 1 + (FIXED_TILE_HEAP >> 20));
     }
@@ -1015,7 +1055,7 @@ mod tests {
     fn fullest_fit_skips_fragmented_heaps_and_keeps_first_tie() {
         let heap = |free: &[(u64, u64)]| Some(Heap {
             heap: (), size: 64, free: free.iter().copied().collect(),
-            free_bytes: free.iter().map(|entry| entry.1).sum(), empty_since: None,
+            free_bytes: free.iter().map(|entry| entry.1).sum(), empty_since: None, reclaim: None,
         });
         let heaps = [
             None, heap(&[(0, 48)]), heap(&[(0, 8), (16, 8)]),
@@ -1036,7 +1076,7 @@ mod tests {
 
         for kind in ALL_KINDS {
             let mut heap = Heap {
-                heap: kind, size: 64, free: BTreeMap::from([(0, 64)]), free_bytes: 64, empty_since: Some(0),
+                heap: kind, size: 64, free: BTreeMap::from([(0, 64)]), free_bytes: 64, empty_since: Some(0), reclaim: None,
             };
             for len in [16, 32] {
                 let (at, n) = heap.first_fit(len).unwrap();
@@ -1209,7 +1249,7 @@ mod tests {
     fn refused_card_spare_is_reusable_and_retried_next_tick() {
         let size = SMALL_CARD_HEAP;
         let mut heaps = [Some(Heap {
-            heap: (), size, free: BTreeMap::from([(0, size)]), free_bytes: size, empty_since: Some(0),
+            heap: (), size, free: BTreeMap::from([(0, size)]), free_bytes: size, empty_since: Some(0), reclaim: None,
         })];
         offer_idle_card_spare(&mut heaps, Growth::Ready, 100, 100, Some);
         assert_eq!(fullest_fit(&heaps, size), Some((0, 0, size)));

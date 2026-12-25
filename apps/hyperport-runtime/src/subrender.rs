@@ -3569,6 +3569,13 @@ fn lpt_flush_pending_wakes() {
     lpt_flush_wakes(&LPT_PENDING_LEN);
 }
 
+/// Flushes any held deferred/pending worker wakes so waiting recording threads
+/// can drain a full render-phase job ring.
+pub(crate) fn flush_pending_wakes() {
+    lpt_flush_deferred_wakes();
+    lpt_flush_pending_wakes();
+}
+
 /// Makes the wakes `lpt_wake_wave` held back, if any.
 #[inline]
 fn lpt_flush_deferred_wakes() {

@@ -1338,4 +1338,10 @@ export default {
   "Copy UPI ID": "UPI Kimliğini Kopyala",
   "Open UPI App": "UPI Uygulamasını Aç",
   "UPI ID copied: {0}": "UPI kimliği kopyalandı: {0}",
+  "Report on PortWatch": "PortWatch Üzerinden Bildir",
+  "Installing required runtimes before launch…": "Başlatmadan önce gerekli çalışma zamanları kuruluyor…",
+  "First launch on this build or after PC restart/power-on: preparing shaders & pipeline cache first, then launching automatically…": "Bu sürümde veya PC yeniden başlatılıp açıldıktan sonraki ilk çalıştırma: önce gölgelendirici ve işlem hattı önbelleği hazırlanıyor, ardından otomatik başlatılıyor…",
+  "Configure Hyperport.exe first to import legacy runtime data.": "Önceki çalışma zamanı verilerini içe aktarmak için önce Hyperport.exe dosyasını yapılandırın.",
+  "Select your previous runtime folder": "Önceki çalışma zamanı klasörünü seçin",
+  "Select your legacy save folder": "Önceki kayıt klasörünü seçin",
 }

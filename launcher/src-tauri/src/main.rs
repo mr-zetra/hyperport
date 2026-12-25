@@ -90,6 +90,23 @@ fn query_client_version(larp_exe: &Path) -> Option<String> {
     None
 }
 
+fn windows_boot_bucket() -> u64 {
+    #[cfg(windows)]
+    {
+        // SAFETY: side-effect-free system uptime query.
+        let uptime_secs = unsafe { windows::Win32::System::SystemInformation::GetTickCount64() } / 1000;
+        let now_secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        return now_secs.saturating_sub(uptime_secs) / 60;
+    }
+    #[cfg(not(windows))]
+    {
+        0
+    }
+}
+
 fn compute_runtime_stamp(larp_exe: &Path) -> Option<String> {
     let meta = fs::metadata(larp_exe).ok()?;
     if !meta.is_file() {
@@ -102,7 +119,8 @@ fn compute_runtime_stamp(larp_exe: &Path) -> Option<String> {
         .map(|d| d.as_secs())
         .unwrap_or(0);
     let ver = query_client_version(larp_exe).unwrap_or_else(|| "unknown".into());
-    Some(format!("{ver}|{}|{mtime_secs}", meta.len()))
+    let boot = windows_boot_bucket();
+    Some(format!("{ver}|{}|{mtime_secs}|boot:{boot}", meta.len()))
 }
 
 #[tauri::command]
@@ -235,7 +253,7 @@ fn runtime_operation(
         .map_err(|_| anyhow::anyhow!("An installation is already in progress"))?;
     ensure!(
         !state.runner.busy(),
-        "Stop the current LARP operation before installing runtimes"
+        "Stop the current Hyperport operation before installing runtimes"
     );
     let root = process::runtime_dir(exe)?;
     action(&root)?;
@@ -561,6 +579,7 @@ const COMMUNITY_LINKS: &[(&str, &str)] = &[
     ("minixs-repo", "https://github.com/Androtim/MiniXS"),
     ("minixs-launcher-repo", "https://github.com/Androtim/MiniXS-Launcher"),
     ("portwatch", "https://portwatch-vi.xyz/"),
+    ("portwatch-report", "https://portwatch-vi.xyz/lab/#report/hyperport"),
     ("tech-dlss", "https://www.nvidia.com/en-in/geforce/technologies/dlss/"),
     ("tech-fsr", "https://www.amd.com/en/products/graphics/technologies/fidelityfx/super-resolution.html"),
     ("tech-xess", "https://www.corsair.com/us/en/explorer/gamer/gaming-pcs/what-is-intel-xess/"),

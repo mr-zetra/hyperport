@@ -243,6 +243,8 @@ pub struct Config {
     pub migrated_v020_main: bool,
     #[serde(default)]
     pub prepared_runtime_stamp: String,
+    #[serde(default)]
+    pub auto_setup_done: bool,
 }
 
 impl Default for Config {
@@ -258,6 +260,7 @@ impl Default for Config {
             telemetry_opt_in: true,
             migrated_v020_main: true,
             prepared_runtime_stamp: String::new(),
+            auto_setup_done: false,
         }
     }
 }
@@ -306,7 +309,13 @@ impl Config {
                     .unwrap_or_else(|| base.join("cache")),
                 shader_replace: from_env("HYPERPORT_SHADER_REPLACE")
                     .or_else(|| from_env("LARP_SHADER_REPLACE"))
-                    .unwrap_or_default(),
+                    .unwrap_or_else(|| {
+                        beside
+                            .as_deref()
+                            .map(|d| d.join("shader-replace"))
+                            .filter(|p| p.is_dir())
+                            .unwrap_or_default()
+                    }),
             },
             ..Self::default()
         }
@@ -322,6 +331,9 @@ impl Config {
                     .ok()
                     .and_then(|exe| exe.parent().map(Path::to_owned));
                 let mut dirty = migrate_core_exe(&mut config.paths, beside.as_deref());
+                if resolve_default_shader_replace(&mut config.paths, beside.as_deref()) {
+                    dirty = true;
+                }
                 let workers = config.launch.subrender_workers;
                 if workers != 0 && !(5..=8).contains(&workers) {
                     config.launch.subrender_workers = workers.clamp(5, 8);
@@ -523,7 +535,7 @@ pub fn writable_dir(path: &Path) -> Result<PathBuf> {
     ensure!(resolved.is_dir(), "{} is a file", parent.display());
     ensure!(
         !is_in_source_tree(&resolved),
-        "Choose a folder outside the LARP source tree"
+        "Choose a folder outside the Hyperport source tree"
     );
     Ok(path)
 }
@@ -548,6 +560,25 @@ pub fn is_launcher_exe(path: &Path) -> bool {
     }
     if let (Ok(given), Ok(current)) = (path.canonicalize(), std::env::current_exe().and_then(|p| p.canonicalize())) {
         return given == current;
+    }
+    false
+}
+
+/// Automatically select the bundled `shader-replace` directory next to the
+/// launcher or runtime executable when unset or missing.
+pub fn resolve_default_shader_replace(paths: &mut Paths, beside: Option<&Path>) -> bool {
+    if !paths.shader_replace.as_os_str().is_empty() && paths.shader_replace.is_dir() {
+        return false;
+    }
+    let candidates = [
+        beside.map(|d| d.join("shader-replace")),
+        paths.larp_exe.parent().map(|d| d.join("shader-replace")),
+    ];
+    for candidate in candidates.into_iter().flatten() {
+        if candidate.is_dir() {
+            paths.shader_replace = candidate;
+            return true;
+        }
     }
     false
 }

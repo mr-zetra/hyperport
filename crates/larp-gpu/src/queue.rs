@@ -1188,6 +1188,22 @@ extern "system" fn signal2_x(
 ) -> HRESULT {
     signal(this, fence, value)
 }
+pub(crate) enum FenceCall {
+    Signal { queue: usize, fence: crate::fence::FenceRef, value: u64 },
+    Wait { queue: usize, fence: crate::fence::FenceRef, value: u64 },
+}
+
+impl FenceCall {
+    pub(crate) fn run(self) {
+        match self {
+            Self::Signal { queue, fence, value } => {
+                let _ = signal_now(queue as This, fence.as_this(), value);
+            }
+            Self::Wait { queue, fence, value } => wait_now(queue as This, fence.as_this(), value),
+        }
+    }
+}
+
 /// Markers and events only matter to profilers.
 extern "system" fn marker(_: This) {}
 extern "system" fn signal(this: This, fence: This, value: u64) -> HRESULT {
@@ -1199,9 +1215,10 @@ extern "system" fn signal(this: This, fence: This, value: u64) -> HRESULT {
     let _order = guest_order(this);
     crate::framewaits::signalled(fence as usize, value);
     if !this.is_null() && crate::submitahead::busy() {
-        let (queue, fence) = (this as usize, crate::fence::FenceRef::retain(fence));
-        crate::submitahead::push_call(move || {
-            let _ = signal_now(queue as This, fence.as_this(), value);
+        crate::submitahead::push_fence(FenceCall::Signal {
+            queue: this as usize,
+            fence: crate::fence::FenceRef::retain(fence),
+            value,
         });
         return S_OK;
     }
@@ -1236,8 +1253,11 @@ extern "system" fn wait(this: This, fence: This, value: u64) -> HRESULT {
     let _timed = crate::framewaits::call(crate::framewaits::Call::Wait);
     let _order = guest_order(this);
     if !this.is_null() && crate::submitahead::busy() {
-        let (queue, fence) = (this as usize, crate::fence::FenceRef::retain(fence));
-        crate::submitahead::push_call(move || wait_now(queue as This, fence.as_this(), value));
+        crate::submitahead::push_fence(FenceCall::Wait {
+            queue: this as usize,
+            fence: crate::fence::FenceRef::retain(fence),
+            value,
+        });
         return S_OK;
     }
     wait_now(this, fence, value);
