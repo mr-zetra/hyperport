@@ -4067,7 +4067,11 @@ impl DeviceFailure {
 }
 
 fn host_for(usage: HostUse) -> Result<&'static Host, &'static str> {
-    crate::ownedslab::log_env_mode();
+    static ENV_LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    static BUDGET_LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if !ENV_LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        crate::ownedslab::log_env_mode();
+    }
     let host = initialize_once(&HOST, || {
         if usage == HostUse::Gameplay {
             crate::stall::start_writer();
@@ -4080,7 +4084,9 @@ fn host_for(usage: HostUse) -> Result<&'static Host, &'static str> {
         }
         Ok(host)
     })?;
-    crate::ownedslab::log_mode();
+    if !BUDGET_LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        crate::ownedslab::log_mode();
+    }
     Ok(host)
 }
 

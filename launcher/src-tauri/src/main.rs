@@ -435,6 +435,7 @@ async fn submit_bug_report(
     description: String,
     console_text: String,
     crash_summary: Option<String>,
+    automatic: Option<bool>,
 ) -> Reply<server_sync::ReportReceipt> {
     let base = state.base.clone();
     async_runtime::spawn_blocking(move || {
@@ -449,6 +450,7 @@ async fn submit_bug_report(
             &description,
             &console_text,
             crash_summary.as_deref(),
+            automatic.unwrap_or(false),
         ))
     })
     .await

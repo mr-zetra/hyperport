@@ -987,6 +987,7 @@ impl Runner {
                         &format!("Automatic crash/error diagnostic captured on non-zero exit.\n\nDiagnosis: {diag}"),
                         "",
                         Some(&diag),
+                        true,
                     );
                 });
             }

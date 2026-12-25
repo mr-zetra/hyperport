@@ -262,6 +262,7 @@ pub fn submit_bug_report(
     description: &str,
     console_text: &str,
     crash_summary: Option<&str>,
+    automatic: bool,
 ) -> Result<ReportReceipt> {
     let title = title.trim();
     let description = description.trim();
@@ -330,7 +331,16 @@ pub fn submit_bug_report(
         if let Ok(data_dir) = crate::config::data_dir(&config.paths.data_dir) {
             let crashes = data_dir.join("7952987A").join("crashes.log");
             if let Ok(text) = fs::read_to_string(&crashes) {
-                add_text("crashes.log", &text)?;
+                let tail: String = text
+                    .lines()
+                    .rev()
+                    .take(400)
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev()
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                add_text("crashes.log", &tail)?;
             }
             let ini = data_dir.join("7952987A").join("settings.ini");
             let ini_fallback = data_dir.join("settings.ini");
@@ -362,6 +372,7 @@ pub fn submit_bug_report(
         "driver": hw.driver,
         "logicalCores": hw.logical_cores,
         "crashSummary": crash_summary.map(redact_local_paths),
+        "automatic": automatic,
         "bundleZipBase64": encode_base64(&zip_buf),
     });
 

@@ -281,7 +281,9 @@ pub(crate) fn dedicated_bytes() -> u64 {
     if let Some(&bytes) = SIZE.get() {
         return bytes;
     }
-    let bytes = crate::host::host().map_or(0, |h| h.adapter_memory());
+    let bytes = crate::host::host_if_initialized()
+        .or_else(crate::host::host)
+        .map_or(0, |h| h.adapter_memory());
     if bytes != 0 {
         let _ = SIZE.set(bytes);
     }

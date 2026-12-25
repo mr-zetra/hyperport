@@ -4907,7 +4907,8 @@ async function autoApplyInitialSetup(): Promise<void> {
   if (!setupChecks.length) {
     await refreshSetup()
   }
-  const fixable = setupChecks.filter(c => c.status !== 'ok' && isBulkSetupFix(c))
+  // Never silently override the user's chosen console profile / texture preset during auto-setup.
+  const fixable = setupChecks.filter(c => c.status !== 'ok' && isBulkSetupFix(c) && c.id !== 'preset')
   for (const check of fixable) {
     await applySetupFix(check.id).catch(() => false)
   }
@@ -5464,8 +5465,11 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
           description: desc,
           consoleText,
           crashSummary: crashSummary || null,
+          automatic: false,
         })
-        setNotice(t('Report uploaded to {0} server · Ticket {1}', reportReceipt.channel.toUpperCase(), reportReceipt.ticketId))
+        setNotice(
+          `${t('Report uploaded to {0} server · Ticket {1}', reportReceipt.channel.toUpperCase(), reportReceipt.ticketId)} — ${reportReceipt.message}`,
+        )
       } catch (error) {
         setNotice(String(error), true)
       } finally {
@@ -7063,12 +7067,18 @@ async function main(): Promise<void> {
         } else {
           setNotice(process.message, process.failed)
         }
+        const wasCanceled = /cancel/i.test(process.message || '')
         if (process.kind === 'play') {
           void refreshSettings()
           void refreshBindings()
           void refreshVramObserved()
+        }
+        const shouldAutoTelemetry =
+          (process.kind === 'play' && (process.failed || logLines.length > 0)) ||
+          (process.kind === 'shaders' && process.failed && !wasCanceled)
+        if (shouldAutoTelemetry) {
           const nowMs = Date.now()
-          if (config.telemetryOptIn && (process.failed || logLines.length > 0) && nowMs - lastAutoTelemetryAt > 90_000) {
+          if (config.telemetryOptIn !== false && nowMs - lastAutoTelemetryAt > 90_000) {
             lastAutoTelemetryAt = nowMs
             const failedRun = process.failed
             const consoleSnapshot = logLines
@@ -7083,23 +7093,25 @@ async function main(): Promise<void> {
                 const crashSummary = extracted.lines.slice(-40).join('\n')
                 const perfLine = `Duration ${finishedElapsed}${snapFps !== null ? ` · Avg FPS ${snapFps.toFixed(1)}` : ''}${snapFrameMs !== null ? ` · Frame Time ${snapFrameMs.toFixed(2)} ms` : ''}`
                 const title = failedRun
-                  ? `Auto Crash/Error Report (${config.launch.console})`
+                  ? `Auto ${process.kind === 'shaders' ? 'Shader Prep' : 'Crash'}/Error Report (${config.launch.console})`
                   : `Session Telemetry & Frame-Time Report (${config.launch.console})`
-                const desc = `Automatic session telemetry\n${perfLine}\nStatus: ${failedRun ? 'Failed/Crashed' : 'Completed'}`
+                const desc = `Automatic ${process.kind} telemetry\n${perfLine}\nStatus: ${failedRun ? 'Failed/Crashed' : 'Completed'}`
                 await invoke<ReportReceipt>('submit_bug_report', {
                   config,
                   title,
                   description: desc,
                   consoleText: consoleSnapshot,
                   crashSummary: crashSummary || perfLine,
+                  automatic: true,
                 })
-              } catch {
-                // Non-blocking background telemetry: ignore offline/rate-limit errors.
+              } catch (err) {
+                console.warn('[Hyperport] Automatic telemetry upload failed:', err)
               }
             })()
           }
         }
-        if (process.kind === 'shaders' && !process.failed) {
+        const shaderCompleted = !process.failed && !wasCanceled
+        if (process.kind === 'shaders' && shaderCompleted) {
           lastShaderPrepResult = {
             mode: config.launch.shaderPrepMode || 'balanced',
             status: process.message || 'Shader preparation finished',
@@ -7124,7 +7136,7 @@ async function main(): Promise<void> {
               await launchProcess('play', true)
             }
           })()
-        } else if (process.kind === 'shaders' && process.failed) {
+        } else if (process.kind === 'shaders' && (process.failed || wasCanceled)) {
           pendingPlayAfterShaders = null
         }
       }
@@ -7178,6 +7190,18 @@ async function main(): Promise<void> {
   window.addEventListener('resize', () => {
     void syncWindowMaxState()
     void applyUiScale()
+  })
+  let lastFocusSyncAt = 0
+  window.addEventListener('focus', () => {
+    const now = Date.now()
+    if (now - lastFocusSyncAt < 3000) return
+    lastFocusSyncAt = now
+    void refreshReady()
+    if (!process?.active) {
+      void refreshSettings()
+      void refreshBindings()
+    }
+    void refreshVramObserved()
   })
 
   if (boot.notice) {
