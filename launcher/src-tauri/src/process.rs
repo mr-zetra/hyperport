@@ -560,7 +560,9 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     } else if runtime == DlssFg::Int8 {
         child.env("LARP_DLSS_INT8_FG", "1");
     }
+    let nvidia_rtx = matches!(arch.as_str(), "turing" | "ampere" | "ada" | "blackwell");
     if streamline_dir.is_some()
+        && nvidia_rtx
         && xess_fg_mult.is_none()
         && saved_settings.get("frame_generator").map(String::as_str) != Some("xess")
     {
@@ -968,7 +970,26 @@ impl Runner {
                 }
             };
             output.note(&message);
-            output.message(message);
+            let _ = output.log.flush();
+            output.message(message.clone());
+            if output.status.failed && config.telemetry_opt_in && kind == Kind::Play {
+                let base_dir = d3d_base.clone();
+                let cfg_clone = config.clone();
+                let diag = message.clone();
+                let _ = thread::Builder::new().name("hp-auto-report".into()).spawn(move || {
+                    let hw = crate::hardware::detect();
+                    let _ = crate::server_sync::submit_bug_report(
+                        &base_dir,
+                        &cfg_clone,
+                        &hw,
+                        Some(crate::updater::CURRENT_VERSION),
+                        &format!("[Auto-Crash] {}", diag.lines().next().unwrap_or("Runtime exit failure")),
+                        &format!("Automatic crash/error diagnostic captured on non-zero exit.\n\nDiagnosis: {diag}"),
+                        "",
+                        Some(&diag),
+                    );
+                });
+            }
             *active = Active::default();
         });
         Ok(())

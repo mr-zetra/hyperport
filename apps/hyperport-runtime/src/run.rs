@@ -395,6 +395,7 @@ pub fn run(
     crate::record_room::install(&hash, image.base());
     bvh_builder(&image, &hash)?;
     crate::hooks::constant_uploads(&hash, image.base());
+    larp_loader::install_title_cpu_optimizations(&hash, image.base());
     crate::hooks::fence_wait(&hash, image.base());
     crate::hooks::capacities(&hash, image.base());
     // SAFETY: this is the mapped image for this hash, before the title runs.

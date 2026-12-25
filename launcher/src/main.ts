@@ -98,6 +98,7 @@ import type {
 import { backendText } from './backend-text'
 import hyperportLogo from './assets/hyperport-logo.png'
 import gta6Logo from './assets/gta6-logo.png'
+import upiQrImage from './assets/upi_qr.jpeg'
 import './theme.css'
 import './style.css'
 import './shell.css'
@@ -199,6 +200,7 @@ type NoticeAction = { label: string; action: string; primary?: boolean }
 let notice: { text: string; error: boolean; actions?: NoticeAction[] } | undefined
 let logLines: StoredLogLine[] = []
 let logFilter: LogFilter = 'all'
+let logSearch = ''
 let autoScroll = true
 let search = ''
 let settingsTab: SettingsTab = 'graphics'
@@ -276,7 +278,7 @@ let modProgress: { id: string; message: string; bytes: number; total: number | n
 type ReleaseCategory = 'new' | 'improved' | 'changed' | 'fixed'
 type ReleaseFilter = 'all' | ReleaseCategory
 
-let selectedReleaseId = 'v0.3.5'
+let selectedReleaseId = 'v0.4.6'
 let releaseFilter: ReleaseFilter = 'all'
 let creditsSubTab: 'credits' | 'licenses' = 'credits'
 let githubStats: GithubCommunityStats | null = null
@@ -286,6 +288,7 @@ let hardwarePending = true
 let serverOverview: ServerOverview | null = null
 let serverSyncBusy = false
 let reportModalOpen = false
+let upiModalOpen = false
 let reportSubmitting = false
 let reportReceipt: ReportReceipt | null = null
 let reportDraftTitle = ''
@@ -357,6 +360,11 @@ function renderFitBar(fit: ConfigFit): string {
       )
     : ''
   const detail = fitValues().texture_detail
+  const deltaGb = fit.budget_gb - fit.estimated_gb
+  const deltaText =
+    deltaGb >= 0
+      ? tx('~{0} GB free', formatFitNum(deltaGb))
+      : tx('~{0} GB over', formatFitNum(Math.abs(deltaGb)))
   const reasons = fit.verdict === 'fits'
     ? [['1 level down', '2 levels down'].includes(detail) ? tx('Fits.') : tx('Fits. Full texture detail.')]
     : fit.reasons.map(fitReasonText)
@@ -365,6 +373,7 @@ function renderFitBar(fit: ConfigFit): string {
       title="${tx('Show what uses VRAM')}" aria-label="${tx('VRAM')} · ${rangeText}">
       <strong>${tx('VRAM')}</strong>
       <span class="fit-range">${tx('{0} of {1} GB', '\u0000', formatFitNum(fit.budget_gb)).replace('\u0000', `<b>${low}–${high}</b>`)}</span>
+      <span class="fit-delta">${deltaText}</span>
       ${icons.chevron}
     </button>
     <div class="fit-track" aria-hidden="true" style="--limit:${percent(fit.budget_gb)}%">${parts}${spread > 0 ? `<i class="fit-spread" style="width:${percent(spread)}%"></i>` : ''}</div>
@@ -479,6 +488,41 @@ async function refreshServerOverview(): Promise<void> {
     updateServerTopbarPill()
     if (tab === 'Settings' && settingsTab === 'game') drawSettingsTabContent()
   }
+}
+
+function updateUpiModal(): void {
+  const host = el('upi-modal-host')
+  if (!host) return
+  if (!upiModalOpen) {
+    host.innerHTML = ''
+    return
+  }
+  const upiId = 'mushi@junio'
+  host.innerHTML = `
+    <div class="hp-modal-backdrop" role="dialog" aria-modal="true" aria-label="${tx('Support Zetra via UPI')}">
+      <div class="hp-modal" style="width:min(420px, 100%)">
+        <div class="hp-modal-head">
+          <h2 class="hp-modal-title">${tx('Support Zetra via UPI')}</h2>
+          <button type="button" class="btn sm icon-only ghost" data-action="close-upi-modal" aria-label="${tx('Close')}">${icons.close}</button>
+        </div>
+        <p class="hp-modal-sub">${tx('Scan with any UPI app or transfer directly to {0}.', `<code>${upiId}</code>`)}</p>
+        <div class="hp-upi-card">
+          <img class="hp-upi-qr" src="${upiQrImage}" alt="UPI QR - mushi@junio" />
+          <span class="hp-upi-id">${upiId}</span>
+        </div>
+        <div class="hp-modal-foot">
+          <button type="button" class="btn sm" data-action="copy-upi-id">
+            ${icons.copy}<span>${tx('Copy UPI ID')}</span>
+          </button>
+          <div class="hp-modal-actions">
+            <button type="button" class="btn sm ghost" data-action="close-upi-modal">${tx('Close')}</button>
+            <button type="button" class="btn sm primary" data-action="open-link" data-link="support-zetra">
+              ${icons.upi}<span>${tx('Open UPI App')}</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>`
 }
 
 function updateReportModal(): void {
@@ -3376,9 +3420,19 @@ function drawRuntimeProgress(): void {
  * CONSOLE VIEW
  * ============================================================================ */
 
+function lineMatchesFilter(line: StoredLogLine): boolean {
+  if (logFilter !== 'all' && line.category !== logFilter) return false
+  const needle = logSearch.trim().toLowerCase()
+  if (!needle) return true
+  return (
+    line.text.toLowerCase().includes(needle) ||
+    line.source.toLowerCase().includes(needle) ||
+    line.timestamp.toLowerCase().includes(needle)
+  )
+}
+
 function filteredLogs(): StoredLogLine[] {
-  if (logFilter === 'all') return logLines
-  return logLines.filter(line => line.category === logFilter)
+  return logLines.filter(lineMatchesFilter)
 }
 
 function logFilterCounts(): { all: number; game: number; shaders: number } {
@@ -3492,6 +3546,7 @@ function renderConsole(): string {
             <span>${tx('Shaders')}</span><span class="filter-pill-count" id="log-count-shaders">${counts.shaders}</span>
           </button>
         </div>
+        <input type="search" id="console-search" class="console-search" value="${esc(logSearch)}" placeholder="${tx('Search console logs...')}" aria-label="${tx('Search console logs')}" />
         <div class="console-actions">
           <button type="button" class="filter-pill" id="toggle-autoscroll" data-action="toggle-autoscroll" aria-pressed="${autoScroll}">
             <span>${tx('Auto-scroll')}</span>
@@ -3517,7 +3572,7 @@ function appendConsoleLines(lines: StoredLogLine[], reset = false): void {
   const output = el('log-console')
   if (!output) return
 
-  const matching = logFilter === 'all' ? lines : lines.filter(l => l.category === logFilter)
+  const matching = lines.filter(lineMatchesFilter)
 
   if (reset) {
     output.replaceChildren()
@@ -3647,7 +3702,7 @@ function drawPaletteDrawer(): void {
 
   if (resetBtn) {
     resetBtn.textContent = custom ? t('Reset Overrides') : t('Reset Default')
-    resetBtn.disabled = !custom && activePreset === 'ember'
+    resetBtn.disabled = !custom && activePreset === 'zetra-green'
   }
 }
 
@@ -3693,7 +3748,7 @@ function applyTokenColorChange(tokenKey: string, hexValue: string, fromCoreAccen
   const resetBtn = el<HTMLButtonElement>('palette-reset-btn')
   if (resetBtn) {
     resetBtn.textContent = custom ? t('Reset Overrides') : t('Reset Default')
-    resetBtn.disabled = !custom && activePreset === 'ember'
+    resetBtn.disabled = !custom && activePreset === 'zetra-green'
   }
 
   scheduleColorSave()
@@ -3894,8 +3949,8 @@ function renderCredits(): string {
                 </div>
               </div>
               <div class="wn-track-actions">
-                <button type="button" class="btn sm primary" data-action="open-link" data-link="support-zetra">
-                  ${icons.kofi}<span>${tx('Support Zetra')}</span>
+                <button type="button" class="btn sm primary" data-action="open-upi-modal">
+                  ${icons.upi}<span>${tx('Support Zetra')}</span>
                 </button>
                 <button type="button" class="btn sm" data-action="open-link" data-link="hyperport-website"><span>${tx('Website')}</span></button>
                 <button type="button" class="btn sm" data-action="open-link" data-link="github">${icons.github}<span>GitHub</span></button>
@@ -5025,7 +5080,7 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
     case 'palette-reset': {
       const activePreset = detectActivePreset(config.theme)
       const custom = hasCustomTokenOverrides(config.theme)
-      config.theme = custom ? buildThemeForPreset(activePreset) : buildThemeForPreset('ember')
+      config.theme = custom ? buildThemeForPreset(activePreset) : buildThemeForPreset('zetra-green')
       config.serverEnv = 'main'
   config.updateChannel = 'stable'
   applyThemeToDocument(config.theme)
@@ -5386,6 +5441,21 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       updateReportModal()
       break
     }
+    case 'open-upi-modal': {
+      upiModalOpen = true
+      updateUpiModal()
+      break
+    }
+    case 'close-upi-modal': {
+      upiModalOpen = false
+      updateUpiModal()
+      break
+    }
+    case 'copy-upi-id': {
+      await navigator.clipboard.writeText('mushi@junio')
+      setNotice(t('UPI ID copied: {0}', 'mushi@junio'))
+      break
+    }
     case 'vodka-import': {
       if (!config.paths.larpExe) {
         setNotice(t('Configure Hyperport.exe first to import VODKA data.'), true)
@@ -5508,18 +5578,18 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
  * ============================================================================ */
 
 const BUILTIN_WHATS_NEW = {
-  version: '0.3.5',
+  version: '0.4.6',
   launcherNotes: [
-    'Hyperport v0.3.5 — Instant Cold-Mip Trim, Zero-Wait Switch Recovery & Non-Blocking Server (v0.2.8 -> v0.3.5): Fixed cold kept-mip scanning under over-budget pressure, reclaimed 61 MiB sharpening scratch & spare caches before upscaler/Native context creation, and shortened shared-memory GPU wait recovery to under 1 second',
-    'Non-Blocking 3-in-1 Server & Upgraded 8 GB Headroom: Asynchronous DB heartbeat upserts with 30s debounce + tightened Series S/X 8 GB streaming targets (2496 / 2048 MiB) keep transitions fast and responsive across all configurations',
+    'Hyperport v0.4.6 — Universal GPU & CPU Coverage + v0.4.5 Memory/CPU Upgrades: Extended standalone RT heap placement (placedrt) across all NVIDIA GTX/RTX, AMD Radeon, and Intel Arc/Xe/UHD adapters, fixed AMD CPU startup baseline advisor checks, unified multi-vendor GPU classification, and updated UPI support (mushi@junio) across Launcher & Portal',
+    'Complete v0.4.5 Foundation: Includes non-blocking WDDM switch isolation (fits_with_switch & on_replaced_pool_freed), <2 GiB free physical RAM guard, 60 ms small-RAM purge tuning, CPU spin/CAS/queue patches, 3x3 HDR NaN recovery, auto-telemetry, and Console search + headroom badges',
   ],
   clientNotes: [
-    'Adaptive Cold Kept-Mip Reclamation & Pre-Switch Flush: Updated mips::trim_cold to scan beyond recently touched kept entries (1.5s/30f idle when over budget or >=1 GiB shared, 4s/60f at >=90% VRAM) and flush sharpening scratch + spare caches before allocating incoming FSR/XeSS/Native pools',
-    'Faster WDDM Residency Recovery & 8 GB Budget Headroom: Reduced sustained GPU-wait re-promotion trigger from 12 frames (15s cooldown) to 6 frames (8s cooldown), cleared stale streaks immediately after repromote, and lowered 8 GB Series S/X auto streaming caps to 36%/2496 MiB and 30%/2048 MiB',
+    'Universal Adapter Coverage (NVIDIA / AMD / Intel): Activated placedrt across all supported NVIDIA GTX/RTX (10/16/20/30/40/50), AMD Radeon (Polaris/Vega/RDNA 1-4), and Intel (Arc/Iris Xe/UHD) D3D12 GPUs, aligned adapter classification in launcher & overlay advisor, and fixed Intel+AMD CPU baseline validation in Hyperport startup advisor',
+    'Memory, Switch & CPU Pacing Upgrades: Non-blocking fits_with_switch & on_replaced_pool_freed recovery, cardmem emergency reclaim, <2 GiB physical free RAM tightening, verified CPU spin/CAS/WaitOnAddress optimizations, and 3x3 finite neighbor HDR NaN recovery',
   ],
   fixes: [
-    'Fixed cold_mips_dropped remaining 0 MiB during over-budget spikes on 4-12 GB cards when head entries in the kept queue were recently touched',
-    'Eliminated multi-second GPU wait tails after switching between DLSS, FSR, XeSS, and Native TAAU on 8 GB GPUs and removed synchronous MySQL waits from server /heartbeat responses',
+    'Removed NVIDIA <= 8 GiB / Blackwell-only gate on placedrt so RTX 20/30/40/50 (10-24+ GB), GTX, AMD Radeon, and Intel Arc/Xe/UHD GPUs all get standalone RT heap commit savings',
+    'Fixed startup advisor flagging AMD CPUs as non-Intel and expanded GPU family recognition across GTX 9/10/16, RTX 20/30/40/50, RX 400-9000/Vega, and Intel Arc/Iris Xe/UHD',
   ],
   contributors: ['Zetra (mr-zetra) — Creator, Architecture, Integration, Build & Verification'],
 }
@@ -5543,10 +5613,29 @@ interface ReleaseTimelineItem {
 
 const RELEASE_TIMELINE: ReleaseTimelineItem[] = [
   {
+    id: 'v0.4.6',
+    version: '0.4.6',
+    group: '0.4',
+    latest: true,
+    entries: [
+      { area: 'Universal GPU & CPU Hardware Support (NVIDIA / AMD / Intel)', category: 'fixed', text: 'Removed NVIDIA `<= 8 GiB` / Blackwell-only gating in `placedrt` so **NVIDIA GTX 900/10/16 & RTX 20/30/40/50**, **AMD Radeon (Polaris, Vega, RDNA 1–4)**, and **Intel Arc / Iris Xe / UHD** adapters all benefit from standalone 64 KiB-aligned RT heaps, fixed `apps/hyperport-runtime::advisor` checking `!cpu.meets_baseline` across both **Intel & AMD x64** CPUs, and unified full multi-vendor GPU classification in `hardware.rs`, `budget.rs`, and `overlay::advisor`.' },
+      { area: 'UPI Support & Portal Synchronization', category: 'improved', text: 'Integrated **UPI (`mushi@junio`)** QR & payment links cleanly across Launcher, Portal Website, and documentation, synced all `0.4.6` manifests, and carried forward all `v0.4.5` memory, CPU, and UI upgrades.' },
+    ],
+  },
+  {
+    id: 'v0.4.5',
+    version: '0.4.5',
+    group: '0.4',
+    entries: [
+      { area: 'Non-Blocking Switch Recovery & Low-RAM/VRAM Stability', category: 'fixed', text: 'Fixed `fits_with_switch` double-counting FG headroom + `reserve()` so `R11G11B10` HDR isolation stays intact across upscaler switches, removed blocking synchronous `Evict`+`MakeResident` stalls from `on_replaced_pool_freed`, extended `placedrt` RT isolation to all NVIDIA Blackwell GPUs, expanded `cardmem::commit::reclaim_emergency` (idle card/PC spares + cold mips), tightened `lowram` to trigger `2 s` eviction below `2 GiB` physical free RAM, and tuned `mimalloc` purge delay (`60 ms`) on `<= 16 GiB` systems.' },
+      { area: 'CPU Spin/CAS/Queue Pacing & HDR NaN Recovery', category: 'improved', text: 'Added verified CPU spin, `lock xadd` counter, and `WaitOnAddress` queue backoff optimizations in `larp-loader::title_cpu` alongside 3x3 finite neighbor mean NaN recovery in `dlss::sanitize` so HDR highlights never turn into black tiles.' },
+      { area: 'Non-RTX GPU Compatibility, Auto-Telemetry & UI Upgrade', category: 'new', text: 'Recognizes `GTX 10` (`pascal`) / `GTX 9` (`maxwell`) GPUs and gates `LARP_SL_PRELOAD` strictly to RTX hardware, adds automatic failed-session crash/error upload + `settings.ini` diagnostics, refreshes Forest Green Clay/Glass Launcher & 3-in-1 Portal UIs, and adds live Console search + VRAM headroom delta badges.' },
+    ],
+  },
+  {
     id: 'v0.4.2',
     version: '0.4.2',
     group: '0.4',
-    latest: true,
     entries: [
       { area: 'Upscaler Switch R11G11B10 Isolation & Paging Stability', category: 'fixed', text: 'Pre-trims sharpening/spill caches and cold mips before `poolheap` replacement layouts and `XeSS` context initialization, preserves `R11G11B10` HDR format isolation on 8 GB upscaler switches instead of falling back to `protected_bytes=0`, and replaces unconditional synchronous `Evict`+`MakeResident` re-pinning on retired pools with headroom-gated recovery so post-switch frames stay fluid.' },
       { area: 'Low-RAM Copy-Slab Reclamation', category: 'improved', text: 'Extends `ownedslab::sweep` to reclaim idle host copy slabs on `<= 16 GiB` RAM systems before physical memory runs low.' },
@@ -6411,6 +6500,9 @@ function wireEvents(): void {
       reportDraftTitle = target.value
     } else if (target.dataset.reportField === 'desc') {
       reportDraftDesc = (target as unknown as HTMLTextAreaElement).value
+    } else if (target.id === 'console-search') {
+      logSearch = target.value
+      appendConsoleLines(logLines, true)
     } else if (target.id === 'setting-search') {
       if (!search.trim()) untestedOpen = !!el<HTMLDetailsElement>('advanced-disclosure')?.open
       search = target.value
@@ -6797,8 +6889,8 @@ function mountShell(): void {
           </nav>
 
           <div class="hp-community-dock" aria-label="${tx('Support & Community')}">
-            <button type="button" class="hp-support-btn" data-action="open-link" data-link="support-zetra">
-              ${icons.kofi}<span>${tx('Support Zetra')}</span>
+            <button type="button" class="hp-support-btn" data-action="open-upi-modal">
+              ${icons.upi}<span>${tx('Support Zetra')}</span>
             </button>
             <div class="hp-social-grid">
               <button type="button" class="hp-social-btn" data-action="open-link" data-link="github">${icons.github}<span>GitHub</span></button>
@@ -6846,6 +6938,7 @@ function mountShell(): void {
 
     <div class="drawer-backdrop" id="drawer-backdrop"></div>
     <div id="report-modal-host"></div>
+    <div id="upi-modal-host"></div>
     <aside class="palette-drawer" id="palette-drawer" role="dialog" aria-label="${tx('Palette Studio')}" aria-hidden="true">
       <div class="drawer-head">
         <span class="drawer-head-title">${icons.palette}<span>${tx('Palette Studio')}</span></span>

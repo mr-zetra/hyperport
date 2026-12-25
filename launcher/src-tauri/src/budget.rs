@@ -66,8 +66,15 @@ fn measure(hw: &Hardware, config: &Config, values: &Values, observed: i64) -> Co
     let model = vram::model();
     let budget = model.budget(total, observed, s.card_budget);
     let nvidia = hw.vendor_id == Some(0x10de)
-        || matches!(hw.arch.as_str(), "turing" | "ampere" | "ada" | "blackwell");
-    let amd = hw.vendor_id == Some(0x1002) || hw.arch.starts_with("rdna");
+        || matches!(
+            hw.arch.as_str(),
+            "geforce" | "maxwell" | "pascal" | "turing" | "ampere" | "ada" | "blackwell"
+        );
+    let amd = hw.vendor_id == Some(0x1002)
+        || matches!(
+            hw.arch.as_str(),
+            "polaris" | "vega" | "rdna1" | "rdna2" | "rdna3" | "rdna4"
+        );
     let adapter = vram::Adapter {
         dedicated_bytes: hw.vram_bytes.unwrap_or_default() as u64,
         nvidia,

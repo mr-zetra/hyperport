@@ -18,6 +18,10 @@ const SMALL_PC_GIB: u64 = 16;
 /// Windows commit headroom floor below which idle retention tightens to 2 s.
 const TIGHT_HEADROOM: u64 = 4 << 30;
 
+/// Free physical RAM floor below which idle retention tightens to 2 s even when
+/// Windows reports large pagefile-backed commit headroom.
+const TIGHT_PHYS_FREE: u64 = 2 << 30;
+
 /// Commit headroom check interval during background sweeps.
 const LOOK_EVERY_MS: u64 = 5_000;
 
@@ -79,8 +83,9 @@ static TIGHT: AtomicBool = AtomicBool::new(false);
 static LOOKED: AtomicU64 = AtomicU64::new(0);
 static TIGHT_SAID: AtomicBool = AtomicBool::new(false);
 
-fn tight_for(on: bool, headroom: Option<u64>) -> bool {
-    on && headroom.is_some_and(|h| h < TIGHT_HEADROOM)
+fn tight_for(on: bool, headroom: Option<u64>, phys_free: Option<u64>) -> bool {
+    on && (headroom.is_some_and(|h| h < TIGHT_HEADROOM)
+        || phys_free.is_some_and(|p| p < TIGHT_PHYS_FREE))
 }
 
 pub(crate) fn look() {
@@ -96,18 +101,26 @@ pub(crate) fn look() {
         return;
     }
     let headroom = crate::host::available_commit_headroom();
-    let tight = tight_for(true, headroom);
+    let phys_free = crate::host::available_physical_ram();
+    let tight = tight_for(true, headroom, phys_free);
     let was = TIGHT.swap(tight, Relaxed);
     if tight && !was {
         let headroom_mib = headroom.map_or(0, |h| h >> 20);
+        let phys_free_mib = phys_free.map_or(0, |p| p >> 20);
         if !TIGHT_SAID.swap(true, Relaxed) {
             tracing::info!(
                 headroom_mib,
+                phys_free_mib,
                 floor_mib = TIGHT_HEADROOM >> 20,
-                "memory: Windows commit headroom is low (LARP_LOW_RAM); idle host copies let go after 2 s"
+                phys_floor_mib = TIGHT_PHYS_FREE >> 20,
+                "memory: Windows commit headroom or physical free RAM is low (LARP_LOW_RAM); idle host copies let go after 2 s"
             );
         } else {
-            tracing::debug!(headroom_mib, "memory: Windows commit headroom is low again (LARP_LOW_RAM)");
+            tracing::debug!(
+                headroom_mib,
+                phys_free_mib,
+                "memory: Windows commit headroom or physical free RAM is low again (LARP_LOW_RAM)"
+            );
         }
     }
 }
@@ -141,9 +154,11 @@ mod tests {
 
     #[test]
     fn tight_caps_idle_retention() {
-        assert!(!tight_for(false, Some(0)));
-        assert!(tight_for(true, Some(TIGHT_HEADROOM - 1)));
-        assert!(!tight_for(true, Some(TIGHT_HEADROOM)));
+        assert!(!tight_for(false, Some(0), Some(0)));
+        assert!(tight_for(true, Some(TIGHT_HEADROOM - 1), Some(TIGHT_PHYS_FREE)));
+        assert!(tight_for(true, Some(TIGHT_HEADROOM), Some(TIGHT_PHYS_FREE - 1)));
+        assert!(!tight_for(true, Some(TIGHT_HEADROOM), Some(TIGHT_PHYS_FREE)));
+        assert!(!tight_for(true, None, None));
         assert_eq!(idle_ms_for(10_000, false, true), 10_000);
         assert_eq!(idle_ms_for(10_000, true, false), 8_000);
         assert_eq!(idle_ms_for(10_000, true, true), 2_000);

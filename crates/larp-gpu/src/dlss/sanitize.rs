@@ -38,6 +38,31 @@ float clean(float v, bool non_negative)
     return non_negative ? max(v, 0.0) : v;
 }
 
+float3 finite_neighbor_mean(int2 xy, uint w, uint h)
+{
+    float3 sum = float3(0.0, 0.0, 0.0);
+    float count = 0.0;
+    [unroll]
+    for (int dy = -1; dy <= 1; ++dy)
+    {
+        int py = clamp(xy.y + dy, 0, int(h) - 1);
+        [unroll]
+        for (int dx = -1; dx <= 1; ++dx)
+        {
+            if (dx == 0 && dy == 0)
+                continue;
+            int px = clamp(xy.x + dx, 0, int(w) - 1);
+            float4 s = source_in.Load(int3(px, py, 0));
+            if (all(isfinite(s.xyz)))
+            {
+                sum += clamp(s.xyz, 0.0, 65504.0);
+                count += 1.0;
+            }
+        }
+    }
+    return count > 0.0 ? (sum / count) : float3(0.0, 0.0, 0.0);
+}
+
 [RootSignature(LARP_SANITIZE_ROOT)]
 [numthreads(8, 8, 1)]
 void larp_dlss_sanitize(uint3 id : SV_DispatchThreadID)
@@ -46,6 +71,16 @@ void larp_dlss_sanitize(uint3 id : SV_DispatchThreadID)
         return;
     bool non_negative = (flags & 1u) != 0u;
     float4 v = source_in.Load(int3(id.xy, 0));
+    if (non_negative && !all(isfinite(v.xyz)))
+    {
+        float3 fill = finite_neighbor_mean(int2(id.xy), width, height);
+        v.x = isfinite(v.x) ? clamp(v.x, 0.0, 65504.0) : fill.x;
+        v.y = isfinite(v.y) ? clamp(v.y, 0.0, 65504.0) : fill.y;
+        v.z = isfinite(v.z) ? clamp(v.z, 0.0, 65504.0) : fill.z;
+        v.w = clean(v.w, true);
+        clean_out[id.xy] = v;
+        return;
+    }
     clean_out[id.xy] = float4(clean(v.x, non_negative), clean(v.y, non_negative),
                               clean(v.z, non_negative), clean(v.w, non_negative));
 }

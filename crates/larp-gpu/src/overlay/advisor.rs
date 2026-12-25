@@ -420,6 +420,7 @@ fn architecture(adapter: &str) -> &'static str {
         let model = suffix.trim_start().as_bytes();
         if model.iter().take_while(|b| b.is_ascii_digit()).count() == 4 {
             return match model[0] {
+                b'5' => "rdna1",
                 b'6' => "rdna2",
                 b'7' => "rdna3",
                 b'9' => "rdna4",
@@ -427,22 +428,45 @@ fn architecture(adapter: &str) -> &'static str {
             };
         }
     }
-    let name = lower.replace(' ', "");
+    let name = lower.replace(' ', "").replace("(tm)", "").replace("(r)", "");
     for (model, arch) in [
         ("titanrtx", "turing"),
         ("rtxa", "ampere"),
         ("rtx2050", "ampere"),
         ("rtx20", "turing"),
         ("gtx16", "turing"),
+        ("gtx10", "pascal"),
+        ("gtx9", "maxwell"),
         ("rtx30", "ampere"),
         ("rtx40", "ada"),
         ("rtx50", "blackwell"),
-        ("intel(r)arc", "arc"),
+        ("rx590", "polaris"),
+        ("rx580", "polaris"),
+        ("rx570", "polaris"),
+        ("rx560", "polaris"),
+        ("rx550", "polaris"),
+        ("rx480", "polaris"),
+        ("rx470", "polaris"),
+        ("radeonvii", "vega"),
+        ("rxvega", "vega"),
+        ("vegagraphics", "vega"),
+        ("radeon780m", "rdna3"),
+        ("radeon760m", "rdna3"),
+        ("radeon880m", "rdna3"),
+        ("radeon890m", "rdna3"),
+        ("radeon680m", "rdna2"),
+        ("radeon660m", "rdna2"),
         ("intelarc", "arc"),
+        ("irisxe", "xe"),
+        ("uhdgraphics", "uhd"),
+        ("hdgraphics", "uhd"),
     ] {
         if name.contains(model) {
             return arch;
         }
+    }
+    if name.contains("geforcegtx") {
+        return "geforce";
     }
     "unknown"
 }

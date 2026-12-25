@@ -93,8 +93,13 @@ pub(crate) fn reclaim_emergency() -> u64 {
     let before = crate::texheap::bytes().map_or(0, |[heaps, _]| heaps);
     crate::card_pool::trim(0);
     super::trim_spill_caches();
+    let idle_freed = crate::heaps::trim_idle_card_spare();
+    crate::heaps::trim_idle_pc_spares();
+    if let Some(f) = super::fresh_figures() {
+        crate::mips::trim_cold(f);
+    }
     let after = crate::texheap::bytes().map_or(0, |[heaps, _]| heaps);
-    before.saturating_sub(after)
+    before.saturating_sub(after).saturating_add(idle_freed)
 }
 
 pub(crate) fn retry_once_with<T, E>(

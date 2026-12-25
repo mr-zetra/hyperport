@@ -303,9 +303,9 @@ select:disabled {
   transition: background 120ms ease;
 }
 
-.rail-link.kofi {
-  --link-bg: #1e9fd6;
-  --link-hi: #2db2ea;
+.rail-link.upi {
+  --link-bg: #148f52;
+  --link-hi: #19a660;
 }
 
 .rail-link:hover {

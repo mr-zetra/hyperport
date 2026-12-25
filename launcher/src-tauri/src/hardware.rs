@@ -122,6 +122,7 @@ fn adapter_family(adapter: &str) -> &'static str {
         let model = suffix.trim_start().as_bytes();
         if model.iter().take_while(|b| b.is_ascii_digit()).count() == 4 {
             return match model[0] {
+                b'5' => "rdna1",
                 b'6' => "rdna2",
                 b'7' => "rdna3",
                 b'9' => "rdna4",
@@ -129,22 +130,45 @@ fn adapter_family(adapter: &str) -> &'static str {
             };
         }
     }
-    let name = lower.replace(' ', "");
+    let name = lower.replace(' ', "").replace("(tm)", "").replace("(r)", "");
     for (model, arch) in [
         ("titanrtx", "turing"),
         ("rtxa", "ampere"),
         ("rtx2050", "ampere"),
         ("rtx20", "turing"),
         ("gtx16", "turing"),
+        ("gtx10", "pascal"),
+        ("gtx9", "maxwell"),
         ("rtx30", "ampere"),
         ("rtx40", "ada"),
         ("rtx50", "blackwell"),
-        ("intel(r)arc", "arc"),
+        ("rx590", "polaris"),
+        ("rx580", "polaris"),
+        ("rx570", "polaris"),
+        ("rx560", "polaris"),
+        ("rx550", "polaris"),
+        ("rx480", "polaris"),
+        ("rx470", "polaris"),
+        ("radeonvii", "vega"),
+        ("rxvega", "vega"),
+        ("vegagraphics", "vega"),
+        ("radeon780m", "rdna3"),
+        ("radeon760m", "rdna3"),
+        ("radeon880m", "rdna3"),
+        ("radeon890m", "rdna3"),
+        ("radeon680m", "rdna2"),
+        ("radeon660m", "rdna2"),
         ("intelarc", "arc"),
+        ("irisxe", "xe"),
+        ("uhdgraphics", "uhd"),
+        ("hdgraphics", "uhd"),
     ] {
         if name.contains(model) {
             return arch;
         }
+    }
+    if name.contains("geforcegtx") {
+        return "geforce";
     }
     "unknown"
 }
@@ -296,13 +320,20 @@ mod tests {
             ("NVIDIA GeForce RTX 3070 Laptop GPU", "ampere"),
             ("rtx4060ti", "ada"),
             ("NVIDIA GeForce RTX 5090", "blackwell"),
+            ("NVIDIA GeForce GTX 1070", "pascal"),
+            ("NVIDIA GeForce GTX 970", "maxwell"),
+            ("AMD Radeon RX 5700 XT", "rdna1"),
+            ("AMD Radeon RX 580", "polaris"),
             ("AMD Radeon RX 6700 XT", "rdna2"),
             ("Radeon RX 7900XTX", "rdna3"),
             ("RX 9070 XT", "rdna4"),
+            ("AMD Radeon(TM) 780M", "rdna3"),
             ("Intel(R) Arc(TM) A770 Graphics", "arc"),
             ("Intel Arc B580", "arc"),
-            ("Intel UHD Graphics", "unknown"),
+            ("Intel(R) Iris(R) Xe Graphics", "xe"),
+            ("Intel UHD Graphics", "uhd"),
             ("GeForce GTX 1660 SUPER", "turing"),
+            ("Microsoft Basic Display Adapter", "unknown"),
         ] {
             assert_eq!(architecture(Some(name)), arch, "{name}");
         }

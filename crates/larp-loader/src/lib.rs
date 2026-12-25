@@ -40,6 +40,7 @@ mod script_report;
 mod stacks;
 mod threads;
 mod thunks;
+pub mod title_cpu;
 mod tls;
 #[cfg(feature = "diagnostics")]
 mod tls_watch;
@@ -54,7 +55,8 @@ pub use parachute_guard::enable_parachute_guard;
 pub use script_guard::{enable_script_guard, script_guard_notice};
 pub use script_report::report_script_faults;
 pub use after::call_after;
-pub use detour::{DetourError, call_site, call_stub, detour, jmp_site, near_data, patch, replace};
+pub use detour::{DetourError, call_site, call_stub, detour, jmp_site, jump_stub, near_data, patch, replace};
+pub use title_cpu::install as install_title_cpu_optimizations;
 pub use prepare::{PrepareError, PreparedImage, prepare, prepare_owned};
 pub use relocate::{MoveError, Moved, function_ends, move_data};
 pub use replay::{MAX_ADDED, detour_found, replay_bytes, replay_dirty, replay_for, replay_install, replayed};

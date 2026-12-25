@@ -7,7 +7,7 @@
 //! 1. Whether an NVIDIA GPU still has the default 512 MiB shader heap (`0x001ABC0F`),
 //!    which can cause `0x887A0005` Device Lost crashes.
 //! 2. Whether desktop RAM is running below its SMBIOS rated speed (XMP/EXPO off).
-//! 3. Whether the host meets Intel x64 (4+ cores) & NVIDIA GeForce baselines.
+//! 3. Whether the host meets Intel or AMD x64 (4+ logical cores, SSE4.2+) baselines.
 //!
 //! Set `HYPERPORT_NO_ADVISOR=1` or `LARP_NO_ADVISOR=1` to silence.
 
@@ -21,10 +21,10 @@ pub fn check(own: &str, heap: Option<Option<u32>>) {
     }
 
     let cpu = crate::hardware::detect_cpu();
-    if !cpu.is_intel || cpu.logical_cores < 4 {
+    if !cpu.meets_baseline {
         eprintln!(
-            "advisor: CPU {} ({}, {} logical cores) is outside the Intel 4+ core target baseline.",
-            cpu.brand, cpu.vendor, cpu.logical_cores
+            "advisor: CPU {} ({}, {} logical cores, sse4.2={}) is below the Intel/AMD 4+ thread SSE4.2 baseline.",
+            cpu.brand, cpu.vendor, cpu.logical_cores, cpu.sse42
         );
     }
 

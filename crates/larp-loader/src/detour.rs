@@ -381,3 +381,46 @@ pub unsafe fn call_stub(target: usize, old: &[u8], stub: &[u8]) -> Result<(), De
     // SAFETY: as this function's contract.
     unsafe { patch(target, old, &new) }
 }
+
+/// Puts position-independent code produced by `make(relay_addr)` into a near
+/// executable block and replaces the instructions `old` at `target` (at least
+/// five bytes) with a direct jump (`E9 rel32`) to that block (`nop`-padded).
+///
+/// # Safety
+/// `target` is mapped code whose bytes `old` are whole instructions that no
+/// branch enters past their start; no thread executes them during patching.
+pub unsafe fn jump_stub(
+    target: usize,
+    old: &[u8],
+    make: impl FnOnce(usize) -> Vec<u8>,
+) -> Result<usize, DetourError> {
+    if old.len() < 5 {
+        return Err(DetourError::Length(old.len()));
+    }
+    // SAFETY: mapped code, by contract.
+    if unsafe { std::slice::from_raw_parts(target as *const u8, old.len()) } != old {
+        return Err(DetourError::OtherCode(target));
+    }
+    let stub = crate::tls::near_block(target, 0, PAGE).map_err(|_| DetourError::NoRoom(target))? as usize;
+    let code = make(stub);
+    if code.is_empty() || code.len() > PAGE {
+        return Err(DetourError::Length(code.len()));
+    }
+    let jump = i32::try_from(stub as i64 - (target as i64 + 5)).map_err(|_| DetourError::Reach(stub))?;
+    // SAFETY: `stub` is an exclusive RW page near `target`; switch to RX after writing.
+    unsafe {
+        let mut was = 0u32;
+        if VirtualProtect(stub as *const _, PAGE, PAGE_EXECUTE_READWRITE, &mut was) == 0 {
+            return Err(DetourError::Protect(stub));
+        }
+        std::ptr::copy_nonoverlapping(code.as_ptr(), stub as *mut u8, code.len());
+        VirtualProtect(stub as *const _, PAGE, PAGE_EXECUTE_READ, &mut was);
+        FlushInstructionCache(GetCurrentProcess(), stub as *const _, code.len());
+    }
+    let mut new = vec![0x90u8; old.len()];
+    new[0] = 0xE9;
+    new[1..5].copy_from_slice(&jump.to_le_bytes());
+    // SAFETY: validated above.
+    unsafe { patch(target, old, &new) }?;
+    Ok(stub)
+}

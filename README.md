@@ -28,10 +28,10 @@
 
 ## Supported Hardware & Features
 
-| Component | Support in Hyperport v0.3.3 |
+| Component | Support in Hyperport v0.4.6 |
 | --- | --- |
 | **CPUs** | **Intel** & **AMD** x64 (`SSE4.2`, `AVX`, `AVX2`, `FMA`, `BMI1`, `BMI2`, Hybrid P/Ring-E topology scheduling, `insertq` thunks, parachute guards, `Mode::Low` D3D12 background scheduling) |
-| **GPUs** | **NVIDIA** (GTX & RTX 20–50), **AMD Radeon** (RDNA 1–4 + Navi 48 DCC & `LARP_JOIN_EDGES`), & **Intel Arc / Xe** (`mesh_rest` + `Ubfe`) |
+| **GPUs** | **NVIDIA** (GTX 900/10/16 & RTX 20/30/40/50), **AMD Radeon** (Polaris, Vega & RDNA 1–4 + Navi 48 DCC & `LARP_JOIN_EDGES`), & **Intel Arc / Iris Xe / UHD** (`mesh_rest` + `Ubfe`) |
 | **Graphics API & Memory** | **DirectX 12** + Agility SDK `1.620.2` + **Resizable BAR** + **8 GB+ VRAM Overhaul** (`LARP_COPY_SLAB_REUSE`, 32 MiB heaps, 0.5 s sparse unmap, wait-free BLAS compaction, live `vram-observed.json`) |
 | **Upscalers & Neural Rendering** | **NVIDIA DLSS 310.9.16**, **DLSS 5 Neural Rendering Ultra** (RTX 20–50), **Ray Reconstruction & RT Ultra**, **AMD FidelityFX 2.4.0**, **Intel XeSS 3.0.2**, & **30–60+ FPS Native TAAU** |
 | **Frame Generation & VRR** | **90–120+ FPS (`2×–6×` MFG)** (`DLSS-G` / `FSR` / `XeSS-FG`), **`PresentQueue` + Smooth Frame Pacing**, **NVIDIA Reflex 2.0 & Frame Warp**, **G-SYNC / FreeSync / Adaptive Sync (`vrr_mode`)**, & **`120 FPS` cap** |
@@ -62,6 +62,18 @@
 | **`F9`** | Toggle live Performance & Memory Overlay | Built-in |
 | **`F10`** | Open in-game Graphics / Upscaler / FG settings menu (syncs live with Launcher) | Built-in |
 | **`F11`** | Toggle Launcher fullscreen mode | Built-in |
+---
+
+## Support Zetra (UPI)
+
+If Hyperport helped you run or test the title smoothly, you can support ongoing development directly via **UPI**:
+
+- **UPI ID:** `mushi@junio` (`upi://pay?pa=mushi@junio&pn=Zetra&cu=INR`)
+
+<p align="center">
+  <img src="docs/upi_qr.jpeg" alt="UPI QR — mushi@junio" width="220" />
+</p>
+
 ---
 
 github.com/mr-zetra/hyperport

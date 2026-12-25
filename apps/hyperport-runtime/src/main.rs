@@ -60,16 +60,53 @@ fn in_our_heap(p: *const std::ffi::c_void) -> bool {
 }
 
 #[cfg(windows)]
+fn physical_ram_gib() -> u64 {
+    #[repr(C)]
+    struct MemoryStatusEx {
+        dw_length: u32,
+        dw_memory_load: u32,
+        ull_total_phys: u64,
+        ull_avail_phys: u64,
+        ull_total_page_file: u64,
+        ull_avail_page_file: u64,
+        ull_total_virtual: u64,
+        ull_avail_virtual: u64,
+        ull_avail_extended_virtual: u64,
+    }
+    unsafe extern "system" {
+        fn GlobalMemoryStatusEx(lp_buffer: *mut MemoryStatusEx) -> i32;
+    }
+    let mut st = MemoryStatusEx {
+        dw_length: std::mem::size_of::<MemoryStatusEx>() as u32,
+        dw_memory_load: 0,
+        ull_total_phys: 0,
+        ull_avail_phys: 0,
+        ull_total_page_file: 0,
+        ull_avail_page_file: 0,
+        ull_total_virtual: 0,
+        ull_avail_virtual: 0,
+        ull_avail_extended_virtual: 0,
+    };
+    // SAFETY: properly sized MEMORYSTATUSEX struct.
+    if unsafe { GlobalMemoryStatusEx(&mut st) } != 0 {
+        st.ull_total_phys >> 30
+    } else {
+        16
+    }
+}
+
+#[cfg(windows)]
 fn tune_allocator() {
+    let ram_gib = physical_ram_gib();
     let purge_delay = match std::env::var("HYPERPORT_VIRTUAL_MEMORY")
         .unwrap_or_default()
         .trim()
         .to_ascii_lowercase()
         .as_str()
     {
-        "balanced" | "low" => 120,
-        "high" | "allot" => 320,
-        _ => 200,
+        "balanced" | "low" => 60,
+        "high" | "allot" => if ram_gib <= 16 { 120 } else { 260 },
+        _ => if ram_gib <= 16 { 60 } else { 150 },
     };
     // SAFETY: writes mimalloc's option table for valid v3 option ids only.
     unsafe {

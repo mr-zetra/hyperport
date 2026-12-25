@@ -1,11 +1,12 @@
 //! Placed render targets in dedicated standalone heaps instead of committed
 //! allocations (`LARP_PLACED_RT` / `LARP_COMMITTED_RT_PLACED_TEST`).
 //!
-//! Automatically enabled on NVIDIA GPUs with <= 8 GiB dedicated VRAM unless
-//! explicitly turned off (`0`), or enabled manually anywhere via `=1`. Avoids
-//! multi-fold driver commit bloat on single-sample color render targets by
-//! creating a standalone 64 KiB-aligned DEFAULT heap and initializing via
-//! discard + RTV clear before returning.
+//! Automatically enabled across NVIDIA (GTX/RTX), AMD Radeon, and Intel
+//! (Arc/Xe/UHD) D3D12 adapters unless explicitly turned off (`0`), or enabled
+//! manually anywhere via `=1`. Avoids multi-fold driver commit bloat on
+//! single-sample color render targets by creating a standalone 64 KiB-aligned
+//! DEFAULT heap and initializing via discard + RTV clear before returning, with
+//! automatic fallback to committed allocations if a layout is refused.
 
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock};
@@ -20,6 +21,13 @@ use windows::Win32::Graphics::Dxgi::Common::{
 use windows::Win32::Graphics::Dxgi::DXGI_ERROR_DEVICE_REMOVED;
 use windows::core::Interface;
 
+fn enabled_for(explicit: Option<&str>, vendor: Option<u32>) -> bool {
+    if let Some(val) = explicit {
+        return matches!(val.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes");
+    }
+    vendor.is_some_and(|v| crate::vendor::is_nvidia_id(v) || crate::vendor::is_amd_or_intel_id(v))
+}
+
 /// Whether standalone placed render targets are active.
 pub(crate) fn enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
@@ -27,15 +35,11 @@ pub(crate) fn enabled() -> bool {
         let explicit = std::env::var("LARP_PLACED_RT")
             .ok()
             .or_else(|| std::env::var("LARP_COMMITTED_RT_PLACED_TEST").ok());
-        let on = if let Some(val) = explicit.as_deref() {
-            matches!(val.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes")
-        } else {
-            let vendor = crate::cardmem::observed_vendor();
-            let dedicated = crate::cardmem::dedicated_bytes();
-            vendor.is_some_and(crate::vendor::is_nvidia_id) && dedicated > 0 && dedicated <= (8_589_934_592)
-        };
+        let vendor = crate::cardmem::observed_vendor();
+        let on = enabled_for(explicit.as_deref(), vendor);
         tracing::info!(
             on,
+            vendor = ?vendor.map(crate::vendor::family_label),
             "committed render targets placed in standalone heaps (LARP_PLACED_RT)"
         );
         on
@@ -451,5 +455,19 @@ mod tests {
             assert!(!eligible(&target(format, uav, 1920, 1080)));
         }
         assert!(!eligible(&target(DXGI_FORMAT_R16G16B16A16_FLOAT, rt, 1920, 1080)));
+    }
+
+    #[test]
+    fn enabled_covers_nvidia_amd_and_intel_unless_disabled() {
+        for vendor in [
+            crate::vendor::NVIDIA,
+            crate::vendor::AMD,
+            crate::vendor::INTEL,
+        ] {
+            assert!(enabled_for(None, Some(vendor)));
+            assert!(!enabled_for(Some("0"), Some(vendor)));
+        }
+        assert!(!enabled_for(None, None));
+        assert!(enabled_for(Some("1"), None));
     }
 }

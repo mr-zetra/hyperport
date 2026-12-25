@@ -621,16 +621,15 @@ fn live_alias_heaps() -> Vec<ID3D12Heap> {
         .unwrap_or_default()
 }
 
-/// Releases spare caches after an old alias placement finishes retiring, and
-/// only runs full `Evict` + `MakeResident` re-pinning if VRAM headroom allows.
-pub(crate) fn on_replaced_pool_freed(now_ms: u64) {
+/// Releases spare caches after an old alias placement finishes retiring and
+/// restores HIGH residency priority without forcing blocking Evict/MakeResident
+/// queue drains; actual shared-memory GPU stalls trigger `repromote_due`.
+pub(crate) fn on_replaced_pool_freed(_now_ms: u64) {
     crate::cardmem::trim::trim_now_for_switch();
-    if repromote_headroom_ok(now_ms) {
-        repromote_live_heaps("replaced alias pool freed");
-        return;
-    }
     let heaps = live_alias_heaps();
-    if let Some(host) = crate::host::host() {
+    if !heaps.is_empty()
+        && let Some(host) = crate::host::host()
+    {
         let _ = crate::residency_priority::reassert_high_heaps(&host.device, &heaps);
     }
     GPU_SPILL_STREAK.store(0, Relaxed);
@@ -1039,15 +1038,22 @@ impl AliasPolicy {
         shared_used: u64,
     ) -> bool {
         !self.automatic || memory.is_some_and(|f| {
-            // Keep switch checks realistic: f.reserve() already protects streaming headroom,
-            // and falling back to automatic=false still allocates the full replacement heap
-            // while stripping R11G11B10 protection.
             let transition_margin = if replacing && shared_used >= (1 << 30) {
                 32 << 20
             } else {
                 0
             };
-            bytes.saturating_add(transition_margin) <= f.target().saturating_sub(f.used).saturating_sub(f.reserve())
+            // On live upscaler/mode switches (`replacing=true`), checking against
+            // `f.target()` (which subtracts FG headroom) AND subtracting `f.reserve()`
+            // double-counts headroom and strips `R11G11B10` isolation while still
+            // allocating the full replacement heap. Compare transitions against
+            // `f.budget - f.used - f.reserve()`, keeping `f.target()` for initial layouts.
+            let available = if replacing {
+                f.budget.saturating_sub(f.used).saturating_sub(f.reserve())
+            } else {
+                f.target().saturating_sub(f.used).saturating_sub(f.reserve())
+            };
+            bytes.saturating_add(transition_margin) <= available
         })
     }
 }
@@ -2835,5 +2841,26 @@ mod packing_tests {
         assert_ne!(heap_of[0], heap_of[1]);
         assert_eq!(heap_of[2], heap_of[0]);
         assert_eq!(offsets[2], 300 * MIB);
+    }
+
+    #[test]
+    fn fits_with_switch_preserves_r11g11b10_during_replace_and_rejects_exhausted_vram() {
+        const MIB: u64 = 1 << 20;
+        let policy = AliasPolicy::new(None, None, None);
+        // Mirrors an 8 GB session with ~6.82 GiB budget, ~5.74 GiB used, and >1 GiB free:
+        // even with FG headroom configured, a replacement swap should retain ~137 MiB protection.
+        let figs = crate::cardmem::Figures {
+            budget: 6821 * MIB,
+            system: 6821 * MIB,
+            used: 5741 * MIB,
+        };
+        assert!(policy.fits_with_switch(Some(figs), 137 * MIB, true, 1200 * MIB));
+
+        let full_figs = crate::cardmem::Figures {
+            budget: 6821 * MIB,
+            system: 6821 * MIB,
+            used: 6350 * MIB,
+        };
+        assert!(!policy.fits_with_switch(Some(full_figs), 137 * MIB, true, 1200 * MIB));
     }
 }

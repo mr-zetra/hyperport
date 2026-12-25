@@ -547,7 +547,7 @@ async fn import_vodka_data(
 const COMMUNITY_LINKS: &[(&str, &str)] = &[
     ("gtahub-repo", "https://git.gtahub.st/zetra_x/hyperport"),
     ("hyperport-website", "http://fr3.plugged.host:43840"),
-    ("support-zetra", "https://ko-fi.com/zetrax472"),
+    ("support-zetra", "upi://pay?pa=mushi@junio&pn=Zetra&cu=INR"),
     ("get-game", "https://gtahub.st/a/ddls"),
     ("github", "https://github.com/mr-zetra/hyperport"),
     ("github-releases", "https://github.com/mr-zetra/hyperport/releases"),

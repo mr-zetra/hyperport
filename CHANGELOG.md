@@ -4,6 +4,21 @@ All notable changes to **Hyperport** are documented below. Full per-version note
 
 ---
 
+## [v0.4.6](docs/releases/v0.4.6.md) — Universal GPU & CPU Coverage, Memory Recovery & Portal Upgrade (`v0.4.2 → v0.4.6`)
+
+- **Universal GPU & CPU Coverage (`placedrt`, `advisor`, `hardware.rs`, `budget.rs`, `overlay::advisor`)**: Enabled standalone 64 KiB-aligned RT placement (`placedrt`) across all supported **NVIDIA (GTX 900/10/16 & RTX 20/30/40/50)**, **AMD Radeon (Polaris, Vega, RDNA 1–4)**, and **Intel (Arc, Iris Xe, UHD)** D3D12 adapters; fixed `apps/hyperport-runtime::advisor` to use `!cpu.meets_baseline` across both **Intel and AMD x64 CPUs**; and unified full multi-vendor GPU classification in both Launcher and overlay advisor.
+- **UPI Support & v0.4.6 Sync (`launcher`, `hyperport-server`, `README.md`)**: Integrated **UPI (`mushi@junio` + `upi_qr.jpeg`)** support modal across Launcher, Portal Website, and README; synced `0.4.6` across all manifests and bundled all `v0.4.5` switch-isolation, low-RAM (`< 2 GiB` physical free RAM), `mimalloc` purge (`60 ms`), `title_cpu` spin/CAS/WaitOnAddress, `dlss::sanitize` `3x3` NaN recovery, and automatic failed-session telemetry improvements.
+
+---
+
+## [v0.4.5](docs/releases/v0.4.5.md) — CPU Frame Pacing, Non-Blocking Memory Recovery & Morphic Platform Upgrade (`v0.4.2 → v0.4.5`)
+
+- **Non-Blocking Switch Isolation & Emergency Reclaim (`poolheap`, `placedrt`, `cardmem::commit`, `lowram`, `hyperport-runtime`)**: Fixed `fits_with_switch` double-counting FG headroom + `reserve()` to preserve `R11G11B10` HDR isolation across upscaler transitions, removed synchronous `Evict` + `MakeResident` stalls from `on_replaced_pool_freed`, extended `placedrt` to all NVIDIA Blackwell GPUs, expanded `cardmem::commit::reclaim_emergency` (idle card/PC spares + cold mips), tightened `lowram::look` on `< 2 GiB` physical free RAM, and tuned `mimalloc` `MI_OPTION_PURGE_DELAY` (`60 ms` on `<= 16 GiB` RAM).
+- **CPU Spin/CAS/Queue Pacing & HDR NaN Recovery (`larp-loader::title_cpu`, `dlss::sanitize`)**: Applied verified retail `1.0.2.1` CPU spin (`lock`, `pop`, `bit`, `heap`, `div`), `lock xadd`, and `WaitOnAddress` queue backoff patches, and upgraded `dlss::sanitize` from `0.0` black-tile fill to `3x3` finite neighbor mean recovery.
+- **Legacy GPU Compatibility, Auto-Telemetry & Forest Green Portal (`launcher`, `hyperport-server`)**: Recognized `GTX 10` (`pascal`) / `GTX 9` (`maxwell`) cards and restricted `LARP_SL_PRELOAD=1` to RTX GPUs, wired automatic failed-session crash/error upload + `7952987A/settings.ini` + `vram-observed.json` reporting, upgraded Launcher & 3-in-1 Server portal UIs (`#148f52` forest green / `#050807` obsidian), and added live Console search and VRAM headroom delta badges.
+
+---
+
 ## [v0.4.2](docs/releases/v0.4.2.md) — Switch `R11G11B10` Preservation, Paging Recovery & Low-RAM Copy-Slab Trim (`v0.4.1 → v0.4.2`)
 
 - **Preserve `R11G11B10` Isolation Across 8 GB Upscaler Switches (`poolheap`)**: Triggers `cardmem::trim::trim_now_for_switch()` before replacement AliasPool layout (`replacing=true`) and `xess::dispatch` first-time `xessD3D12Init`, and trims the oversized `384 MiB` transition penalty down to `32 MiB` only when shared spill is `>= 1 GiB` so `R11G11B10` HDR isolation (`protected_bytes`) is kept instead of falling back to `own_formats=[]`.
