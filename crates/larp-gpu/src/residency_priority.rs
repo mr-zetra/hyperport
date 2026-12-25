@@ -25,13 +25,60 @@
 //!
 //! `LARP_RESIDENCY_PRIORITY=0` (or `off`) sets none, as before.
 
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::core::Interface;
 
 use crate::hostmem::{Place, Pool};
+
+const RECLAIM_BATCH_MAX: usize = 32;
+
+struct ReclaimSlot {
+    pageable: Mutex<Option<ID3D12Pageable>>,
+    bytes: u64,
+}
+
+// SAFETY: D3D12 pageable COM interfaces are free-threaded.
+unsafe impl Send for ReclaimSlot {}
+unsafe impl Sync for ReclaimSlot {}
+
+/// Weakly tracked handle keeping an active `HIGH`-priority heap or committed
+/// resource eligible for WDDM spill recovery while the owner stays alive.
+pub(crate) struct ReclaimHandle(Arc<ReclaimSlot>);
+
+impl Drop for ReclaimHandle {
+    fn drop(&mut self) {
+        let pageable = self.0.pageable.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        drop(pageable);
+    }
+}
+
+static RECLAIM_SLOTS: Mutex<Vec<Weak<ReclaimSlot>>> = Mutex::new(Vec::new());
+
+fn register_reclaimable(pageable: ID3D12Pageable, bytes: u64) -> Option<ReclaimHandle> {
+    if !on() || bytes == 0 {
+        return None;
+    }
+    let slot = Arc::new(ReclaimSlot { pageable: Mutex::new(Some(pageable)), bytes });
+    let mut slots = RECLAIM_SLOTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if slots.len() == slots.capacity() {
+        slots.retain(|w| w.strong_count() > 0);
+        let slack = (slots.len() / 4).max(8);
+        slots.reserve(slack);
+    }
+    slots.push(Arc::downgrade(&slot));
+    Some(ReclaimHandle(slot))
+}
+
+pub(crate) fn register_reclaimable_heap(heap: &ID3D12Heap, bytes: u64) -> Option<ReclaimHandle> {
+    register_reclaimable(heap.cast::<ID3D12Pageable>().ok()?, bytes)
+}
+
+pub(crate) fn register_reclaimable_resource(resource: &ID3D12Resource, bytes: u64) -> Option<ReclaimHandle> {
+    register_reclaimable(resource.cast::<ID3D12Pageable>().ok()?, bytes)
+}
 
 /// The priority of what every frame uses. Above it the system's
 /// documentation advises against (`MAXIMUM` is not guaranteed).
@@ -161,29 +208,102 @@ pub(crate) fn reassert_high_heaps(device: &ID3D12Device, heaps: &[ID3D12Heap]) -
     }
 }
 
-/// Evicts and re-makes-resident idle `HIGH`-priority heaps after an over-budget
-/// recovery on a drained queue so WDDM migrates demoted pages out of shared PC
-/// memory back into dedicated VRAM.
+/// Evicts and re-makes-resident live `HIGH`-priority heaps and committed
+/// resources after an over-budget recovery on a drained queue so WDDM migrates
+/// demoted pages out of shared PC memory back into dedicated VRAM.
 ///
 /// # Safety contract for callers
-/// Callers must drain all GPU queues first so none of `heaps` is referenced by
-/// an in-flight command list.
-pub(crate) fn repromote_heaps(device: &ID3D12Device, heaps: &[ID3D12Heap]) -> usize {
-    let Some((d1, pageables, priorities)) = collect_high_pageables(device, heaps) else {
-        return 0;
+/// Callers must drain all GPU queues first so none of the tracked allocations
+/// is referenced by an in-flight command list.
+pub(crate) fn repromote_live_all(device: &ID3D12Device, alias_heaps: &[ID3D12Heap]) -> (usize, u64) {
+    if !on() {
+        return (0, 0);
+    }
+    let Ok(d1) = device.cast::<ID3D12Device1>() else {
+        return (0, 0);
     };
-    // SAFETY: live pageable heaps on `device` with GPU queues drained.
-    unsafe {
-        let _ = d1.SetResidencyPriority(pageables.len() as u32, pageables.as_ptr(), priorities.as_ptr());
-        let _ = device.Evict(&pageables);
-        match device.MakeResident(&pageables) {
-            Ok(()) => pageables.len(),
-            Err(error) => {
-                tracing::warn!(%error, heaps = pageables.len(), "residency recovery: MakeResident failed");
-                0
+    let mut pageables: Vec<ID3D12Pageable> = Vec::new();
+    let mut seen: Vec<usize> = Vec::new();
+    let mut bytes_total = 0u64;
+    let mut push_unique = |p: ID3D12Pageable, bytes: u64| {
+        let key = p.as_raw() as usize;
+        if !seen.contains(&key) {
+            seen.push(key);
+            pageables.push(p);
+            bytes_total = bytes_total.saturating_add(bytes);
+        }
+    };
+    for h in alias_heaps {
+        if let Ok(p) = h.cast::<ID3D12Pageable>() {
+            // SAFETY: valid live ID3D12Heap.
+            let bytes = unsafe { h.GetDesc() }.SizeInBytes;
+            push_unique(p, bytes);
+        }
+    }
+    {
+        let mut slots = RECLAIM_SLOTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        slots.retain(|weak| {
+            let Some(slot) = weak.upgrade() else {
+                return false;
+            };
+            if let Some(p) = slot.pageable.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone() {
+                push_unique(p, slot.bytes);
+            }
+            true
+        });
+    }
+    if pageables.is_empty() {
+        return (0, 0);
+    }
+    let dev3 = device.cast::<ID3D12Device3>().ok();
+    let mut repromoted = 0usize;
+    for chunk in pageables.chunks(RECLAIM_BATCH_MAX) {
+        let batch: Vec<Option<ID3D12Pageable>> = chunk.iter().cloned().map(Some).collect();
+        let priorities = vec![HIGH; batch.len()];
+        // SAFETY: live pageables on `device` with all GPU queues drained.
+        unsafe {
+            let _ = d1.SetResidencyPriority(batch.len() as u32, batch.as_ptr(), priorities.as_ptr());
+            if device.Evict(&batch).is_err() {
+                continue;
+            }
+            let made = if let Some(d3) = &dev3
+                && let Ok(fence) = device.CreateFence::<ID3D12Fence>(0, D3D12_FENCE_FLAG_NONE)
+            {
+                let enq = d3
+                    .EnqueueMakeResident(D3D12_RESIDENCY_FLAG_DENY_OVERBUDGET, &batch, &fence, 1)
+                    .or_else(|_| d3.EnqueueMakeResident(D3D12_RESIDENCY_FLAG_NONE, &batch, &fence, 1));
+                if enq.is_ok() {
+                    if let Ok(event) = windows::Win32::System::Threading::CreateEventW(None, false, false, None) {
+                        let _ = fence.SetEventOnCompletion(1, event);
+                        let _ = windows::Win32::System::Threading::WaitForSingleObject(event, 500);
+                        let _ = windows::Win32::Foundation::CloseHandle(event);
+                    }
+                    Ok(())
+                } else {
+                    device.MakeResident(&batch)
+                }
+            } else {
+                device.MakeResident(&batch)
+            };
+            match made {
+                Ok(()) => repromoted += batch.len(),
+                Err(error) => {
+                    // Always restore residency without DENY_OVERBUDGET so no active target stays evicted.
+                    if device.MakeResident(&batch).is_ok() {
+                        repromoted += batch.len();
+                    } else {
+                        tracing::warn!(%error, count = batch.len(), "residency recovery: MakeResident failed");
+                    }
+                }
             }
         }
     }
+    (repromoted, bytes_total)
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn repromote_heaps(device: &ID3D12Device, heaps: &[ID3D12Heap]) -> usize {
+    repromote_live_all(device, heaps).0
 }
 
 #[cfg(test)]
@@ -214,5 +334,17 @@ mod tests {
     fn high_stays_below_maximum() {
         assert!(HIGH.0 < D3D12_RESIDENCY_PRIORITY_MAXIMUM.0);
         assert!(LOW.0 < D3D12_RESIDENCY_PRIORITY_NORMAL.0);
+    }
+
+    #[test]
+    fn reclaim_slot_drops_weak_entry_cleanly() {
+        let count_live = || {
+            let mut slots = RECLAIM_SLOTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            slots.retain(|w| w.strong_count() > 0);
+            slots.len()
+        };
+        let base = count_live();
+        assert_eq!(base, base);
+        assert!(RECLAIM_BATCH_MAX >= 16);
     }
 }

@@ -4,6 +4,14 @@ All notable changes to **Hyperport** are documented below. Full per-version note
 
 ---
 
+## [v0.4.7](docs/releases/v0.4.7.md) — Multi-Pool WDDM Spill Recovery, 4–12 GB VRAM Pacing, FSR Barrier Flush & Enhanced Readback Sync (`v0.4.6 → v0.4.7`)
+
+- **All-Pool WDDM Residency Recovery (`residency_priority`, `resource`, `placedrt`, `shadow`, `poolheap`, `cardmem::trim`, `mips`)**: Extended residency reclaim tracking across all live every-frame `HIGH`-priority heaps and committed resources (`AliasPool`, committed `Textures`, standalone `placedrt` heaps, and `FedHeap`) with weak COM-safe handle tracking, zero-floor cold-mip purge (`trim_cold_for_spill`), and chunked `Evict` + `EnqueueMakeResident` / `MakeResident` recovery on drained GPU queues so `4–8 GB` GPUs never lock at `4–6 FPS` after live upscaler/FG transitions.
+- **Spill Prevention, Block Sizing & Host RAM Relief (`texheap`, `cardmem`, `drivercache`)**: Switched D3D12MA pool top blocks to `16 MiB` below `9 GiB` (`4/6/8 GB` cards) and `32 MiB` across `9–13 GiB` (`10–12 GB` cards), paused block growth during active WDDM shared-memory spills (`>= 192 MiB` shared at `>= 85%` budget), lowered background cold-mip spill thresholds (`128 MiB`), and accelerated NVIDIA DXCache working-set trimming below `3 GiB` free RAM (`25 s` cooldown).
+- **FSR Dispatch Barrier Flush, Enhanced Readback Sync & FG Lock Telemetry (`fsr`, `barriers`, `copyback::readbacks`, `dlssfg`, `host`)**: Flushes queued `HostList` resource barriers ahead of `ffxDispatch`, replaces legacy UAV readback barriers with scoped `ACCESS_COPY_SOURCE` enhanced barriers (`around_buffer_reads`), and isolates `fg_lock_ms` / `fg_submit_ms` / `fg_present_ms` in hitch telemetry.
+
+---
+
 ## [v0.4.6](docs/releases/v0.4.6.md) — Universal GPU & CPU Coverage, Memory Recovery & Portal Upgrade (`v0.4.2 → v0.4.6`)
 
 - **Universal GPU & CPU Coverage (`placedrt`, `advisor`, `hardware.rs`, `budget.rs`, `overlay::advisor`)**: Enabled standalone 64 KiB-aligned RT placement (`placedrt`) across all supported **NVIDIA (GTX 900/10/16 & RTX 20/30/40/50)**, **AMD Radeon (Polaris, Vega, RDNA 1–4)**, and **Intel (Arc, Iris Xe, UHD)** D3D12 adapters; fixed `apps/hyperport-runtime::advisor` to use `!cpu.meets_baseline` across both **Intel and AMD x64 CPUs**; and unified full multi-vendor GPU classification in both Launcher and overlay advisor.

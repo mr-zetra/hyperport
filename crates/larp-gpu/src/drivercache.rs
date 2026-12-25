@@ -30,8 +30,8 @@ static LAST_MAPPED_MB: AtomicU64 = AtomicU64::new(0);
 // RAM ran out during a bulk build ([`pressure_now`]), and a pass is running.
 static CRITICAL: AtomicBool = AtomicBool::new(false);
 static RUNNING: AtomicBool = AtomicBool::new(false);
-const LOW_RAM_RETRIM_BYTES: u64 = 2 << 30;
-const PRESSURE_RETRIM_COOLDOWN_MS: u64 = 60_000;
+const LOW_RAM_RETRIM_BYTES: u64 = 3 << 30;
+const PRESSURE_RETRIM_COOLDOWN_MS: u64 = 25_000;
 static LAST_PRESSURE_RETRIM_MS: AtomicU64 = AtomicU64::new(0);
 static RESTED_MS: AtomicU64 = AtomicU64::new(0);
 

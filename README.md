@@ -28,11 +28,11 @@
 
 ## Supported Hardware & Features
 
-| Component | Support in Hyperport v0.4.6 |
+| Component | Support in Hyperport v0.4.7 |
 | --- | --- |
 | **CPUs** | **Intel** & **AMD** x64 (`SSE4.2`, `AVX`, `AVX2`, `FMA`, `BMI1`, `BMI2`, Hybrid P/Ring-E topology scheduling, `insertq` thunks, parachute guards, `Mode::Low` D3D12 background scheduling) |
 | **GPUs** | **NVIDIA** (GTX 900/10/16 & RTX 20/30/40/50), **AMD Radeon** (Polaris, Vega & RDNA 1–4 + Navi 48 DCC & `LARP_JOIN_EDGES`), & **Intel Arc / Iris Xe / UHD** (`mesh_rest` + `Ubfe`) |
-| **Graphics API & Memory** | **DirectX 12** + Agility SDK `1.620.2` + **Resizable BAR** + **8 GB+ VRAM Overhaul** (`LARP_COPY_SLAB_REUSE`, 32 MiB heaps, 0.5 s sparse unmap, wait-free BLAS compaction, live `vram-observed.json`) |
+| **Graphics API & Memory** | **DirectX 12** + Agility SDK `1.620.2` + **Resizable BAR** + **4–16+ GB VRAM & WDDM Spill Recovery** (`repromote_live_all`, 16/32 MiB D3D12MA blocks, `LARP_COPY_SLAB_REUSE`, 0.5 s sparse unmap, wait-free BLAS compaction, DXCache/DStorage trim) |
 | **Upscalers & Neural Rendering** | **NVIDIA DLSS 310.9.16**, **DLSS 5 Neural Rendering Ultra** (RTX 20–50), **Ray Reconstruction & RT Ultra**, **AMD FidelityFX 2.4.0**, **Intel XeSS 3.0.2**, & **30–60+ FPS Native TAAU** |
 | **Frame Generation & VRR** | **90–120+ FPS (`2×–6×` MFG)** (`DLSS-G` / `FSR` / `XeSS-FG`), **`PresentQueue` + Smooth Frame Pacing**, **NVIDIA Reflex 2.0 & Frame Warp**, **G-SYNC / FreeSync / Adaptive Sync (`vrr_mode`)**, & **`120 FPS` cap** |
 | **Storage & Audio** | **Windows 11 `IoRing`** & **Windows 10 `Overlapped`** DirectStorage with **GhostFilter + NVTEX1 bypass + AVX2 `fast_bcpack` + persistent 8 GiB plain-ZLIB cache** & **64-bit XMA SIMD mixer** |

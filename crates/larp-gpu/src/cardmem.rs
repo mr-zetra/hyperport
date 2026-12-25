@@ -959,11 +959,27 @@ pub fn texture_drop_status() -> String {
 /// Price both texture and DEFAULT copy heap growth since the DXGI sample.
 /// Published and in-flight slab capacity are counted once in reserved().
 pub(crate) fn may_grow(bytes: u64) -> bool {
-    may_grow_after(look(), crate::texheap::bytes().map(|[heaps, _]| heaps), crate::ownedslab::reserved(), bytes)
+    may_grow_with_shared(
+        look(),
+        crate::texheap::bytes().map(|[heaps, _]| heaps),
+        crate::ownedslab::reserved(),
+        bytes,
+        shared_used(),
+    )
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn may_grow_after(l: Look, heaps: Option<u64>, slabs: u64, bytes: u64) -> bool {
+    may_grow_with_shared(l, heaps, slabs, bytes, 0)
+}
+
+fn may_grow_with_shared(l: Look, heaps: Option<u64>, slabs: u64, bytes: u64, shared: u64) -> bool {
     let Some(f) = l.figures else { return true };
+    // Once WDDM is actively spilling >=192 MiB into shared RAM while VRAM sits
+    // >=85% of budget, pause new texheap block growth so freed holes get reused first.
+    if shared >= (192 << 20) && f.budget != 0 && f.used >= f.budget / 100 * 85 {
+        return false;
+    }
     let grown = heaps.map_or(0, |heaps| heaps.saturating_sub(l.heaps));
     fits_growth(f.target(), f.used, l.placed, grown, slabs.saturating_sub(l.slabs), bytes)
 }
@@ -1300,6 +1316,15 @@ mod tests {
         assert_eq!(shortage(7, 2, GIB, sample.map(|f| f.target())), 7);
         let valid = Figures { budget: 3 * GIB, system: 3 * GIB, ..invalid };
         assert!(pressure_figures(Some(valid)).is_some_and(|f| f.used > f.target()));
+    }
+
+    #[test]
+    fn shared_spill_pauses_texheap_block_growth_above_85_percent() {
+        let f = Figures { budget: 8 * GIB, system: 8 * GIB, used: 7 * GIB };
+        let look = Look { frame: 1, at: None, figures: Some(f), heaps: 0, slabs: 0, placed: 0, over_since: None, margin_since: None };
+        assert!(!may_grow_with_shared(look, Some(0), 0, 16 << 20, 192 << 20));
+        let low = Look { figures: Some(Figures { used: 6 * GIB, ..f }), ..look };
+        assert!(may_grow_with_shared(low, Some(0), 0, 16 << 20, 192 << 20));
     }
 
     #[test]

@@ -581,7 +581,7 @@ static LAST_REPROMOTE_MS: AtomicU64 = AtomicU64::new(0);
 /// Observes per-frame GPU wait time to detect WDDM shared-memory residency
 /// starvation after transient VRAM spikes.
 pub(crate) fn note_gpu_wait(gpu_wait_us: u64) {
-    if gpu_wait_us >= 50_000 && crate::cardmem::shared_used() >= (768 << 20) {
+    if gpu_wait_us >= 50_000 && crate::cardmem::shared_used() >= (512 << 20) {
         if GPU_SPILL_STREAK.fetch_add(1, Relaxed) + 1 >= 6 {
             GPU_SPILL_STREAK.store(0, Relaxed);
             REPROMOTE_NEEDED.store(true, Release);
@@ -599,9 +599,12 @@ fn repromote_headroom_ok(now_ms: u64) -> bool {
     let Some(f) = crate::cardmem::fresh_figures() else {
         return false;
     };
-    // Require 384 MiB of free budget headroom so MakeResident does not push
-    // active Streamed/Geometry/Textures heaps back into shared system memory.
-    f.budget != 0 && f.used.saturating_add(384 << 20) <= f.budget
+    // Allow recovery on 6-8 GB cards whenever at/below budget during sustained
+    // shared-memory stalls (`repromote_live_heaps` trims cold/spill caches first),
+    // or with >= 192 MiB free headroom otherwise.
+    f.budget != 0
+        && (f.used <= f.budget && crate::cardmem::shared_used() >= (512 << 20)
+            || f.used.saturating_add(192 << 20) <= f.budget)
 }
 
 /// Returns whether residency re-promotion should run now on a drained queue.
@@ -636,23 +639,26 @@ pub(crate) fn on_replaced_pool_freed(_now_ms: u64) {
     REPROMOTE_NEEDED.store(false, Release);
 }
 
-/// Trims cold caches and re-pins live alias-pool heaps in dedicated VRAM.
-/// Caller must drain all GPU queues first.
+/// Trims cold caches and re-pins live `HIGH`-priority heaps and committed
+/// targets in dedicated VRAM. Caller must drain all GPU queues first.
 pub(crate) fn repromote_live_heaps(why: &'static str) {
-    crate::cardmem::trim::trim_now_for_switch();
+    crate::cardmem::trim::trim_now_for_spill_recovery();
     let heaps = live_alias_heaps();
-    if heaps.is_empty() {
-        return;
-    }
     let Some(host) = crate::host::host() else {
         return;
     };
-    let repromoted = crate::residency_priority::repromote_heaps(&host.device, &heaps);
+    let (repromoted, bytes) = crate::residency_priority::repromote_live_all(&host.device, &heaps);
     if repromoted != 0 {
         GPU_SPILL_STREAK.store(0, Relaxed);
         REPROMOTE_NEEDED.store(false, Release);
         LAST_REPROMOTE_MS.store(crate::host::now_ms(), Relaxed);
-        tracing::info!(why, heaps = repromoted, "alias pool: re-pinned live heaps to dedicated VRAM");
+        tracing::info!(
+            why,
+            objects = repromoted,
+            alias_heaps = heaps.len(),
+            total_mb = bytes >> 20,
+            "residency recovery: re-pinned every-frame heaps and targets to dedicated VRAM"
+        );
     }
 }
 

@@ -747,7 +747,7 @@ mod twin_tests {
     fn depth_plane_is_absent_until_first_request_and_then_shared() {
         for (format, split) in [(55, false), (40, false), (118, true), (45, true)] {
             let desc = depth(format);
-            let (texture, _, _) = host_texture(&desc, 0, std::ptr::null(), Some(&[]), 0, None).unwrap();
+            let (texture, _, _, _) = host_texture(&desc, 0, std::ptr::null(), Some(&[]), 0, None).unwrap();
             let twin = twin_texture(&desc, &texture).unwrap();
             assert_eq!(twin.has_plane(), split);
             assert!(twin.plane_if_made().is_none());
@@ -1357,6 +1357,7 @@ pub(crate) struct HostTexture {
     low: AtomicBool,
     named: std::sync::atomic::AtomicU32,
     away: AtomicBool,
+    reclaim: Option<crate::residency_priority::ReclaimHandle>,
     /// For a title texture's host copy: the layout the title's barriers in
     /// the lists submitted so far left each subresource in, as the host
     /// has it (`crate::barriers`; applied as each list is submitted,
@@ -2101,7 +2102,7 @@ fn hosted(this: This, make: bool) -> Option<Made> {
         Backing::Address(at) if !r.host.placed.load(Relaxed) => at as usize,
         _ => 0,
     };
-    let Some((texture, casts, committed)) = host_texture(&r.desc, layout, clear, Some(&r.host.casts), at, None) else {
+    let Some((texture, casts, committed, placed_reclaim)) = host_texture(&r.desc, layout, clear, Some(&r.host.casts), at, None) else {
         r.host.refused.store(true, Relaxed);
         return None;
     };
@@ -2131,6 +2132,9 @@ fn hosted(this: This, make: bool) -> Option<Made> {
         );
     }
     let mut host = HostTexture::new(texture, layout, committed && !r.host.placed.load(Relaxed), None);
+    if host.reclaim.is_none() {
+        host.reclaim = placed_reclaim;
+    }
     host.pooled = at != 0 && !committed && !r.host.placed.load(Relaxed);
     host.in_alias_pool = host.pooled || (at != 0 && crate::regions::pool_at(at).is_some());
     let is_depth = r.desc.flags & 2 != 0;
@@ -2438,6 +2442,7 @@ impl HostTexture {
         HOST_TEXTURES[0].fetch_add(1, Relaxed);
         HOST_TEXTURES[1].fetch_add(bytes, Relaxed);
         let format = desc.Format.0 as u32;
+        let reclaim = committed.then(|| crate::residency_priority::register_reclaimable_resource(&texture, bytes)).flatten();
         HostTexture {
             layouts: std::sync::Mutex::new(Layouts { all: layout, each: Vec::new() }),
             shape: shape_of(&texture, &desc),
@@ -2465,6 +2470,7 @@ impl HostTexture {
             low: AtomicBool::new(false),
             named: std::sync::atomic::AtomicU32::new(crate::coldtargets::now()),
             away: AtomicBool::new(false),
+            reclaim,
             rest,
         }
     }
@@ -3075,7 +3081,12 @@ fn host_texture(
     title: Option<&[u32]>,
     at: usize,
     placed_bytes: Option<&mut u64>,
-) -> Option<(windows::Win32::Graphics::Direct3D12::ID3D12Resource, Box<[u32]>, bool)> {
+) -> Option<(
+    windows::Win32::Graphics::Direct3D12::ID3D12Resource,
+    Box<[u32]>,
+    bool,
+    Option<crate::residency_priority::ReclaimHandle>,
+)> {
     // (The description it is made with: [`host_desc`].)
     use windows::Win32::Graphics::Direct3D12::*;
     if desc.dimension == BUFFER {
@@ -3131,7 +3142,7 @@ fn host_texture(
         if let Some(out) = placed_bytes {
             *out = bytes;
         }
-        return Some((texture, Box::default(), false));
+        return Some((texture, Box::default(), false, None));
     };
     let device = host.device10()?;
     let mut casts = crate::formatviews::casts_for(d.format, d.flags, d.sample_count, title);
@@ -3166,6 +3177,8 @@ fn host_texture(
     } else {
         D3D12_HEAP_FLAG_NONE
     });
+    let placed_reclaim: std::cell::RefCell<Option<crate::residency_priority::ReclaimHandle>> =
+        std::cell::RefCell::new(None);
     let make = |casts: &[u32]| {
         let formats: Vec<windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT> =
             casts.iter().map(|&f| windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT(f as i32)).collect();
@@ -3239,6 +3252,8 @@ fn host_texture(
             let clear = clear_value.as_ref().map(|v| std::ptr::from_ref(v).cast());
             if let Some(p) = crate::placedrt::make(host, &device, &plain, &desc1, state, clear, casts) {
                 pooled.set(true);
+                *placed_reclaim.borrow_mut() =
+                    crate::residency_priority::register_reclaimable_heap(&p.heap, p.bytes);
                 return Ok(Some(p.texture));
             }
         }
@@ -3310,7 +3325,7 @@ fn host_texture(
             }
             name(&t, !casts.is_empty());
             crate::host::note_texture(what, &t);
-            Some((t, casts.into_boxed_slice(), committed))
+            Some((t, casts.into_boxed_slice(), committed, placed_reclaim.into_inner()))
         }
         made => {
             tracing::warn!(error = ?made.err(), desc = ?d, layout = state, "no host texture");
@@ -3994,7 +4009,7 @@ pub(crate) fn placed_host_texture(desc: &[u32; 14]) -> Option<(windows::Win32::G
     // SAFETY: 56 bytes in the description's layout.
     let d = unsafe { desc.as_ptr().cast::<ResourceDesc>().read_unaligned() };
     let mut bytes = 0;
-    host_texture(&d, COPY_DEST, std::ptr::null(), None, 0, Some(&mut bytes)).map(|(t, _, _)| (t, bytes))
+    host_texture(&d, COPY_DEST, std::ptr::null(), None, 0, Some(&mut bytes)).map(|(t, _, _, _)| (t, bytes))
 }
 
 /// Textures the title placed in its own memory and views without a

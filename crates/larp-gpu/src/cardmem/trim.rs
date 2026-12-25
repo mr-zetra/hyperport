@@ -171,9 +171,24 @@ pub(crate) fn trim_now_for_switch() {
     live.release_empty_heaps(Tier::Over);
     let _ = crate::cardmem::trim_spill_caches();
     if let Some(f) = figures_readonly(true)
-        && (f.used >= f.target() / 5 * 4 || crate::cardmem::shared_used() >= (512 << 20))
+        && (f.used >= f.target() / 5 * 4 || crate::cardmem::shared_used() >= (256 << 20))
     {
-        crate::mips::trim_cold(f);
+        crate::mips::trim_cold_for_spill(f);
+    }
+}
+
+/// Aggressive trim pass before repromoting evicted every-frame heaps out of
+/// WDDM shared system memory back into dedicated VRAM.
+pub(crate) fn trim_now_for_spill_recovery() {
+    if !on() {
+        return;
+    }
+    crate::sharpen::trim_disabled();
+    let mut live = Live;
+    live.release_empty_heaps(Tier::Over);
+    let _ = crate::cardmem::trim_spill_caches();
+    if let Some(f) = figures_readonly(true) {
+        crate::mips::trim_cold_for_spill(f);
     }
 }
 
@@ -237,7 +252,7 @@ fn cold_mips_due(f: super::Figures, tier: Tier, dedicated: impl FnOnce() -> u64)
 
 fn cold_mips_due_with_shared(f: super::Figures, tier: Tier, dedicated: impl FnOnce() -> u64, shared: u64) -> bool {
     cold_mips_due(f, tier, dedicated)
-        || (f.budget != 0 && (tier >= Tier::Over || (tier >= Tier::Warm && shared >= (256 << 20))))
+        || (f.budget != 0 && (tier >= Tier::Over || (tier >= Tier::Warm && shared >= (128 << 20))))
 }
 
 fn live_tick(at_once: bool, periodic: bool, tiered: bool, said: &mut Said) {

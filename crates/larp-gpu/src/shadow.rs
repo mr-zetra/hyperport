@@ -216,6 +216,8 @@ struct Lines {
     /// By line: the buffer from that line to the heap's end. Made at the
     /// first view that needs the line and kept while the copy stands.
     made: Mutex<Vec<(u64, ID3D12Resource)>>,
+    #[allow(dead_code)]
+    reclaim: Option<crate::residency_priority::ReclaimHandle>,
 }
 
 /// What a copy in the card's memory ([`cards`]) has beside the buffer
@@ -2991,7 +2993,8 @@ impl Shadow {
         *shadow.watched.get_mut() = NOT_WATCHED;
         shadow.owned = true;
         shadow.fed = true;
-        shadow.lines = Some(Lines { heap, bytes: size, made: Mutex::new(Vec::new()), mapped });
+        let reclaim = crate::residency_priority::register_reclaimable_heap(&heap, size);
+        shadow.lines = Some(Lines { heap, bytes: size, made: Mutex::new(Vec::new()), mapped, reclaim });
         Some(shadow)
     }
 
@@ -7509,6 +7512,7 @@ fn heap_window_buffer(start: u64, len: u64) -> Option<(ID3D12Resource, *mut u8, 
         made: Mutex::new(Vec::new()),
         // Not the fed heap: never written in place by `LARP_HEAP_DIRECT`.
         mapped: 0,
+        reclaim: None,
     };
     Some((buffer, data.cast::<u8>(), Some(lines)))
 }

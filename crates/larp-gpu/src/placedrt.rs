@@ -86,8 +86,8 @@ const INIT_US_MAX: usize = 4;
 
 pub(crate) struct Placed {
     pub(crate) texture: ID3D12Resource,
-    #[allow(dead_code)]
     pub(crate) heap: ID3D12Heap,
+    pub(crate) bytes: u64,
 }
 
 pub(crate) fn make(
@@ -188,7 +188,8 @@ fn place(
     // SAFETY: attach heap lifetime to texture COM object.
     unsafe { texture.SetPrivateDataInterface(&HOLD, &heap) }
         .map_err(refused("SetPrivateDataInterface"))?;
-    Ok(Placed { texture, heap })
+    let bytes = unsafe { heap.GetDesc() }.SizeInBytes;
+    Ok(Placed { texture, heap, bytes })
 }
 
 const RTV_SLOTS: u32 = 16;

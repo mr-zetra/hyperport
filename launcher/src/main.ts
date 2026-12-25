@@ -278,7 +278,7 @@ let modProgress: { id: string; message: string; bytes: number; total: number | n
 type ReleaseCategory = 'new' | 'improved' | 'changed' | 'fixed'
 type ReleaseFilter = 'all' | ReleaseCategory
 
-let selectedReleaseId = 'v0.4.6'
+let selectedReleaseId = 'v0.4.7'
 let releaseFilter: ReleaseFilter = 'all'
 let creditsSubTab: 'credits' | 'licenses' = 'credits'
 let githubStats: GithubCommunityStats | null = null
@@ -5578,18 +5578,18 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
  * ============================================================================ */
 
 const BUILTIN_WHATS_NEW = {
-  version: '0.4.6',
+  version: '0.4.7',
   launcherNotes: [
-    'Hyperport v0.4.6 — Universal GPU & CPU Coverage + v0.4.5 Memory/CPU Upgrades: Extended standalone RT heap placement (placedrt) across all NVIDIA GTX/RTX, AMD Radeon, and Intel Arc/Xe/UHD adapters, fixed AMD CPU startup baseline advisor checks, unified multi-vendor GPU classification, and updated UPI support (mushi@junio) across Launcher & Portal',
-    'Complete v0.4.5 Foundation: Includes non-blocking WDDM switch isolation (fits_with_switch & on_replaced_pool_freed), <2 GiB free physical RAM guard, 60 ms small-RAM purge tuning, CPU spin/CAS/queue patches, 3x3 HDR NaN recovery, auto-telemetry, and Console search + headroom badges',
+    'Hyperport v0.4.7 — Multi-Pool WDDM Spill Recovery, 4–12 GB VRAM Pacing & FSR/Readback Sync: Eliminated post-switch 4–6 FPS WDDM shared-memory lockups by recovering AliasPool, Textures, placedrt, and FedHeap together, switched D3D12MA to 16/32 MiB blocks below 13 GiB, accelerated DXCache trimming below 3 GiB free RAM, flushed FSR barriers before dispatch, and upgraded readbacks to enhanced copy barriers',
+    'Complete v0.4.6 Foundation: Includes universal GTX/RTX/Radeon/Arc placedrt coverage, Intel & AMD x64 CPU advisor support, UPI (mushi@junio) Portal integration, non-blocking switch isolation, <2 GiB RAM guard, CPU spin/CAS/WaitOnAddress patches, and 3x3 HDR NaN recovery',
   ],
   clientNotes: [
-    'Universal Adapter Coverage (NVIDIA / AMD / Intel): Activated placedrt across all supported NVIDIA GTX/RTX (10/16/20/30/40/50), AMD Radeon (Polaris/Vega/RDNA 1-4), and Intel (Arc/Iris Xe/UHD) D3D12 GPUs, aligned adapter classification in launcher & overlay advisor, and fixed Intel+AMD CPU baseline validation in Hyperport startup advisor',
-    'Memory, Switch & CPU Pacing Upgrades: Non-blocking fits_with_switch & on_replaced_pool_freed recovery, cardmem emergency reclaim, <2 GiB physical free RAM tightening, verified CPU spin/CAS/WaitOnAddress optimizations, and 3x3 finite neighbor HDR NaN recovery',
+    'All-Pool WDDM Recovery & Tighter 4–12 GB VRAM Footprints: Tracks live AliasPool, committed Textures, placedrt heaps, and FedHeap safely for batch Evict + EnqueueMakeResident recovery on drained queues, flushes cold mips down to 0 during spill recovery, pauses texheap growth under >=192 MiB shared spill, and uses 16/32 MiB D3D12MA blocks on 4–12 GB GPUs',
+    'FSR Barrier Flush, Enhanced Readbacks & FG Telemetry: Flushes queued HostList transitions ahead of FidelityFX Dispatch, replaces legacy UAV readback barriers with around_buffer_reads enhanced barriers, accelerates DXCache trimming below 3 GiB free RAM, and adds fg_lock_ms / fg_submit_ms / fg_present_ms hitch reporting',
   ],
   fixes: [
-    'Removed NVIDIA <= 8 GiB / Blackwell-only gate on placedrt so RTX 20/30/40/50 (10-24+ GB), GTX, AMD Radeon, and Intel Arc/Xe/UHD GPUs all get standalone RT heap commit savings',
-    'Fixed startup advisor flagging AMD CPUs as non-Intel and expanded GPU family recognition across GTX 9/10/16, RTX 20/30/40/50, RX 400-9000/Vega, and Intel Arc/Iris Xe/UHD',
+    'Fixed permanent 4–6 FPS (80–278 ms GPU wait) lockup after live upscaler / Frame Generation switching on 6–8 GB GPUs when WDDM pushed active every-frame heaps into shared memory',
+    'Fixed missing pending-barrier flush before FidelityFX FSR dispatch and replaced legacy UAV readback barriers with scoped COPY_SOURCE enhanced barriers across NVIDIA, AMD, and Intel GPUs',
   ],
   contributors: ['Zetra (mr-zetra) — Creator, Architecture, Integration, Build & Verification'],
 }
@@ -5613,10 +5613,19 @@ interface ReleaseTimelineItem {
 
 const RELEASE_TIMELINE: ReleaseTimelineItem[] = [
   {
+    id: 'v0.4.7',
+    version: '0.4.7',
+    group: '0.4',
+    latest: true,
+    entries: [
+      { area: 'All-Pool WDDM Spill Recovery & 4–12 GB VRAM Optimization', category: 'fixed', text: 'Tracked all live every-frame `HIGH`-priority heaps and targets (`AliasPool`, committed `Textures`, standalone `placedrt` heaps, and `FedHeap`) for COM-safe batch `Evict` + `EnqueueMakeResident` recovery on drained queues, added `trim_cold_for_spill` zero-floor mip flushing, paused `texheap` block growth during active shared-memory spills (`>= 192 MiB`), and switched D3D12MA pools to `16 MiB` (`< 9 GiB`) / `32 MiB` (`9–13 GiB`) top blocks to eliminate post-switch `4–6 FPS` lockups.' },
+      { area: 'Host RAM Trim, FSR Barrier Flush & Enhanced Readback Sync', category: 'improved', text: 'Lowered NVIDIA DXCache retrim threshold to `3 GiB` free RAM (`25 s` cooldown), flushed queued `HostList` resource barriers ahead of `ffxDispatch` in `fsr.rs`, replaced legacy UAV readback barriers with scoped `ACCESS_COPY_SOURCE` enhanced barriers (`around_buffer_reads`), and added `fg_lock_ms` / `fg_submit_ms` / `fg_present_ms` hitch telemetry in `dlssfg.rs` & `host.rs`.' },
+    ],
+  },
+  {
     id: 'v0.4.6',
     version: '0.4.6',
     group: '0.4',
-    latest: true,
     entries: [
       { area: 'Universal GPU & CPU Hardware Support (NVIDIA / AMD / Intel)', category: 'fixed', text: 'Removed NVIDIA `<= 8 GiB` / Blackwell-only gating in `placedrt` so **NVIDIA GTX 900/10/16 & RTX 20/30/40/50**, **AMD Radeon (Polaris, Vega, RDNA 1–4)**, and **Intel Arc / Iris Xe / UHD** adapters all benefit from standalone 64 KiB-aligned RT heaps, fixed `apps/hyperport-runtime::advisor` checking `!cpu.meets_baseline` across both **Intel & AMD x64** CPUs, and unified full multi-vendor GPU classification in `hardware.rs`, `budget.rs`, and `overlay::advisor`.' },
       { area: 'UPI Support & Portal Synchronization', category: 'improved', text: 'Integrated **UPI (`mushi@junio`)** QR & payment links cleanly across Launcher, Portal Website, and documentation, synced all `0.4.6` manifests, and carried forward all `v0.4.5` memory, CPU, and UI upgrades.' },

@@ -3015,6 +3015,31 @@ pub(crate) fn cold_dropped_bytes() -> u64 {
     COLD_DROPPED.load(Relaxed)
 }
 
+/// Aggressive cold-mip trim down to a zero floor during active shared-memory
+/// stalls or live upscaler switches across all VRAM capacities.
+pub(crate) fn trim_cold_for_spill(f: crate::cardmem::Figures) {
+    let _ = f;
+    if kept_bytes() == 0 || kept_cap().is_some() {
+        return;
+    }
+    let mut gone = Vec::with_capacity(COLD_TEXTURES);
+    let Ok(mut guard) = MIPS.try_write() else { return };
+    let Some(m) = guard.as_mut() else { return };
+    let bytes = m.store.take_cold(
+        crate::frame::current(),
+        0,
+        COLD_BYTES_OVER,
+        |at| crate::host::long_ago(at, 500, 15),
+        &mut gone,
+    );
+    if bytes != 0 {
+        sync_kept_bytes(m);
+        COLD_DROPPED.fetch_add(bytes, Relaxed);
+    }
+    drop(guard);
+    drop(gone);
+}
+
 pub(crate) fn trim_cold(f: crate::cardmem::Figures) {
     let shared_pressure = crate::cardmem::shared_used() >= (256 << 20);
     let over = f.over_budget() || shared_pressure;

@@ -3530,7 +3530,12 @@ pub(crate) const HITCH_PSO_WAIT: usize = 9;
 /// Aggregate CPU residency fence waits, charged to the frame where each completes.
 pub(crate) const HITCH_RESIDENCY: usize = 10;
 pub(crate) const HITCH_ADAPTIVE_WAIT: usize = 11;
-static HITCH_US: [std::sync::atomic::AtomicU64; 12] = [const { std::sync::atomic::AtomicU64::new(0) }; 12];
+pub(crate) const HITCH_FG_LOCK: usize = 12;
+pub(crate) const HITCH_FG_SUBMIT: usize = 13;
+pub(crate) const HITCH_FG_PRESENT: usize = 14;
+const HITCH_SLOTS: usize = HITCH_FG_PRESENT + 1;
+static HITCH_US: [std::sync::atomic::AtomicU64; HITCH_SLOTS] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; HITCH_SLOTS];
 static HITCH_DRAWN_PREV: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static HITCH_CARD_COPIES_PREV: AtomicU64 = AtomicU64::new(0);
 static HITCH_CARD_BARRIERS_PREV: AtomicU64 = AtomicU64::new(0);
@@ -3555,6 +3560,14 @@ pub(crate) fn note_hitch_us(slot: usize, us: u64) {
     if us > 0 {
         HITCH_US[slot].fetch_add(us, Ordering::Relaxed);
     }
+}
+
+#[inline]
+pub(crate) fn time_hitch<T>(slot: usize, run: impl FnOnce() -> T) -> T {
+    let t0 = std::time::Instant::now();
+    let out = run();
+    note_hitch_us(slot, t0.elapsed().as_micros() as u64);
+    out
 }
 
 fn hitch_threshold_us() -> u64 {
@@ -22180,6 +22193,9 @@ impl Meter {
                     heapfeed_ms = format_args!("{:.1}", h_us[HITCH_HEAPFEED] as f64 / 1e3),
                     pso_wait_ms = format_args!("{:.1}", h_us[HITCH_PSO_WAIT] as f64 / 1e3),
                     residency_ms = format_args!("{:.1}", h_us[HITCH_RESIDENCY] as f64 / 1e3),
+                    fg_lock_ms = (h_us[HITCH_FG_LOCK] != 0).then(|| format!("{:.1}", h_us[HITCH_FG_LOCK] as f64 / 1e3)),
+                    fg_submit_ms = (h_us[HITCH_FG_SUBMIT] != 0).then(|| format!("{:.1}", h_us[HITCH_FG_SUBMIT] as f64 / 1e3)),
+                    fg_present_ms = (h_us[HITCH_FG_PRESENT] != 0).then(|| format!("{:.1}", h_us[HITCH_FG_PRESENT] as f64 / 1e3)),
                     copies_ms = format_args!("{:.1}", copies[0] as f64 / 1e3),
                     copies_mb = format_args!("{:.2}", copies[1] as f64 / 1e6),
                     copyback_ms = format_args!("{:.1}", back[0] as f64 / 1e3),
