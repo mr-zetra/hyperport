@@ -160,8 +160,9 @@ pub(crate) fn watch_adapter(adapter: &Option<windows::Win32::Graphics::Dxgi::IDX
     });
 }
 
-/// Immediately releases empty GPU heaps, spill caches, and cold mips during an
-/// upscaler or frame generator switch to keep transient VRAM spikes minimal.
+/// Releases empty GPU heaps and spill caches during an upscaler or frame
+/// generator switch, and trims cold mips synchronously only when over target
+/// or actively spilling into WDDM shared memory.
 pub(crate) fn trim_now_for_switch() {
     if !on() {
         return;
@@ -171,7 +172,7 @@ pub(crate) fn trim_now_for_switch() {
     live.release_empty_heaps(Tier::Over);
     let _ = crate::cardmem::trim_spill_caches();
     if let Some(f) = figures_readonly(true)
-        && (f.used >= f.target() / 5 * 4 || crate::cardmem::shared_used() >= (256 << 20))
+        && (f.used > f.target() || crate::cardmem::shared_used() >= (512 << 20))
     {
         crate::mips::trim_cold_for_spill(f);
     }

@@ -790,15 +790,18 @@ fn burst_threshold(started: usize, helpers: usize, parallelism: usize, topology_
     })
 }
 
-/// Opt in to matching the list translators on busy CPUs (@marquezinii, #1276).
-/// Unset and unknown values keep normal priority without reading translator settings.
+/// Run background decompression slightly below normal priority by default so
+/// city-driving world streaming does not starve title render/submit threads.
+/// Opt in to matching list translators via `LARP_DSTORAGE_PRIORITY=match|above|1|on`,
+/// or force `0` / `normal` for normal priority.
 #[cfg(any(windows, test))]
 fn worker_priority(asked: Option<&str>, translators: impl FnOnce() -> i32) -> i32 {
     let opt_in = ["match", "above", "1", "on"];
-    if asked.map(str::trim).is_some_and(|v| opt_in.iter().any(|s| v.eq_ignore_ascii_case(s))) {
-        translators().max(0)
-    } else {
-        0
+    let normal = ["0", "normal"];
+    match asked.map(str::trim) {
+        Some(v) if opt_in.iter().any(|s| v.eq_ignore_ascii_case(s)) => translators().max(0),
+        Some(v) if normal.iter().any(|s| v.eq_ignore_ascii_case(s)) => 0,
+        _ => -1,
     }
 }
 
@@ -2597,8 +2600,11 @@ mod queue_tests {
     use super::*;
 
     #[test]
-    fn worker_priority_defaults_to_normal() {
-        for asked in [None, Some("normal"), Some("0"), Some("off"), Some(""), Some("unknown")] {
+    fn worker_priority_defaults_to_below_normal_and_honors_normal_override() {
+        for asked in [None, Some("off"), Some(""), Some("unknown")] {
+            assert_eq!(worker_priority(asked, || panic!("no opt-in")), -1);
+        }
+        for asked in [Some("normal"), Some("0"), Some("NORMAL")] {
             assert_eq!(worker_priority(asked, || panic!("no opt-in")), 0);
         }
     }

@@ -242,6 +242,8 @@ pub struct Config {
     #[serde(default)]
     pub migrated_v020_main: bool,
     #[serde(default)]
+    pub migrated_v050_fps60: bool,
+    #[serde(default)]
     pub prepared_runtime_stamp: String,
     #[serde(default)]
     pub auto_setup_done: bool,
@@ -259,6 +261,7 @@ impl Default for Config {
             server_url: default_server_url(),
             telemetry_opt_in: true,
             migrated_v020_main: true,
+            migrated_v050_fps60: true,
             prepared_runtime_stamp: String::new(),
             auto_setup_done: false,
         }
@@ -565,20 +568,30 @@ pub fn is_launcher_exe(path: &Path) -> bool {
 }
 
 /// Automatically select the bundled `shader-replace` directory next to the
-/// launcher or runtime executable when unset or missing.
+/// launcher or runtime executable when unset, missing, or pointing at an older install folder.
 pub fn resolve_default_shader_replace(paths: &mut Paths, beside: Option<&Path>) -> bool {
-    if !paths.shader_replace.as_os_str().is_empty() && paths.shader_replace.is_dir() {
-        return false;
-    }
-    let candidates = [
+    let preferred = [
         beside.map(|d| d.join("shader-replace")),
         paths.larp_exe.parent().map(|d| d.join("shader-replace")),
-    ];
-    for candidate in candidates.into_iter().flatten() {
-        if candidate.is_dir() {
-            paths.shader_replace = candidate;
-            return true;
-        }
+    ]
+    .into_iter()
+    .flatten()
+    .find(|p| p.is_dir());
+
+    let points_to_bundled = paths.shader_replace.as_os_str().is_empty()
+        || !paths.shader_replace.is_dir()
+        || paths
+            .shader_replace
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case("shader-replace"));
+
+    if let Some(found) = preferred
+        && points_to_bundled
+        && paths.shader_replace != found
+    {
+        paths.shader_replace = found;
+        return true;
     }
     false
 }

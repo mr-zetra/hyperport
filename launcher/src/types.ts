@@ -92,6 +92,7 @@ export interface Config {
   updateChannel: UpdateChannel
   preparedRuntimeStamp: string
   autoSetupDone?: boolean
+  migratedV050Fps60?: boolean
   serverEnv: ServerEnv
   serverUrl: string
   telemetryOptIn: boolean

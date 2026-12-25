@@ -279,7 +279,7 @@ let modProgress: { id: string; message: string; bytes: number; total: number | n
 type ReleaseCategory = 'new' | 'improved' | 'changed' | 'fixed'
 type ReleaseFilter = 'all' | ReleaseCategory
 
-let selectedReleaseId = 'v0.4.9'
+let selectedReleaseId = 'v0.5.0'
 let releaseFilter: ReleaseFilter = 'all'
 let creditsSubTab: 'credits' | 'licenses' = 'credits'
 let githubStats: GithubCommunityStats | null = null
@@ -3465,6 +3465,7 @@ function createLogRowElement(line: StoredLogLine): HTMLDivElement {
       (!/\b(?:info|debug|trace|warn)\b/i.test(lower) && /error|fail|crash|exception/.test(lower)))
   const isWarn = line.source === 'stderr' && !isRealErr && /\bwarn(?:ing)?\b/i.test(lower)
   row.dataset.source = line.source === 'stderr' ? (isRealErr ? 'stderr' : 'stdout') : line.source
+  row.dataset.level = isRealErr ? 'err' : isWarn ? 'warn' : 'info'
 
   const time = document.createElement('span')
   time.className = 'log-time'
@@ -4380,6 +4381,15 @@ async function launchProcess(kind: ProcessKind, skipShaderAutoGate = false): Pro
       }
       if (!config.autoSetupDone) {
         await autoApplyInitialSetup()
+      } else if (!config.migratedV050Fps60) {
+        const cap = Number(values.frame_rate)
+        if (!values.frame_rate || values.frame_rate === 'default' || (Number.isFinite(cap) && cap > 0 && cap <= 30)) {
+          pendingSettingWrites.frame_rate = '60'
+          values.frame_rate = '60'
+          await flushSettingWrites().catch(() => undefined)
+        }
+        config.migratedV050Fps60 = true
+        await saveConfig().catch(() => undefined)
       }
     }
 
@@ -4910,6 +4920,13 @@ async function autoApplyInitialSetup(): Promise<void> {
   if (setupChecks.some(c => c.id === 'rebar' && c.status === 'ok')) {
     config.launch.resizableBar = 'on'
   }
+  const currentCap = Number(values.frame_rate)
+  if (!values.frame_rate || values.frame_rate === 'default' || (Number.isFinite(currentCap) && currentCap > 0 && currentCap <= 30)) {
+    pendingSettingWrites.frame_rate = '60'
+    values.frame_rate = '60'
+    await flushSettingWrites().catch(() => undefined)
+  }
+  config.migratedV050Fps60 = true
   // Never silently override the user's chosen console profile / texture preset during auto-setup.
   const fixable = setupChecks.filter(c => c.status !== 'ok' && isBulkSetupFix(c) && c.id !== 'preset')
   for (const check of fixable) {
@@ -5624,18 +5641,18 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
  * ============================================================================ */
 
 const BUILTIN_WHATS_NEW = {
-  version: '0.4.9',
+  version: '0.5.0',
   launcherNotes: [
-    'Hyperport v0.4.9 — Non-Blocking Residency Recovery, Physical-RAM Pager Caps & Copy-Slab Budget Gating: Eliminates synchronous queue-drain & Evict/MakeResident frame hitches, enforces physical RAM + commit headroom on <=16 GiB PCs, fixes pre-adapter copy-slab budget latching, accelerates DXCache working-set trimming below 2 GiB free RAM, and updates the 1-click preset to 60 FPS + auto-ReBAR',
-    'Complete v0.4.8 Foundation: Includes lazy SEC_RESERVE commit, aux list caps, full-pool spill recovery, WDDM batching, OM dedup, multi-vendor GPU support (GTX/RTX/Radeon/Arc), and Startup Rules 1–9',
+    'Hyperport v0.5.0 — CPU/Subrender Throughput, 4–16 GB VRAM/RAM Tier Scaling, Switch Freeze Elimination & Frame Cap Migration: Eliminates up to 8 synchronous VRAM trim storms on upscaler switches, builds XeSS PSOs at context creation, enables subrender skip-yield/wave-boost/targeted-wake by default, isolates DirectStorage decompression priority, and upgrades legacy Series S 30 FPS defaults to 60 FPS on first launch',
+    'Complete UPI Integration & Launcher Polish: Serves `/upi_qr.jpeg` cleanly on the portal server, bundles `docs/upi_qr.jpeg` in releases and updater allowlists, auto-rebinds bundled `shader-replace` across install folders, deduplicates active log exports, eliminates auto-report 429 races, and restores distinct amber/red console severity colors',
   ],
   clientNotes: [
-    'Frame Hitch Elimination, Dynamic Copy-Slab Gating & Physical RAM Protection: Switched residency recovery (poolheap::repromote_live_heaps) to non-blocking SetResidencyPriority + cold spill trimming without blocking submission drains, subtracted settled waits from pre_prep_ms telemetry, fixed LARP_COPY_SLAB_BUDGET latching before DXGI budget initialization on 4–8 GB cards, enforced commit.min(physical) WarmPool caps + low_ram elastic growth clamp on <=16 GiB RAM PCs, and raised acute DXCache trim throughput (<2 GiB free)',
-    'Advisor Accuracy & Multi-Vendor CI Hygiene: Fixed false Neural Rendering warnings in overlay::advisor when NR is inactive (using epoch/reserve_active and live alert fix updates), and routed fsr4model/igdext/nvapi_cvv cleanly through crate::vendor policy helpers',
+    'CPU, Subrender & Switch Latency Overhaul: Flipped `LARP_SUBRENDER_SKIP_YIELD`, `LARP_SUBRENDER_WAVE_BOOST`, and `LARP_SUBRENDER_TARGETED_WAKE` to default ON, demoted background DirectStorage decompression to `BELOW_NORMAL` priority so city streaming stops starving render/recording threads, skipped redundant `LARP_SEND_AS_PREPARED` splits on <=12T CPUs, subtracted synchronous `prep`/`settle` waits accurately in `Host::submit`, and built XeSS pipelines synchronously during `create()` instead of mid-frame',
+    'Memory & Multi-GPU Scalability (4–16 GB VRAM / 8–32 GB RAM): Enabled `AliasPool` sharing up to 17 GiB DXGI budget (12–16 GB GPUs), added whole-resource `R11G11B10` intermediate isolation fallback in `poolheap`, gated `copyheaps` packing for all `tight_budget()` GPUs, added physical-RAM hysteresis to `CommitPressure` (fixing pagefile growth masking low RAM on 16 GB PCs), moved `ownedslab::SHARED` onto 4–8 MiB slot reuse + idle sweeps, tightened `Upload/ReadBack/Shared` PC heap sizes (`32 MiB`) and `sparse` pressure unmap (`<=500 ms`), halved `mips::STAGED_MAX` under `CommitPressure::Tight`, scaled `kept_limit` for 4–6 GB GPUs, cleared retained Streamline FG buffers when tight/over-budget, and expanded `vendor::translation_supported` + `advisor` Maxwell GM200 PCI detection across GTX/RTX/Radeon/Arc GPUs',
   ],
   fixes: [
-    'Fixed multi-hundred-millisecond synchronous pipeline drains during shared-memory residency recovery, inflated copies_owned_mb from pre-adapter LARP_COPY_SLAB_BUDGET latching, and WarmPool keeping 512 MiB on 16 GiB RAM PCs with large pagefiles',
-    'Fixed false "Turn off Neural Rendering" advisor banner when NR is off, updated recommended launcher preset from 30 FPS to 60 FPS with auto-ReBAR on verified hardware, and resolved vendor::tests::only_vendor_module_selects_host_policy CI failure',
+    'Fixed multi-second upscaler switch freezes (`trim_now_for_switch` storms + un-subtracted `Host::submit` settle/prep times + non-blocking async wakeups), fixed Pagefile growth hiding low-RAM `CommitPressure::Tight` on 16 GB PCs, fixed `ownedslab::SHARED` 16 MiB leak/pinning, and prevented Streamline FG from retaining stale buffers over tight VRAM budgets during DLSS -> FSR switches',
+    'Fixed legacy `autoSetupDone: true` profiles staying silently capped at 30 FPS on Series S, fixed `hyperport-server` 404/fallback on `/upi_qr.jpeg`, fixed duplicate active console sections in `Download Logs` and `hp-auto-report` 429 races, and fixed `BUILD_ID` stamping (`0.5.0`) + `docs/upi_qr.jpeg` release packaging',
   ],
   contributors: ['Zetra (mr-zetra) — Creator, Architecture, Integration, Build & Verification'],
 }
@@ -5659,10 +5676,20 @@ interface ReleaseTimelineItem {
 
 const RELEASE_TIMELINE: ReleaseTimelineItem[] = [
   {
+    id: 'v0.5.0',
+    version: '0.5.0',
+    group: '0.5',
+    latest: true,
+    entries: [
+      { area: 'CPU, Subrender & Upscaler Switch Latency', category: 'improved', text: 'Enabled `LARP_SUBRENDER_SKIP_YIELD`, `LARP_SUBRENDER_WAVE_BOOST`, and `LARP_SUBRENDER_TARGETED_WAKE` by default, isolated DirectStorage background workers (`BELOW_NORMAL`), disabled wasteful multi-group `sendprep` splits on `<= 12T` CPUs, subtracted `settle` wait durations in `Host::submit`, replaced `trim_now_for_switch` storms with async `trim::wake()`, and prebuilt XeSS PSOs during context creation.' },
+      { area: '4–16 GB VRAM, Copy-Slab & Physical-RAM Scalability', category: 'fixed', text: 'Fixed `CommitPressure` missing low physical RAM behind Windows pagefile expansion, enabled `AliasPool` sharing up to `17 GiB` (`12–16 GB` GPUs), moved `ownedslab::SHARED` onto slot-reusing `4–8 MiB` swept heaps, enabled `copyheaps` packing for `tight_budget()` GPUs, shrank `PC` heaps to `32 MiB`, lowered `LARP_BURY_LAG` to `12`, tightened `kept_limit` (`48–128 MiB` on 4–6 GB GPUs) and `staged_cap()`, dropped retained Streamline FG buffers when VRAM is tight/over-budget, and added intermediate `whole: [R11G11B10]` alias isolation fallback.' },
+      { area: 'Multi-Vendor GPUs, Launcher Sync & UPI Packaging', category: 'fixed', text: 'Added GTX/TITAN & Intel `translation_supported` recognition, fixed Maxwell GM200 PCI detection (`GTX 980 Ti` / `TITAN X`), surfaced `Pool::FedHeap` accurately in F9 VRAM breakdown, migrated legacy 30 FPS defaults to `60 FPS`, auto-rebound `shader-replace` across install moves, embedded `/upi_qr.jpeg` in `hyperport-server` and `docs/upi_qr.jpeg` in releases, fixed Console `WRN`/`ERR` highlight levels + duplicate log exports + auto-report 429 races, and stamped `HYPERPORT_BUILD_ID` (`0.5.0`).' },
+    ],
+  },
+  {
     id: 'v0.4.9',
     version: '0.4.9',
     group: '0.4',
-    latest: true,
     entries: [
       { area: 'Hitch Elimination & Non-Blocking Residency Recovery', category: 'fixed', text: 'Replaced blocking queue-draining `Evict` + `EnqueueMakeResident` stalls in `repromote_live_heaps` with non-blocking `SetResidencyPriority(HIGH)` + cold spill cache trimming without `self.settle()` submission stalls, and separated settled wait time from `pre_prep_ms` hitch telemetry.' },
       { area: 'Physical RAM, Commit & Copy-Slab VRAM Gating', category: 'improved', text: 'Fixed `LARP_COPY_SLAB_BUDGET` latching `false` before DXGI adapter figures initialized (curbing `805 MiB+` owned copy growth on 4–8 GB GPUs) with faster `4 s` tight-VRAM sweeps, enforced `commit.min(physical)` `WarmPool` headroom caps + `low_ram` elastic growth clamping on `<= 16 GiB` RAM PCs, raised `lowram` physical floor to `3 GiB`, and doubled `ramtrim` DXCache slice budget below `2 GiB` free RAM.' },

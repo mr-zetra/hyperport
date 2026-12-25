@@ -34,6 +34,7 @@ try {
     $IncludeDirs = @(
         "shader-replace",
         "licenses",
+        "docs",
         "configuration"
     )
 

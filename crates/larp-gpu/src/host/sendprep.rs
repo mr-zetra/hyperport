@@ -69,7 +69,14 @@ fn mode() -> u8 {
         let m = match std::env::var("LARP_SEND_AS_PREPARED").unwrap_or_default().trim().to_ascii_lowercase().as_str() {
             "0" | "off" => OFF,
             "report" => REPORT,
-            _ => LIVE,
+            "1" | "on" | "true" => LIVE,
+            _ => {
+                if crate::host::effective_frame_threads() <= 12 {
+                    OFF
+                } else {
+                    LIVE
+                }
+            }
         };
         if m != OFF {
             FIRST_FRAME.store(crate::frame::current(), Relaxed);

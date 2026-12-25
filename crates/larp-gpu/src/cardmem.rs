@@ -1173,10 +1173,9 @@ fn placement_room() -> u64 {
 }
 
 /// Whether the host copies of the title's alias pool share memory as the
-/// title's resources share pages (`crate::poolheap`): on a card whose
-/// budget is under [`SHARE_UNDER`]. Sharing saves memory and nothing else,
-/// so a card with room keeps a host copy of its own for each resource.
-/// `LARP_ALIAS_SHARE=1` or `0` says it for the run, whatever the card.
+/// title's resources share pages (`crate::poolheap`): on cards with budget under
+/// [`ALIAS_SHARE_UNDER`] (~16 GB cards and below), saving ~650 MB VRAM on
+/// 12–16 GB GPUs as well as 4–8 GB GPUs. `LARP_ALIAS_SHARE=1` or `0` overrides.
 pub(crate) fn share_pool() -> bool {
     static ASKED: std::sync::LazyLock<Option<bool>> =
         std::sync::LazyLock::new(|| match std::env::var("LARP_ALIAS_SHARE").as_deref() {
@@ -1184,31 +1183,36 @@ pub(crate) fn share_pool() -> bool {
             Ok("0") => Some(false),
             _ => None,
         });
-    // By the first usable figures, and then for the run: the budget
-    // moves while the title runs, and a pool laid out is not taken apart.
     static BY_BUDGET: OnceLock<bool> = OnceLock::new();
-    ASKED.unwrap_or_else(|| cached_tight_budget(&BY_BUDGET, figures))
+    ASKED.unwrap_or_else(|| cached_under(&BY_BUDGET, figures, ALIAS_SHARE_UNDER))
 }
 
-/// Whether the card's budget is under [`SHARE_UNDER`] (e.g. 8 GB GPUs),
+/// Whether the card's budget is under [`SHARE_UNDER`] (4–8 GB GPUs),
 /// independent of `LARP_ALIAS_SHARE`: used to pick smaller streamed-texture
-/// pool blocks to curb heap slack and WDDM paging near the VRAM budget.
+/// pool blocks and tighter headroom guards to curb WDDM paging.
 pub(crate) fn tight_budget() -> bool {
     static TIGHT: OnceLock<bool> = OnceLock::new();
     cached_tight_budget(&TIGHT, figures)
 }
 
 fn cached_tight_budget(cache: &OnceLock<bool>, sample: impl FnOnce() -> Option<Figures>) -> bool {
+    cached_under(cache, sample, SHARE_UNDER)
+}
+
+fn cached_under(
+    cache: &OnceLock<bool>,
+    sample: impl FnOnce() -> Option<Figures>,
+    limit: u64,
+) -> bool {
     match cache.get() {
-        Some(&tight) => tight,
-        None => pressure_figures(sample()).is_some_and(|f| *cache.get_or_init(|| f.budget < SHARE_UNDER)),
+        Some(&under) => under,
+        None => pressure_figures(sample()).is_some_and(|f| *cache.get_or_init(|| f.budget < limit)),
     }
 }
 
-/// The budget under which the alias pool's host copies share memory
-/// ([`share_pool`]): as a Series S, with a host copy each, the layer held
-/// 9.4 to 9.7 GB on the card. (The system's budget is under the card's
-/// size: a card of 10 GB has about 9.)
+/// Cards under 17 GiB DXGI budget (4–16 GB GPUs) share alias pool memory.
+const ALIAS_SHARE_UNDER: u64 = 17 << 30;
+/// Cards under 10 GiB DXGI budget (4–8 GB GPUs) use tight pool/slab sizing.
 const SHARE_UNDER: u64 = 10 << 30;
 
 // What was given up and what went past the target, since the last line.

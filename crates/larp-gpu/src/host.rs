@@ -17216,13 +17216,14 @@ impl Host {
         } else if now_ms() > SWEPT.load(Ordering::Relaxed) + SWEEP_SETTLE_MS {
             // With the present sent ahead nothing else brings a moment
             // with nothing in the air: one is made for the sweep.
-            #[cfg(feature = "diagnostics")]
-            let waiting = std::time::Instant::now();
+            let settle_t0 = std::time::Instant::now();
             self.settle(&mut submitted, WHY_SYNC);
+            let elapsed_us = settle_t0.elapsed().as_micros() as u64;
+            pre_settled_us += elapsed_us;
             #[cfg(feature = "diagnostics")]
             {
                 READ_SETTLES[6].fetch_add(1, Ordering::Relaxed);
-                READ_SETTLES[7].fetch_add(waiting.elapsed().as_micros() as u64, Ordering::Relaxed);
+                READ_SETTLES[7].fetch_add(elapsed_us, Ordering::Relaxed);
             }
             sweep();
             SWEPT.store(now_ms(), Ordering::Relaxed);
@@ -17959,7 +17960,7 @@ impl Host {
         crate::cardzones::layers_unread();
         FINISHED.store(this_submission, Ordering::Release);
         let gpu = prepared.elapsed();
-        let prep_us = (prepared - started).as_micros() as u64;
+        let prep_us = (prepared - started).saturating_sub(settled).as_micros() as u64;
         let gpu_us = gpu.as_micros() as u64;
         SUBMISSION_US[0].fetch_add(prep_us, Ordering::Relaxed);
         SUBMISSION_US[1].fetch_add(gpu_us, Ordering::Relaxed);

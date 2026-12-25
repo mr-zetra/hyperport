@@ -476,8 +476,10 @@ pub(crate) fn create(desc: *const u8) -> (Context, u32) {
     // before the title's first frame needs them.
     let predicted = init_flags(flags, flags & FFX_AUTO_EXPOSURE == 0);
     let started = std::time::Instant::now();
+    // Build XeSS pipelines synchronously during upscaler context creation so
+    // the first gameplay dispatch does not stall the render thread.
     // SAFETY: a context the runtime made, no pipeline library.
-    let built = unsafe { (api.build)(handle, std::ptr::null_mut(), false, predicted) };
+    let built = unsafe { (api.build)(handle, std::ptr::null_mut(), true, predicted) };
     tracing::info!(
         flags = format_args!("{flags:#x}"),
         max_render = format_args!("{}x{}", max_render[0], max_render[1]),
@@ -602,7 +604,7 @@ pub(crate) fn dispatch(
                     host.log_video_memory(when);
                 }
             };
-            crate::cardmem::trim::trim_now_for_switch();
+            crate::cardmem::trim::wake();
             memory("right before the XeSS context is initialised");
             // SAFETY: a context the runtime made and parameters alive for
             // the call.

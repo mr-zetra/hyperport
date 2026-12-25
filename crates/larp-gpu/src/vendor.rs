@@ -241,8 +241,14 @@ impl HostPolicy {
         Self {
             translator: TranslatorPolicy::resolve(wine, amd && !wine, family, &read),
             translation_supported: match vendor {
-                Vendor::Nvidia => name.split_ascii_whitespace().any(|s| s.eq_ignore_ascii_case("RTX")),
-                Vendor::Amd => matches!(family, GpuFamily::Rdna2 | GpuFamily::Rdna3 | GpuFamily::Rdna4),
+                Vendor::Nvidia => name.split_ascii_whitespace().any(|s| {
+                    s.eq_ignore_ascii_case("RTX")
+                        || s.eq_ignore_ascii_case("GTX")
+                        || s.eq_ignore_ascii_case("TITAN")
+                }),
+                Vendor::Amd => matches!(family, GpuFamily::Rdna2 | GpuFamily::Rdna3 | GpuFamily::Rdna4)
+                    || crate::amdgen::generation(device_id).is_some(),
+                Vendor::Intel => !wine,
                 _ => false,
             },
             vendor,
@@ -1752,7 +1758,11 @@ mod tests {
             ),
             (
                 "copyheaps.rs",
-                "_ => crate::cardmem::share_pool() && crate::vendor::policy().vendor == crate::vendor::Vendor::Amd,",
+                "_ => crate::cardmem::tight_budget()",
+            ),
+            (
+                "copyheaps.rs",
+                "|| (crate::cardmem::share_pool() && crate::vendor::policy().vendor == crate::vendor::Vendor::Amd),",
             ),
             (
                 "host.rs",

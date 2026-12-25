@@ -3710,11 +3710,16 @@ const STAGED_MAX: u64 = 256 << 20;
 static STAGED: AtomicUsize = AtomicUsize::new(0);
 
 fn staged_cap() -> usize {
+    let ceil = match crate::commit_pressure::current() {
+        crate::commit_pressure::CommitPressure::Normal => STAGED_MAX,
+        crate::commit_pressure::CommitPressure::Tight => STAGED_MAX / 2,
+        crate::commit_pressure::CommitPressure::Critical => STAGED_MAX / 4,
+    };
     crate::host::available_physical_ram()
         .into_iter()
         .chain(crate::host::available_commit_headroom())
         .min()
-        .map_or(0, |free| (free / 8).min(STAGED_MAX) as usize)
+        .map_or(0, |free| (free / 8).min(ceil) as usize)
 }
 
 struct Snapshot(Vec<u8>);

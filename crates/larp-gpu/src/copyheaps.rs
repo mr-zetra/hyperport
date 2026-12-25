@@ -164,7 +164,8 @@ fn pack_copies_enabled() -> bool {
     match std::env::var("LARP_PACK_COPIES").ok().as_deref().map(str::trim) {
         Some("1" | "on" | "true" | "yes") => true,
         Some("0" | "off" | "false" | "no") => false,
-        _ => crate::cardmem::share_pool() && crate::vendor::policy().vendor == crate::vendor::Vendor::Amd,
+        _ => crate::cardmem::tight_budget()
+            || (crate::cardmem::share_pool() && crate::vendor::policy().vendor == crate::vendor::Vendor::Amd),
     }
 }
 

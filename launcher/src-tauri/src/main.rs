@@ -767,7 +767,12 @@ fn download_logs_bundle(state: State<'_, Launcher>, console_text: String) -> Rep
 
         let mut bundle = String::new();
         bundle.push_str("=== HYPERPORT LAUNCHER & RUNTIME LOGS ===\r\n");
-        if !console_text.trim().is_empty() {
+        let has_current_log = files.iter().any(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.eq_ignore_ascii_case("launcher.log"))
+        });
+        if !has_current_log && !console_text.trim().is_empty() {
             bundle.push_str("\r\n--- Active Console Output ---\r\n");
             for line in console_text.lines() {
                 bundle.push_str(&sanitize_user_paths(line));

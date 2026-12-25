@@ -2523,10 +2523,13 @@ fn forget_streamline() {
     pause_streamline();
 }
 
-/// A paused frame keeps DLSS-G selected. Switching generators or disabling
-/// generation ends its ownership, even if the last frame was paused.
+/// A paused frame keeps DLSS-G selected when VRAM has headroom. Under tight
+/// VRAM / over-budget pressure, release Streamline FG retained buffers so
+/// switching upscalers (e.g. DLSS -> FSR) does not overshoot the card budget.
 fn retain_when_off(next: Option<Generator>) -> bool {
     next == Some(Generator::Dlss)
+        && crate::cardmem::shared_used() < (512 << 20)
+        && !crate::cardmem::figures().is_some_and(|f| f.over_budget())
 }
 
 /// Streamline's frame generation off, releasing its VRAM when switching away from DLSS-G.

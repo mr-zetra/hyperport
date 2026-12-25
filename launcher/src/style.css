@@ -2284,7 +2284,14 @@ html[dir="rtl"] .link-btn[data-jump-settings="graphics"] > svg {
 }
 
 .log-row[data-source="stderr"] .log-src,
-.log-row[data-source="stderr"] .log-msg {
+.log-row[data-source="stderr"] .log-msg,
+.log-row[data-level="err"] .log-src,
+.log-row[data-level="err"] .log-msg {
+  color: var(--danger);
+}
+
+.log-row[data-level="warn"] .log-src,
+.log-row[data-level="warn"] .log-msg {
   color: var(--warn);
 }
 

@@ -991,7 +991,7 @@ fn allowed_release_entry(raw: &str) -> Option<PathBuf> {
             }
             iter.next().is_none().then_some(clean)
         }
-        ("scripts" | "licenses" | "shaders" | "configuration", Some(_)) => Some(clean),
+        ("scripts" | "licenses" | "docs" | "shaders" | "configuration", Some(_)) => Some(clean),
         _ => None,
     }
 }

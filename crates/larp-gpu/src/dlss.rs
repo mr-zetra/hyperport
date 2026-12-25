@@ -415,7 +415,7 @@ pub fn resetting() {
     if was != asked {
         if was != NOT_TAKEN {
             sanitize::clear();
-            crate::cardmem::trim::trim_now_for_switch();
+            crate::cardmem::trim::wake();
         }
         tracing::info!(
             upscaler = name(upscaler_of(asked)),
@@ -1246,12 +1246,12 @@ pub extern "system" fn create_context(context: *mut *mut c_void, desc: *const u8
     };
     let (fsr, xess, code) = match upscaler {
         FSR => {
-            crate::cardmem::trim::trim_now_for_switch();
+            crate::cardmem::trim::wake();
             let (fsr, code) = crate::fsr::create(desc);
             (Some(fsr), None, code)
         }
         XESS => {
-            crate::cardmem::trim::trim_now_for_switch();
+            crate::cardmem::trim::wake();
             let (xess, code) = crate::xess::create(desc);
             (None, Some(xess), code)
         }
@@ -1298,7 +1298,7 @@ pub extern "system" fn destroy_context(context: *mut *mut c_void, _alloc: *const
     // SAFETY: the title's slot.
     unsafe { context.write(std::ptr::null_mut()) };
     sanitize::clear();
-    crate::cardmem::trim::trim_now_for_switch();
+    crate::cardmem::trim::wake();
     tracing::debug!("upscaler: the title destroyed its FidelityFX context");
     FFX_OK
 }

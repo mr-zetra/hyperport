@@ -4038,11 +4038,11 @@ fn default_off(value: Option<&str>) -> bool {
     value.is_some_and(|v| ["1", "on", "true", "yes"].iter().any(|s| v.trim().eq_ignore_ascii_case(s)))
 }
 
-/// `LARP_SUBRENDER_SKIP_YIELD` (off unless `1`): the `Sleep(0)` at
+/// `LARP_SUBRENDER_SKIP_YIELD` (on unless `0` / `off`): the `Sleep(0)` at
 /// [`TASK_YIELD_RETURN`] returns at once inside a recording task.
 fn subrender_skip_yield_enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| default_off(std::env::var("LARP_SUBRENDER_SKIP_YIELD").ok().as_deref()))
+    *ON.get_or_init(|| default_on(std::env::var("LARP_SUBRENDER_SKIP_YIELD").ok().as_deref()))
 }
 
 /// `LARP_SUBRENDER_DEFER_WAKE` (on unless `0` / `off`): a wave's workers are woken
@@ -4486,7 +4486,7 @@ unsafe fn read_tls_base() -> usize {
 fn light_sync_reset(wait_for_a1: bool) -> u64 {
     static TARGETED: OnceLock<bool> = OnceLock::new();
     let targeted = *TARGETED.get_or_init(|| {
-        let on = default_off(std::env::var("LARP_SUBRENDER_TARGETED_WAKE").ok().as_deref());
+        let on = default_on(std::env::var("LARP_SUBRENDER_TARGETED_WAKE").ok().as_deref());
         tracing::info!(on, "subrender: targeted split wakes (LARP_SUBRENDER_TARGETED_WAKE)");
         on
     });
@@ -6063,7 +6063,7 @@ fn install_lpt_scheduler(blake3_hex: &str, s: &Subrender, base: usize, threads: 
         }
 
         if exec_ok && (want_light_boost || want_rt_boost)
-            && default_off(std::env::var("LARP_SUBRENDER_WAVE_BOOST").ok().as_deref())
+            && default_on(std::env::var("LARP_SUBRENDER_WAVE_BOOST").ok().as_deref())
             && boost_priority() == Some(THREAD_PRIORITY_ABOVE_NORMAL)
         {
             let placed = verify_byte_checks(base, &WORKER_DONE_CHECKS)

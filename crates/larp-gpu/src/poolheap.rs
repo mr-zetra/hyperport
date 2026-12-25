@@ -628,7 +628,7 @@ fn live_alias_heaps() -> Vec<ID3D12Heap> {
 /// restores HIGH residency priority without forcing blocking Evict/MakeResident
 /// queue drains; actual shared-memory GPU stalls trigger `repromote_due`.
 pub(crate) fn on_replaced_pool_freed(_now_ms: u64) {
-    crate::cardmem::trim::trim_now_for_switch();
+    crate::cardmem::trim::wake();
     let heaps = live_alias_heaps();
     if !heaps.is_empty()
         && let Some(host) = crate::host::host()
@@ -734,7 +734,7 @@ fn place(address: usize, desc: &D3D12_RESOURCE_DESC) -> Option<Where> {
             drop(g);
             retired.clear();
             if !switch_trimmed {
-                crate::cardmem::trim::trim_now_for_switch();
+                crate::cardmem::trim::wake();
                 switch_trimmed = true;
             }
             g = state();
@@ -1090,20 +1090,23 @@ fn lay_out_with(
     placement: u64,
     replacing: bool,
 ) -> Result<Layout, Why> {
-    if replacing {
-        crate::cardmem::trim::trim_now_for_switch();
-    }
     let policy = AliasPolicy::current();
     match try_layout(members, range, placement, policy, replacing) {
         Err(Why::NoHeap) if policy.automatic
             && members.range(range.0..range.1)
                 .any(|(_, m)| m.fits(placement, range.1) && policy.own.contains(&m.desc.Format.0)) =>
         {
-            // Retry before publishing any places. Never fall straight to
-            // a committed allocation for *every* member on an 8 GiB card.
-            tracing::warn!("alias pool: retrying without automatic R11G11B10 isolation");
-            let fallback = AliasPolicy { own: Vec::new(), automatic: false, ..policy.clone() };
-            try_layout(members, range, placement, &fallback, replacing)
+            // Degrade first to whole-resource overlap isolation for R11G11B10
+            // before dropping automatic isolation entirely on an 8 GiB card.
+            let whole_first = AliasPolicy { own: Vec::new(), whole: policy.own.clone(), automatic: false, ..policy.clone() };
+            match try_layout(members, range, placement, &whole_first, replacing) {
+                Err(Why::NoHeap) => {
+                    tracing::warn!("alias pool: retrying without automatic R11G11B10 isolation");
+                    let fallback = AliasPolicy { own: Vec::new(), whole: Vec::new(), automatic: false, ..policy.clone() };
+                    try_layout(members, range, placement, &fallback, replacing)
+                }
+                result => result,
+            }
         }
         result => result,
     }

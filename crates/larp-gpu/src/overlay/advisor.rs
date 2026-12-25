@@ -609,8 +609,8 @@ fn current_fit() -> Option<(Config, Usage, &'static str)> {
 
 fn nvidia_arch_by_device_id(device_id: u32) -> Option<&'static str> {
     match device_id {
-        0x1300..=0x14FF => Some("maxwell"),
-        0x1500..=0x1DFF => Some("pascal"),
+        0x1300..=0x14FF | 0x1600..=0x17FF => Some("maxwell"),
+        0x1500..=0x15FF | 0x1800..=0x1DFF => Some("pascal"),
         0x1E00..=0x21FF => Some("turing"),
         0x2200..=0x25FF => Some("ampere"),
         0x2600..=0x28FF => Some("ada"),

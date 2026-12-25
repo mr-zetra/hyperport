@@ -108,7 +108,13 @@ pub(crate) struct Reading {
     pub(crate) used: u64,
     pub(crate) limit: u64,
     pub(crate) ceiling: u64,
+    pub(crate) ram_total: u64,
+    pub(crate) ram_free: u64,
 }
+
+const RAM_TIGHT_BELOW: u64 = 9 << 28; // 2.25 GiB physical free RAM
+const RAM_CRITICAL_BELOW: u64 = 1 << 30; // 1.0 GiB physical free RAM
+const RAM_NORMAL_FROM: u64 = 3 << 30; // 3.0 GiB physical free RAM hysteresis
 
 impl Reading {
     #[cfg(windows)]
@@ -125,8 +131,10 @@ impl Reading {
         let page = perf.PageSize as u64;
         let used = (perf.CommitTotal as u64).saturating_mul(page);
         let limit = (perf.CommitLimit as u64).saturating_mul(page);
+        let ram_total = (perf.PhysicalTotal as u64).saturating_mul(page);
+        let ram_free = (perf.PhysicalAvailable as u64).saturating_mul(page);
         let growth = crate::overlay::pagefile::growth();
-        Some(Self { used, limit, ceiling: limit.saturating_add(growth) })
+        Some(Self { used, limit, ceiling: limit.saturating_add(growth), ram_total, ram_free })
     }
 
     #[cfg(not(windows))]
@@ -135,18 +143,29 @@ impl Reading {
     }
 
     pub(crate) fn level_after(self, was: CommitPressure) -> CommitPressure {
-        use CommitPressure::{Normal, Tight};
+        use CommitPressure::{Critical, Normal, Tight};
         let room = self.growable_headroom();
-        let baseline = CommitPressure::after(was, room);
+        let mut level = CommitPressure::after(was, room);
         let (live_limit, room_limit) = match was {
             Normal => (TIGHT_BELOW, LIVE_TIGHT_GROWABLE_BELOW),
-            Tight | CommitPressure::Critical => (NORMAL_FROM, LIVE_TIGHT_GROWABLE_FROM),
+            Tight | Critical => (NORMAL_FROM, LIVE_TIGHT_GROWABLE_FROM),
         };
-        if baseline == Normal && room < room_limit && self.live_headroom() < live_limit {
-            Tight
-        } else {
-            baseline
+        if level == Normal && room < room_limit && self.live_headroom() < live_limit {
+            level = Tight;
         }
+        // System-managed pagefiles inflate `ceiling` well past physical RAM,
+        // so also enforce physical RAM headroom hysteresis on Windows PCs.
+        if self.ram_total != 0 {
+            if self.ram_free < RAM_CRITICAL_BELOW {
+                level = Critical;
+            } else if level < Tight
+                && (self.ram_free < RAM_TIGHT_BELOW
+                    || (was >= Tight && self.ram_free < RAM_NORMAL_FROM))
+            {
+                level = Tight;
+            }
+        }
+        level
     }
 
     pub(crate) fn live_headroom(self) -> u64 {
@@ -211,13 +230,17 @@ mod tests {
 
     #[test]
     fn pressure_hysteresis_respects_growable_and_live_headroom() {
-        let r = Reading { used: 10 * GIB, limit: 12 * GIB, ceiling: 17 * GIB };
+        let r = Reading { used: 10 * GIB, limit: 12 * GIB, ceiling: 17 * GIB, ram_total: 16 * GIB, ram_free: 6 * GIB };
         assert_eq!(r.level_after(Normal), Tight);
-        let ample_growth = Reading { used: 10 * GIB, limit: 12 * GIB, ceiling: 30 * GIB };
+        let ample_growth = Reading { used: 10 * GIB, limit: 12 * GIB, ceiling: 30 * GIB, ram_total: 16 * GIB, ram_free: 6 * GIB };
         assert_eq!(ample_growth.level_after(Normal), Normal);
-        let critical = Reading { used: 19 * GIB, limit: 20 * GIB, ceiling: 20 * GIB };
+        let low_ram = Reading { used: 10 * GIB, limit: 20 * GIB, ceiling: 40 * GIB, ram_total: 16 * GIB, ram_free: 1500 << 20 };
+        assert_eq!(low_ram.level_after(Normal), Tight);
+        let crit_ram = Reading { used: 10 * GIB, limit: 20 * GIB, ceiling: 40 * GIB, ram_total: 16 * GIB, ram_free: 800 << 20 };
+        assert_eq!(crit_ram.level_after(Normal), Critical);
+        let critical = Reading { used: 19 * GIB, limit: 20 * GIB, ceiling: 20 * GIB, ram_total: 16 * GIB, ram_free: 6 * GIB };
         assert_eq!(critical.level_after(Normal), Critical);
-        let recovery = Reading { used: 14 * GIB, limit: 20 * GIB, ceiling: 24 * GIB };
+        let recovery = Reading { used: 14 * GIB, limit: 20 * GIB, ceiling: 24 * GIB, ram_total: 16 * GIB, ram_free: 6 * GIB };
         assert_eq!(recovery.level_after(Critical), Normal);
     }
 }

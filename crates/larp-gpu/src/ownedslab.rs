@@ -317,6 +317,8 @@ fn reuse_capacity(tight: bool) -> u64 {
     if tight { 4 << 20 } else { 8 << 20 }
 }
 
+static SHARED_REUSE_SLABS: ReuseSlabs<ID3D12Heap> = ReuseSlabs::new(&SHARED_COUNTS, || crate::lowram::on());
+
 // Refusing a slab sends each buffer to a separate committed allocation,
 // which can cost more memory than growing even on a tight budget.
 fn growth_allowed(explicit: bool, cap: u64, may_grow: impl FnOnce(u64) -> bool) -> bool {
@@ -577,10 +579,12 @@ pub(crate) fn sweep() {
     if reuse_enabled() {
         // Only empty heaps cross threads. Slot returns stay synchronous,
         // and the Book stays with its heap through driver destruction.
-        let gone = REUSE_SLABS.sweep(|stamp| f.over_budget() || idle(stamp));
+        let mut gone = REUSE_SLABS.sweep(|stamp| f.over_budget() || idle(stamp));
+        gone.extend(SHARED_REUSE_SLABS.sweep(|stamp| crate::lowram::on() || idle(stamp)));
         crate::host::release_each(gone, |h| h.size);
     } else {
-        let gone = trim_idle(&SLABS, idle);
+        let mut gone = trim_idle(&SLABS, idle);
+        gone.extend(trim_idle(&SHARED, idle));
         crate::host::release_each(gone, |h| h.book.capacity);
     }
 }
@@ -592,12 +596,14 @@ pub(crate) fn trim_all_idle() -> u64 {
         return 0;
     }
     if reuse_enabled() {
-        let gone = REUSE_SLABS.sweep(|_| true);
+        let mut gone = REUSE_SLABS.sweep(|_| true);
+        gone.extend(SHARED_REUSE_SLABS.sweep(|_| true));
         let bytes: u64 = gone.iter().map(|h| h.size).sum();
         crate::host::release_each(gone, |h| h.size);
         bytes
     } else {
-        let gone = trim_idle(&SLABS, |_| true);
+        let mut gone = trim_idle(&SLABS, |_| true);
+        gone.extend(trim_idle(&SHARED, |_| true));
         let bytes: u64 = gone.iter().map(|h| h.book.capacity).sum();
         crate::host::release_each(gone, |h| h.book.capacity);
         bytes
@@ -708,6 +714,24 @@ pub(crate) fn shadow_buffer(size: u64, shared: bool) -> Option<(ID3D12Resource, 
     }
     if !shared && enabled() && reuse_enabled() {
         return reuse_buffer(size, PoolKind::Uploaded);
+    }
+    if shared && enabled() && reuse_enabled()
+        && let Some(host) = crate::host::host()
+    {
+        let cap = if crate::lowram::on() { 4 << 20 } else { 8 << 20 };
+        if let Some(slot) = SHARED_REUSE_SLABS.allocate(
+            PoolKind::Uploaded, size, cap, false,
+            |_| true,
+            |cap| make(true, cap),
+        ) && let Some(buffer) = host.uav_buffer_from(&slot.heap, slot.offset, size)
+        {
+            let unknown = SlotTag::unknown(slot);
+            if unsafe { buffer.SetPrivateDataInterface(&SLOT_TAG_GUID, &unknown) }.is_ok() {
+                crate::host::note_buffer("shared", &buffer, size);
+                return Some((buffer, Placed { book: None, bytes: 0 }));
+            }
+            std::mem::forget(unknown);
+        }
     }
     let (heap, offset, placed) = if shared {
         allocate(&SHARED, size, Kind::Shared, |_| unreachable!(), |cap| make(true, cap))?
