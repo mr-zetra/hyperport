@@ -98,7 +98,6 @@ import type {
 import { backendText } from './backend-text'
 import { launcherAudio } from './audio'
 import hyperportLogo from './assets/hyperport-logo.png'
-import newLogo from './assets/newlogo.png'
 import upiQrImage from './assets/upi_qr.jpeg'
 import './theme.css'
 import './style.css'
@@ -1870,13 +1869,12 @@ function renderPlayHardwareStrip(): string {
   return `
     <section class="hp-play-banner" aria-label="${tx('Hyperport Reborn Runtime')}">
       <div class="hp-play-banner-left">
-        <img class="hp-logo-badge" src="${newLogo}" alt="Hyperport Reborn">
+        <img class="hp-logo-badge" src="${hyperportLogo}" alt="Hyperport Reborn">
         <div class="hp-play-banner-copy">
           <span class="hp-play-banner-title">Hyperport Reborn · v${esc(heroVer)}</span>
           <span class="hp-play-banner-sub">${tx('Universal Intel + AMD CPU · NVIDIA / AMD / Intel GPU · Windows 10 & 11')}</span>
         </div>
       </div>
-      <img class="hp-logo-badge sm" src="${hyperportLogo}" alt="Hyperport">
     </section>
     <section class="hp-hw-strip" aria-label="${tx('System telemetry summary')}">
       <div class="hp-hw-tile">
@@ -3628,7 +3626,7 @@ function appendConsoleLines(lines: StoredLogLine[], reset = false): void {
     return
   }
 
-  if (reset || consoleWindowEnd === null) {
+  if (reset) {
     const end = consoleWindowEnd === null ? total : Math.min(Math.max(CONSOLE_DOM_WINDOW, consoleWindowEnd), total)
     const start = Math.max(0, end - CONSOLE_DOM_WINDOW)
     const visible = allMatching.slice(start, end)
@@ -4031,8 +4029,7 @@ function renderCredits(): string {
         !isLicenses
           ? `<section class="credits-hero">
               <div class="credits-hero-left">
-                <img class="credits-hero-logo" src="${hyperportLogo}" alt="Hyperport">
-                <img class="hp-logo-badge" src="${newLogo}" alt="Hyperport Reborn">
+                <img class="credits-hero-logo" src="${hyperportLogo}" alt="Hyperport Reborn">
                 <div>
                   <h2 class="credits-hero-title">Hyperport Reborn</h2>
                   <p class="credits-hero-sub">${tx('Created, Integrated, Built & Tested by Zetra (mr-zetra)')}</p>
