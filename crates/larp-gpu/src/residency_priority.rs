@@ -215,7 +215,6 @@ pub(crate) fn reassert_high_heaps(device: &ID3D12Device, heaps: &[ID3D12Heap]) -
 /// # Safety contract for callers
 /// Callers must drain all GPU queues first so none of the tracked allocations
 /// is referenced by an in-flight command list.
-#[allow(dead_code)]
 pub(crate) fn repromote_live_all(device: &ID3D12Device, alias_heaps: &[ID3D12Heap]) -> (usize, u64) {
     if !on() {
         return (0, 0);

@@ -410,7 +410,7 @@ fn asked() -> u32 {
 /// Intel's swap chain (`crate::xefg`), taken at startup, and the layer's
 /// own generators never stand in for it.
 fn wanted() -> (Generator, u32) {
-    if crate::xefg::presents() || ASKED_GENERATOR.load(Relaxed) == 3 {
+    if crate::xefg::presents() || ASKED_GENERATOR.load(Relaxed) == 3 || !crate::dlss::on() {
         return (Generator::Fsr, 0);
     }
     let generator = chosen();
@@ -2528,12 +2528,34 @@ fn forget_streamline() {
 }
 
 /// A paused frame keeps DLSS-G selected when VRAM has headroom. Under tight
-/// VRAM / over-budget pressure, release Streamline FG retained buffers so
-/// switching upscalers (e.g. DLSS -> FSR) does not overshoot the card budget.
+/// VRAM / over-target pressure, release Streamline FG retained buffers so
+/// switching upscalers (e.g. DLSS -> FSR -> TAAU) does not overshoot the card budget.
 fn retain_when_off(next: Option<Generator>) -> bool {
     next == Some(Generator::Dlss)
-        && crate::cardmem::shared_used() < (512 << 20)
-        && !crate::cardmem::figures().is_some_and(|f| f.over_budget())
+        && crate::cardmem::shared_used() < (384 << 20)
+        && !crate::cardmem::figures().is_some_and(|f| f.over_target())
+}
+
+/// Immediately releases transient frame-generation VRAM when switching to the
+/// title's native upscaler (or under tight VRAM when switching backends) before
+/// new alias pools are allocated on the frame reset.
+pub(crate) fn on_upscaler_switching(to_native: bool) {
+    if to_native {
+        if running() == Some(Generator::Dlss) {
+            streamline_off(None);
+        } else {
+            invalidate_inputs(true);
+            clean_idle_inputs();
+        }
+        return;
+    }
+    let tight = crate::cardmem::shared_used() >= (256 << 20)
+        || crate::cardmem::figures().is_some_and(|f| f.over_target());
+    if tight && running() == Some(Generator::Dlss) {
+        pause_streamline();
+        *held(&SL_EARLIER) = None;
+        crate::streamline::dlssg(None, 1, false);
+    }
 }
 
 /// Streamline's frame generation off, releasing its VRAM when switching away from DLSS-G.

@@ -159,6 +159,11 @@ impl Figures {
         self.budget != 0 && self.used > self.budget
     }
 
+    /// Whether dedicated VRAM usage currently exceeds the safety target (budget minus headroom).
+    pub(crate) fn over_target(&self) -> bool {
+        self.budget != 0 && self.used > self.target()
+    }
+
     /// The free space the streamed textures' heaps are held at while the
     /// use is near the target (`crate::mips` `Store::trim`): what the
     /// textures of the next frames take with no heap made. A sixteenth of
@@ -270,10 +275,12 @@ pub(crate) fn shared_used() -> u64 {
 
 /// Sample after a large allocation without resetting this frame's placement accounting.
 pub(crate) fn fresh_figures() -> Option<Figures> {
-    crate::host::host().and_then(|h| h.video_memory_groups()).map(|[[system, used, ..], [_, shared, ..]]| {
-        SHARED_USED.store(shared, Relaxed);
-        Figures { budget: effective_budget(system), system, used }
-    })
+    crate::host::host_if_initialized()
+        .and_then(|h| h.video_memory_groups())
+        .map(|[[system, used, ..], [_, shared, ..]]| {
+            SHARED_USED.store(shared, Relaxed);
+            Figures { budget: effective_budget(system), system, used }
+        })
 }
 
 pub(crate) fn dedicated_bytes() -> u64 {
@@ -290,7 +297,7 @@ pub(crate) fn dedicated_bytes() -> u64 {
     bytes
 }
 
-const SPILL_GUARD_MIN_DEDICATED: u64 = 7 << 30;
+const SPILL_GUARD_MIN_DEDICATED: u64 = 3 << 30;
 const SPILL_GUARD_MAX_DEDICATED: u64 = 17 << 30;
 const SPILL_SUSTAINED_LOOKS: u32 = 12;
 const SPILL_BURST_LOOKS: u32 = 2;
@@ -316,12 +323,18 @@ struct WddmSpillAction {
     sustained: u32,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct WddmSpillGuard {
     over_streak: u32,
     cooldown: u32,
     warned: bool,
     next_trim_at: Option<Instant>,
+}
+
+impl Default for WddmSpillGuard {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl WddmSpillGuard {
@@ -336,7 +349,7 @@ impl WddmSpillGuard {
         }
         if figures.system > 0
             && (figures.used > figures.system
-                || (SHARED_USED.load(Relaxed) >= (900 << 20) && figures.used >= figures.system / 100 * 88))
+                || (SHARED_USED.load(Relaxed) >= (512 << 20) && figures.used >= figures.system / 100 * 85))
         {
             self.over_streak = self.over_streak.saturating_add(1);
             let burst = self.over_streak >= SPILL_BURST_LOOKS && spill_burst(figures.system, figures.used);

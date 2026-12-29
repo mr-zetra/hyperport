@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="assets/hero-reborn.svg" alt="Hyperport Reborn v0.6.0 — Emerald Edition" width="100%" />
+<img src="assets/hero-reborn.svg" alt="Hyperport Reborn v0.6.1 — Emerald Edition" width="100%" />
 
 <br />
 
@@ -8,7 +8,7 @@
   <img src="assets/hyperport-nobg.png" alt="Hyperport Reborn Emblem" width="152" height="152" />
 </p>
 
-# HYPERPORT REBORN — v0.6.0
+# HYPERPORT REBORN — v0.6.1
 
 **Universal Windows x64 DirectX 12 Compatibility Runtime, Desktop Command Workstation & $0 Serverless Cloud Telemetry**
 
@@ -39,7 +39,14 @@ Your original game installation remains **100% read-only** while translated DXIL
 
 <img src="assets/emerald-divider.svg" alt="" width="100%" />
 
-## What's New in v0.6.0 — Hyperport Reborn
+## What's New in v0.6.1 — Hyperport Reborn (`v0.6.0 → v0.6.1`)
+
+- **Fixed Native TAAU Switch 5 FPS Lockup (`dlssfg`, `dlss`)**: Stopped DLSS Frame Generation from holding Streamline VRAM (`no_inputs`) across `XeSS/DLSS/FSR → Game Default (TAAU)` transitions by checking `!dlss::on()` in `dlssfg::wanted()`, tightening `retain_when_off()` bounds, and calling `dlssfg::on_upscaler_switching()` + `cardmem::trim::trim_now_for_switch()` before native render target allocation.
+- **Active WDDM Shared-VRAM Recovery Across 4–16+ GB GPUs (`poolheap`, `host`, `residency_priority`, `cardmem`)**: Wired drained-queue `repromote_live_all()` (`Evict` + `MakeResident`) behind `Host::settle()`, reduced repromotion cooldown (`60s → 15s`), extended `WddmSpillGuard` to `>= 3 GiB` GPUs (covering 4–6 GB cards too), and lowered spill guard thresholds (`512 MiB` shared & `85%` budget).
+- **Accelerated DXCache / Low-RAM Relief (`drivercache`, `ramtrim`)**: Cut physical RAM pressure retrim cooldown from `25s` to `12s` and added `16 MiB` slices with `8 ms` step budgets under `< 2 GiB` free RAM (`acute_pressure`).
+- **Launcher Telemetry & UI Polish (`launcher`, `hyperport-server`, `larp-hle`)**: Fixed Tauri v2 `fps_1low` (`onePercentLow`) parameter binding (`null` bug), switched `fpsAvg` from tail-only to true session mean with 1-decimal rounding, added low-FPS detection on session exit, and fixed the stale F10 `"System page"` → `"Runtimes page"` hint.
+
+### Highlights Included from v0.6.0 — Hyperport Reborn
 
 - **New Visual Identity & Audio Workstation**: Integrated the new Hyperport Reborn emblem and crest across the Launcher UI, Windows taskbar icons, GitHub/GTAHub branding, and static portal, paired with **procedural Web Audio UI SFX** (ON by default) and toggleable **Ambient Synth Music** (OFF by default) with a live volume slider.
 - **100% Hardware Fidelity & External Driver Profile**: Defaulted first-run profiles to full **Series X** quality with native mip LOD clarity (`HYPERPORT_ADAPTIVE_MIP_DROP` opt-in only), ranked discrete NVIDIA/AMD/Intel GPUs fairly by VRAM (`Why::DiscreteHighPerformance`), and isolated NVIDIA driver profile updates into `apps/hyperport-runtime/src/nvprofile.rs`.
@@ -52,7 +59,7 @@ Your original game installation remains **100% read-only** while translated DXIL
 
 ## Supported Hardware & Features
 
-| Component | Support in Hyperport Reborn v0.6.0 |
+| Component | Support in Hyperport Reborn v0.6.1 |
 | --- | --- |
 | **CPUs** | **Intel** & **AMD** x64 (`SSE4.2`, `AVX`, `AVX2`, `FMA`, `BMI1`, `BMI2`, Hybrid P/E topology scheduling, `vehlock` + `vehfree`, WDDM batching & submit-ahead) |
 | **GPUs** | **NVIDIA** (GTX 900/10/16 & RTX 20/30/40/50 + NVAPI CVV), **AMD Radeon** (Polaris, Vega & RDNA 1–4 + `FSR 4` model select), & **Intel Arc / Iris Xe / UHD** (`Arc` atomic64 + DXR Tier 1.1 gating) |

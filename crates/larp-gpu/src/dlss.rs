@@ -415,6 +415,8 @@ pub fn resetting() {
     if was != asked {
         if was != NOT_TAKEN {
             sanitize::clear();
+            crate::dlssfg::on_upscaler_switching(upscaler_of(asked) == OWN);
+            crate::cardmem::trim::trim_now_for_switch();
             crate::cardmem::trim::wake();
         }
         tracing::info!(

@@ -4,12 +4,45 @@ All notable changes to **Hyperport** are documented below. Full per-version note
 
 ---
 
+## v0.6.1 — Native Switch Lockup Fix, WDDM Spill Recovery & Telemetry Accuracy (`v0.6.0 → v0.6.1`)
+
+- **Native TAAU Switch 5 FPS Lockup Fix (`dlssfg`, `dlss`)**: Fixed DLSS FG remaining active (`Generator::Dlss` with `no_inputs` VRAM retained) across `XeSS/DLSS/FSR → Game Default (TAAU)` transitions by checking `!dlss::on()` in `dlssfg::wanted()`, tightening `retain_when_off()` bounds (`384 MiB` / `over_target()`), and invoking `dlssfg::on_upscaler_switching()` + `cardmem::trim::trim_now_for_switch()` before native target reallocation.
+- **WDDM Shared-VRAM Recovery & 4–6 GB Spill Guard (`host`, `poolheap`, `residency_priority`, `cardmem`)**: Wired drained-queue `repromote_live_all()` (`Host::settle` → `Evict` + `EnqueueMakeResident`/`MakeResident`) to migrate WDDM-spilled heaps back into Dedicated VRAM (`15s` cooldown, `512 MiB` / `85%` triggers) and lowered `SPILL_GUARD_MIN_DEDICATED` to `3 GiB` to protect 4–6 GB GPUs as well as 8–16+ GB cards.
+- **Faster Low-RAM DXCache Trimming (`drivercache`, `ramtrim`)**: Reduced low-RAM retrim cooldown (`25s → 12s`) and added `16 MiB` (`PRESSURE_SLICE_BYTES`) / `8 ms` (`PRESSURE_BUDGET`) trimming under `< 2 GiB` free RAM (`acute_pressure`).
+- **Telemetry Accuracy & F10 Hint Fix (`launcher`, `hyperport-server`, `larp-hle`)**: Renamed Tauri `submit_bug_report` param `fps_1low` → `one_percent_low` (`onePercentLow`) to eliminate `fps1Low: null`, replaced tail-only `fpsAvg` with true session mean (`computeSessionAvgFps`) rounded to 1 decimal, added 1-decimal rounding in `worker.js`, and updated the stale F10 `"System page"` tooltip to `"Runtimes page"`.
+
+---
+
 ## v0.6.0 — Hyperport Reborn (`v0.5.1 → v0.6.0`)
 
 - **Cloudflare Workers + D1 SQLite Backend (`hyperport-server/cloudflare`)**: Replaced retired hosting with a zero-cost serverless HTTPS backend & Discord `FormData` multipart `.zip` relay, unified Main channel endpoints, GitHub/GTAHub release caching, and structured auto-telemetry (`shader-prepare`, `session`, `low-perf`, `low-spec`, `runtime-error`, `crash`).
 - **DMCA Hygiene & 100% Fidelity Defaults**: Removed `.portwatch`, duplicate decode tables, and commercial title strings across core/launcher/12 locales; moved NVIDIA driver profile management to `apps/hyperport-runtime/src/nvprofile.rs`; gated `cardmem::adaptive_drop` behind opt-in env flags; defaulted new configs to `series-x` with `DiscreteHighPerformance` VRAM-fair GPU selection across NVIDIA, AMD, and Intel.
 - **Engine, Capture & Multi-GPU Stability (`rt`, `shader_replace`, `sparse`, `ownedslab`, `dlssfg`, `sampler`, `host`, `capture`)**: Gated RT replacements on DXR Tier 1.1 (eliminating GTX 10/16 & RX 5000 `0x80070057` errors), staggered sparse unmapping (`idle_unmap_cap`), validated Streamline `HUDLessColor` dimensions, wired `WM_KEYDOWN` `F3` overlay capture with `5s` timeout, and released topmost focus across Alt-Tab / Snipping Tool / `DXGI_STATUS_OCCLUDED`.
-- **Reborn Launcher Workstation (`launcher`)**: Integrated new Reborn logos and Emerald/Obsidian Clay/Glassmorphism styling, procedural Web Audio SFX (`ON`) + toggleable ambient synth music (`OFF` default) with volume slider, zero-drop windowed streaming Console, `.zip` mod archives, auto-renamed `dxgi.dll` proxies, persistent `.hyperport-mod-order.json` sorting, and duplicate/ASI-host conflict warnings.
+- **Unlimited Console & Mods Load Order (`launcher`)**: Built zero-drop windowed Console streaming with `Top (#1)` / `Earlier` / `Newer` / `Latest`, `.zip` mod archive extraction, automatic proxy `dxgi.dll` rename to `MenyooDX12.dll`, persistent `.hyperport-mod-order.json` sorting, and duplicate/ASI-host conflict detection.
+
+---
+
+## v0.5.1 — CPU L1 PSO Cache, Restartless XeSS-FG & 50K Console Streaming (`v0.5.0 → v0.5.1`)
+
+- **CPU Hot Paths & Off-Thread COM Reaping (`larp-hle`, `larp-gpu`)**: Added per-thread 256-entry L1 PSO cache with teardown tracking, CPUID-gated AVX2 `vptest` sparse scanning, vehicle free-list corruption/loop guards (`vehfree` + `vehlock`), and default-on off-thread COM retirement (`LARP_OPT_RELEASE_HELD`).
+- **Restartless XeSS-FG, Background Pre-Warming & F3 Overlay Capture**: Added `ID3D12PipelineLibrary` XeSS pre-warming, async Neural Rendering shader compilation, live `xefg` swap-chain rebuilds in `Host::present`, `300 ms` Alt-Tab/screen-share DLSS-G focus debounce, and `F3` overlay screenshots captured after F9/F10 rendering.
+- **Multi-Vendor GPU Widening & Console Upgrades**: Tightened `< 14 GiB` `4 MiB` card slabs, extended `ramtrim` to `PAGE_READWRITE` driver-cache views with `<= 16 GiB` startup deferral, widened Polaris/Vega/APU & Intel UHD/Iris Xe detection, skipped pre-Turing GTX Streamline probes without an unlocker, and eliminated `1,500`-line truncation (`50,000` stored lines).
+
+---
+
+## v0.5.0 — Subrender Boost, Switch-Freeze Elimination & 4–16 GB Tier Scaling (`v0.4.9 → v0.5.0`)
+
+- **CPU, Subrender & Switch Latency**: Enabled `LARP_SUBRENDER_SKIP_YIELD`, `LARP_SUBRENDER_WAVE_BOOST`, and `LARP_SUBRENDER_TARGETED_WAKE` by default; isolated DirectStorage workers (`BELOW_NORMAL`); disabled multi-group `sendprep` splits on `<= 12T` CPUs; subtracted `settle` waits in `Host::submit`; replaced synchronous `trim_now_for_switch` storms with async `trim::wake()`; and prebuilt XeSS PSOs during context init.
+- **4–16 GB VRAM & Physical-RAM Scalability**: Fixed `CommitPressure` missing low physical RAM behind pagefile growth; enabled `AliasPool` sharing up to `17 GiB` on `12–16 GB` GPUs; moved `ownedslab::SHARED` onto slot-reusing `4–8 MiB` swept heaps; enabled `copyheaps` packing for `tight_budget()` GPUs; shrank `PC` heaps to `32 MiB`; lowered `LARP_BURY_LAG` (`12`) and `kept_limit` (`48–128 MiB` on `4–6 GB`); and added intermediate `whole: [R11G11B10]` alias isolation fallback.
+- **GTX/Intel Recognition & Launcher/UPI Sync**: Added GTX/TITAN & Intel `translation_supported` recognition, fixed Maxwell GM200 PCI detection, displayed `Pool::FedHeap` in F9 VRAM breakdown, migrated defaults to `60 FPS`, auto-rebound `shader-replace`, integrated `UPI (mushi@junio)` QR assets, fixed Console `WRN`/`ERR` counts & duplicate exports, and stamped `HYPERPORT_BUILD_ID` (`0.5.0`).
+
+---
+
+## v0.4.9 — Non-Blocking Residency Recovery, Physical-RAM WarmPool & 60 FPS Preset (`v0.4.8 → v0.4.9`)
+
+- **Hitch Elimination & Non-Blocking Recovery**: Replaced blocking queue-draining `Evict` + `EnqueueMakeResident` stalls inside `repromote_live_heaps` with non-blocking `SetResidencyPriority(HIGH)` + spill cache trimming, and separated settled wait time from `pre_prep_ms` telemetry.
+- **Copy-Slab Budget & Low-RAM WarmPool Caps**: Fixed `LARP_COPY_SLAB_BUDGET` latching `false` before DXGI adapter figures initialized, enforced `commit.min(physical)` `WarmPool` caps + `low_ram` growth clamping on `<= 16 GiB` PCs, raised `lowram` floor to `3 GiB`, and doubled `ramtrim` slices below `2 GiB` free RAM.
+- **Overlay Advisor, 60 FPS Preset & Vendor Policy CI**: Fixed false `"Turn off Neural Rendering"` warnings when NR is inactive (`nr::epoch() != 0 && nr::reserve_active()`), updated Optimal Preset to `60 FPS` + ReBAR, and aligned `fsr4model`, `igdext`, and `nvapi_cvv` vendor policies with zero `larp-gpu` warnings.
 
 ---
 

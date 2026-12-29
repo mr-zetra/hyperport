@@ -1094,12 +1094,22 @@ function recordFpsSample(fps: number): void {
   }
 }
 
+function roundMetric1(value: number | null): number | null {
+  return value !== null && Number.isFinite(value) ? Math.round(value * 10) / 10 : null
+}
+
+function computeSessionAvgFps(): number | null {
+  if (!fpsSessionSamples.length) return roundMetric1(telemetry.fps)
+  const sum = fpsSessionSamples.reduce((acc, v) => acc + v, 0)
+  return roundMetric1(sum / fpsSessionSamples.length)
+}
+
 function computeOnePercentLow(): number | null {
-  if (fpsSessionSamples.length < 4) return telemetry.fps
+  if (fpsSessionSamples.length < 4) return roundMetric1(telemetry.fps)
   const sorted = [...fpsSessionSamples].sort((a, b) => a - b)
   const count = Math.max(1, Math.floor(sorted.length * 0.05))
   const slice = sorted.slice(0, count)
-  return slice.reduce((sum, v) => sum + v, 0) / slice.length
+  return roundMetric1(slice.reduce((sum, v) => sum + v, 0) / slice.length)
 }
 
 function ingestLogMetrics(line: LogLine): void {
@@ -5656,6 +5666,8 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
           .slice(-600)
           .map(l => `[${l.timestamp}] [${l.source}] ${l.text}`)
           .join('\n')
+        const snapAvg = computeSessionAvgFps()
+        const snap1Low = computeOnePercentLow()
         reportReceipt = await invoke<ReportReceipt>('submit_bug_report', {
           config,
           title,
@@ -5663,6 +5675,10 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
           consoleText,
           crashSummary: crashSummary || null,
           automatic: false,
+          fpsAvg: snapAvg,
+          onePercentLow: snap1Low,
+          shaderCount: shaderStats.total ?? shaderStats.translated ?? null,
+          errorCount: extracted.errorCount,
         })
         setNotice(
           `${t('Report uploaded to {0} server · Ticket {1}', reportReceipt.channel.toUpperCase(), reportReceipt.ticketId)} — ${reportReceipt.message}`,
@@ -5818,16 +5834,16 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
  * ============================================================================ */
 
 const BUILTIN_WHATS_NEW = {
-  version: '0.6.0',
+  version: '0.6.1',
   launcherNotes: [
-    'Hyperport Reborn v0.6.0 — Serverless Cloudflare + D1 Telemetry, Reborn Emerald Glass UI, WebAudio SFX/Music, Unlimited Streaming Console & Expanded Mods/Archive Manager: Rebuilt server architecture on Cloudflare Workers + D1 SQLite (removed all legacy external tracker & expired host links), added procedural WebAudio SFX (ON) + optional Ambient Music toggle (OFF by default), eliminated console 1,500/50K first-line truncation with a 500-row windowed log inspector, added .zip mod archives + load-order controls + duplicate/host conflict detection + presets/audio packs, and enabled automatic structured telemetry on shader preparation, low FPS, low specs, runtime errors, and crashes.',
-    'DMCA Hygiene, 100% Hardware Fidelity Defaults & New Hyperport Brand Identity: Stripped commercial title identifiers, duplicate tables, and third-party branding; defaulted new setups cleanly to full Series X fidelity with unmasked native mip LODs, fair multi-vendor GPU ranking, and external NVIDIA driver profile management.',
+    'Hyperport Reborn v0.6.1 — Native Switch Lockup Fix, WDDM Shared-VRAM Recovery, Faster DXCache RAM Trimming & Accurate Session Telemetry: Eliminated the permanent 5 FPS lockup when switching from XeSS/DLSS/FSR to Game Default (TAAU) with DLSS Frame Generation active, restored WDDM dedicated-VRAM repromotion across 4–16 GB cards once memory pressure subsides, doubled emergency DXCache working-set trimming speed under < 2 GiB free RAM, and fixed session Avg FPS, 1% Low telemetry binding, and UI label accuracy.',
+    'DMCA Hygiene, 100% Hardware Fidelity Defaults & Serverless Telemetry: Full Series X fidelity defaults, pure Cloudflare Workers + D1 SQLite backend, Procedural WebAudio SFX/Music, and zero legacy external tracker dependencies remain active.',
   ],
   clientNotes: [
-    'CPU, Sparse Scanning, Shader & Non-DXR Stability Upgrades: Gated DXR ray-tracing shader replacements cleanly on DXR Tier 1.1 hardware (eliminating GTX 10/16 & RX 5000 0x80070057 PSO rejects), staggered sparse memory unmapping cleanly (8/24 ops), verified Streamline HUDLessColor target dimensions, extended F3 screenshot readback timeout to 5 seconds, added WM_KEYDOWN F3 capture + DXGI_STATUS_OCCLUDED / WM_ACTIVATEAPP focus handling, and preserved clean 4K mip fidelity with optional 8 GB card LOD protection.',
+    'Upscaler Switch & Shared-RAM Recovery Upgrades: `dlssfg::wanted()` now yields immediately when upscaler tracking is Native/OWN (`!dlss::on()`), `dlssfg::on_upscaler_switching()` drops idle Streamline resources before native TAAU render target allocation, `WddmSpillGuard` + `repromote_live_all()` migrate spilled heaps back into dedicated VRAM after settled command queues, and `ramtrim` + `drivercache` cut physical RAM/DXCache pressure response cooldown from 25s to 12s with 16 MiB / 8 ms emergency trim slices.',
   ],
   fixes: [
-    'Fixed GTX 10/16 & RX 5000 non-DXR PSO creation failures, fixed F3 overlay screenshots during heavy frame hitches, fixed WM_ACTIVATEAPP topmost overlap with Snipping Tool / Alt-Tab, fixed Streamline 4K FG HUDLessColor mismatch crashes, and fixed launcher Console dropping early startup lines.',
+    'Fixed permanent 5 FPS / 1.4 GB shared-VRAM lockup after switching XeSS/DLSS/FSR -> Game Default (TAAU) with DLSS 2x FG enabled, extended WDDM spill guard to 4–6 GB GPUs, fixed launcher telemetry `fps1Low: null` Tauri parameter casing mismatch and tail-only `fpsAvg`, and fixed F10 Neural Rendering tooltip ("Runtimes page").',
   ],
   contributors: ['Zetra (mr-zetra) — Creator, Architecture, Integration, Build & Verification'],
 }
@@ -5851,10 +5867,19 @@ interface ReleaseTimelineItem {
 
 const RELEASE_TIMELINE: ReleaseTimelineItem[] = [
   {
+    id: 'v0.6.1',
+    version: '0.6.1',
+    group: '0.6',
+    latest: true,
+    entries: [
+      { area: 'Native Switch 5 FPS Lockup & WDDM Spill Recovery', category: 'fixed', text: 'Fixed DLSS FG holding Streamline VRAM (`no_inputs`) across `XeSS/DLSS/FSR -> Game Default (TAAU)` transitions, freed idle FG buffers during upscaler switches, and wired drained-queue `repromote_live_all()` + lowered `WddmSpillGuard` (`512 MiB` / `85%`, 4–16 GB cards) so spilled memory returns to Dedicated VRAM.' },
+      { area: 'Low-RAM DXCache Trimming & Telemetry Accuracy', category: 'improved', text: 'Reduced `drivercache` low-RAM cooldown (`25s -> 12s`), added 16 MiB / 8 ms `ramtrim` slices below 2 GiB free RAM, fixed Tauri `onePercentLow` (`fps1Low`) deserialization + true session-mean `fpsAvg` calculation + 1-decimal rounding, and fixed the F10 Neural Rendering hint ("Runtimes page").' },
+    ],
+  },
+  {
     id: 'v0.6.0',
     version: '0.6.0',
     group: '0.6',
-    latest: true,
     entries: [
       { area: 'Serverless Cloud Backend & Auto-Telemetry', category: 'new', text: 'Rebuilt Hyperport backend on Cloudflare Workers + D1 SQLite with global HTTPS, GitHub + GTAHub release caching, and automatic multipart Discord ZIP diagnostics for shader prep, sessions, low-FPS/low-spec runs, runtime errors, and crashes.' },
       { area: '100% Hardware Fidelity, Multi-GPU Fixes & Screenshot Reliability', category: 'fixed', text: 'Defaulted to full Series X fidelity with native mip LOD clarity, gated RT shader replacements to DXR Tier 1.1 GPUs (fixing GTX 10/16 & RX 5000 0x80070057 errors), staggered sparse heap unmaps, added HUDLessColor dimension matching, added WM_KEYDOWN F3 capture with 5s readback timeout, and fixed WM_ACTIVATEAPP / DXGI_STATUS_OCCLUDED desktop overlay behavior.' },
@@ -7320,7 +7345,8 @@ async function main(): Promise<void> {
       if (process.active && !wasActive) resetLiveMetrics(process.kind)
       if (!process.active) {
         const finishedElapsed = telemetry.startedAt ? formatDuration(Date.now() - telemetry.startedAt) : '00:00'
-        const snapFps = telemetry.fps
+        const snapLast = roundMetric1(telemetry.fps)
+        const snapFps = computeSessionAvgFps()
         const snap1Low = computeOnePercentLow()
         const snapFrameMs = telemetry.frameMs
         stopping = false
@@ -7369,7 +7395,10 @@ async function main(): Promise<void> {
                 const crashSummary = extracted.lines.slice(-40).join('\n')
                 const vramGb = (hardware?.vramBytes ?? 0) / 1_073_741_824
                 const isLowSpec = (vramGb > 0 && vramGb < 6.5) || (hardware?.logicalCores ?? 8) < 8
-                const isLowPerf = process.kind === 'play' && !failedRun && snapFps !== null && snapFps < 30
+                const isLowPerf =
+                  process.kind === 'play' &&
+                  !failedRun &&
+                  ((snapFps !== null && snapFps < 30) || (snapLast !== null && snapLast < 20))
                 const eventType =
                   process.kind === 'shaders'
                     ? 'shader-prepare'
@@ -7382,7 +7411,7 @@ async function main(): Promise<void> {
                           : extracted.errorCount > 0
                             ? 'runtime-error'
                             : 'session'
-                const perfLine = `Duration ${finishedElapsed}${snapFps !== null ? ` · Avg FPS ${snapFps.toFixed(1)}` : ''}${snap1Low !== null ? ` · 1% Low ${snap1Low.toFixed(1)}` : ''}${snapFrameMs !== null ? ` · Frame Time ${snapFrameMs.toFixed(2)} ms` : ''}`
+                const perfLine = `Duration ${finishedElapsed}${snapFps !== null ? ` · Avg FPS ${snapFps.toFixed(1)}` : ''}${snap1Low !== null ? ` · 1% Low ${snap1Low.toFixed(1)}` : ''}${snapLast !== null && snapFps !== null && Math.abs(snapLast - snapFps) >= 0.5 ? ` · End FPS ${snapLast.toFixed(1)}` : ''}${snapFrameMs !== null ? ` · Frame Time ${snapFrameMs.toFixed(2)} ms` : ''}`
                 const title =
                   process.kind === 'shaders'
                     ? `Shader Prep ${failedRun ? 'Failure' : 'Complete'} (${config.launch.console})`
@@ -7399,7 +7428,7 @@ async function main(): Promise<void> {
                   automatic: true,
                   eventType,
                   fpsAvg: snapFps,
-                  fps1Low: snap1Low,
+                  onePercentLow: snap1Low,
                   shaderCount: shaderTotalCount,
                   errorCount: extracted.errorCount,
                 })

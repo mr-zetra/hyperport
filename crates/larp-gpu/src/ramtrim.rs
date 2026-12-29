@@ -19,8 +19,9 @@ use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 const SLICE_BYTES: usize = 4 << 20;
+const PRESSURE_SLICE_BYTES: usize = 16 << 20;
 const BUDGET: Duration = Duration::from_millis(2);
-const PRESSURE_BUDGET: Duration = Duration::from_millis(4);
+const PRESSURE_BUDGET: Duration = Duration::from_millis(8);
 const MIN_VIEW_BYTES: usize = 16 << 20;
 const PASS_INTERVAL: Duration = Duration::from_secs(15);
 const PRESSURE_PASS_INTERVAL: Duration = Duration::from_secs(5);
@@ -86,13 +87,26 @@ impl Walk {
         self.cursor != 0 || self.pass_done.is_none_or(|t| now.duration_since(t) >= interval) || low_ram()
     }
 
+    #[cfg(test)]
     fn step(
         &mut self,
+        out_of_time: impl FnMut() -> bool,
+        busy: impl FnMut() -> bool,
+        query: impl FnMut(usize) -> Option<Region>,
+        unlock: impl FnMut(usize, usize),
+    ) -> Tick {
+        self.step_with_slice(SLICE_BYTES, out_of_time, busy, query, unlock)
+    }
+
+    fn step_with_slice(
+        &mut self,
+        slice_bytes: usize,
         mut out_of_time: impl FnMut() -> bool,
         mut busy: impl FnMut() -> bool,
         mut query: impl FnMut(usize) -> Option<Region>,
         mut unlock: impl FnMut(usize, usize),
     ) -> Tick {
+        let slice_bytes = slice_bytes.max(SLICE_BYTES);
         let mut tick = Tick::default();
         loop {
             if out_of_time() || busy() {
@@ -110,7 +124,7 @@ impl Walk {
                         self.cursor = at;
                         return tick;
                     }
-                    let len = (region.end - at).min(SLICE_BYTES);
+                    let len = (region.end - at).min(slice_bytes);
                     unlock(at, len);
                     tick.unlocked += len;
                     at += len;
@@ -185,8 +199,10 @@ fn worker() {
             continue;
         }
         let budget = if acute_pressure { PRESSURE_BUDGET } else { BUDGET };
+        let slice_bytes = if acute_pressure { PRESSURE_SLICE_BYTES } else { SLICE_BYTES };
         let began = Instant::now();
-        let tick = walk.step(
+        let tick = walk.step_with_slice(
+            slice_bytes,
             || began.elapsed() >= budget,
             pipelines_busy,
             |at| win::region(at, &mut names),
@@ -388,5 +404,21 @@ mod tests {
         assert!(walk.due(now + PASS_INTERVAL, || false));
         walk.cursor = 64 * MIB;
         assert!(walk.due(now, || false));
+    }
+
+    #[test]
+    fn acute_pressure_step_uses_larger_unlock_slices() {
+        let space = vec![Region { base: 0, end: 32 * MIB, trim: true }];
+        let mut walk = Walk::new();
+        let mut slices = Vec::new();
+        let tick = walk.step_with_slice(
+            PRESSURE_SLICE_BYTES,
+            || false,
+            || false,
+            query(&space),
+            |at, len| slices.push((at, len)),
+        );
+        assert!(tick.wrapped);
+        assert_eq!(slices, [(0, 16 * MIB), (16 * MIB, 16 * MIB)]);
     }
 }

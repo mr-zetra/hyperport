@@ -17203,6 +17203,9 @@ impl Host {
             }
         }
         if crate::poolheap::repromote_due(now_pools) {
+            let settle_t0 = std::time::Instant::now();
+            self.settle(&mut submitted, WHY_SYNC);
+            pre_settled_us += settle_t0.elapsed().as_micros() as u64;
             crate::poolheap::repromote_live_heaps("sustained shared-memory GPU wait");
         }
         let behind = late && flying();

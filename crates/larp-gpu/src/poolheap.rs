@@ -593,13 +593,13 @@ pub(crate) fn note_gpu_wait(gpu_wait_us: u64) {
 
 fn repromote_headroom_ok(now_ms: u64) -> bool {
     let last = LAST_REPROMOTE_MS.load(Relaxed);
-    if last != 0 && now_ms.saturating_sub(last) < 60_000 {
+    if last != 0 && now_ms.saturating_sub(last) < 15_000 {
         return false;
     }
     let Some(f) = crate::cardmem::fresh_figures() else {
         return false;
     };
-    // Allow recovery on 6-8 GB cards whenever at/below budget during sustained
+    // Allow recovery on 4-8 GB cards whenever at/below budget during sustained
     // shared-memory stalls (`repromote_live_heaps` trims cold/spill caches first),
     // or with >= 192 MiB free headroom otherwise.
     f.budget != 0
@@ -624,30 +624,56 @@ fn live_alias_heaps() -> Vec<ID3D12Heap> {
         .unwrap_or_default()
 }
 
-/// Releases spare caches after an old alias placement finishes retiring and
-/// restores HIGH residency priority without forcing blocking Evict/MakeResident
-/// queue drains; actual shared-memory GPU stalls trigger `repromote_due`.
-pub(crate) fn on_replaced_pool_freed(_now_ms: u64) {
-    crate::cardmem::trim::wake();
+fn can_migrate_spilled_pools() -> bool {
+    crate::cardmem::shared_used() >= (512 << 20)
+        && crate::cardmem::fresh_figures()
+            .is_some_and(|f| f.budget != 0 && f.used <= f.budget)
+}
+
+/// Releases spare caches after an old alias placement finishes retiring on a
+/// settled queue, and migrates live pools back into dedicated VRAM when WDDM
+/// spill remains elevated and card budget has room.
+pub(crate) fn on_replaced_pool_freed(now_ms: u64) {
+    crate::cardmem::trim::trim_now_for_spill_recovery();
     let heaps = live_alias_heaps();
     if !heaps.is_empty()
-        && let Some(host) = crate::host::host()
+        && let Some(host) = crate::host::host_if_initialized()
     {
-        let _ = crate::residency_priority::reassert_high_heaps(&host.device, &heaps);
+        if can_migrate_spilled_pools() {
+            let (repromoted, bytes) =
+                crate::residency_priority::repromote_live_all(&host.device, &heaps);
+            if repromoted != 0 {
+                LAST_REPROMOTE_MS.store(now_ms, Relaxed);
+                tracing::info!(
+                    objects = repromoted,
+                    alias_heaps = heaps.len(),
+                    total_mb = bytes >> 20,
+                    "residency recovery: migrated live pools back from shared memory after placement retirement"
+                );
+            }
+        } else {
+            let _ = crate::residency_priority::reassert_high_heaps(&host.device, &heaps);
+        }
     }
     GPU_SPILL_STREAK.store(0, Relaxed);
     REPROMOTE_NEEDED.store(false, Release);
 }
 
-/// Trims cold caches and re-asserts `HIGH` residency priority on live alias heaps
-/// without blocking GPU queue drains or synchronous Evict/MakeResident stalls.
+/// Trims cold caches and migrates WDDM-demoted live pools back into dedicated
+/// VRAM on a drained queue when within budget, falling back to `HIGH` priority
+/// re-assertion if still over budget.
 pub(crate) fn repromote_live_heaps(why: &'static str) {
     crate::cardmem::trim::trim_now_for_spill_recovery();
     let heaps = live_alias_heaps();
-    let Some(host) = crate::host::host() else {
+    let Some(host) = crate::host::host_if_initialized() else {
         return;
     };
-    let repromoted = crate::residency_priority::reassert_high_heaps(&host.device, &heaps);
+    let can_migrate = can_migrate_spilled_pools();
+    let repromoted = if can_migrate {
+        crate::residency_priority::repromote_live_all(&host.device, &heaps).0
+    } else {
+        crate::residency_priority::reassert_high_heaps(&host.device, &heaps)
+    };
     if repromoted != 0 {
         GPU_SPILL_STREAK.store(0, Relaxed);
         REPROMOTE_NEEDED.store(false, Release);
@@ -655,10 +681,11 @@ pub(crate) fn repromote_live_heaps(why: &'static str) {
         let bytes: u64 = heaps.iter().map(|h| unsafe { h.GetDesc() }.SizeInBytes).sum();
         tracing::info!(
             why,
+            migrated = can_migrate,
             objects = repromoted,
             alias_heaps = heaps.len(),
             total_mb = bytes >> 20,
-            "residency recovery: re-asserted HIGH priority on live alias heaps"
+            "residency recovery: restored live alias heaps"
         );
     }
 }

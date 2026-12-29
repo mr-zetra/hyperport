@@ -438,7 +438,7 @@ async fn submit_bug_report(
     automatic: Option<bool>,
     event_type: Option<String>,
     fps_avg: Option<f64>,
-    fps_1low: Option<f64>,
+    one_percent_low: Option<f64>,
     shader_count: Option<u64>,
     error_count: Option<u32>,
 ) -> Reply<server_sync::ReportReceipt> {
@@ -458,7 +458,7 @@ async fn submit_bug_report(
             automatic.unwrap_or(false),
             event_type.as_deref(),
             fps_avg,
-            fps_1low,
+            one_percent_low,
             shader_count,
             error_count,
         ))
