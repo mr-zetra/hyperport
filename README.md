@@ -5,9 +5,7 @@
 <br />
 
 <p align="center">
-  <img src="assets/hyperport-nobg.png" alt="Hyperport Reborn Emblem" width="128" height="128" />
-  &nbsp;&nbsp;&nbsp;&nbsp;
-  <img src="assets/hyperport-logo.png" alt="Hyperport Reborn Crest" width="128" height="128" />
+  <img src="assets/hyperport-nobg.png" alt="Hyperport Reborn Emblem" width="152" height="152" />
 </p>
 
 # HYPERPORT REBORN — v0.6.0
