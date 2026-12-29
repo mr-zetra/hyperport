@@ -4,6 +4,15 @@ All notable changes to **Hyperport** are documented below. Full per-version note
 
 ---
 
+## v0.6.0 — Hyperport Reborn (`v0.5.1 → v0.6.0`)
+
+- **Cloudflare Workers + D1 SQLite Backend (`hyperport-server/cloudflare`)**: Replaced retired hosting with a zero-cost serverless HTTPS backend & Discord `FormData` multipart `.zip` relay, unified Main channel endpoints, GitHub/GTAHub release caching, and structured auto-telemetry (`shader-prepare`, `session`, `low-perf`, `low-spec`, `runtime-error`, `crash`).
+- **DMCA Hygiene & 100% Fidelity Defaults**: Removed `.portwatch`, duplicate decode tables, and commercial title strings across core/launcher/12 locales; moved NVIDIA driver profile management to `apps/hyperport-runtime/src/nvprofile.rs`; gated `cardmem::adaptive_drop` behind opt-in env flags; defaulted new configs to `series-x` with `DiscreteHighPerformance` VRAM-fair GPU selection across NVIDIA, AMD, and Intel.
+- **Engine, Capture & Multi-GPU Stability (`rt`, `shader_replace`, `sparse`, `ownedslab`, `dlssfg`, `sampler`, `host`, `capture`)**: Gated RT replacements on DXR Tier 1.1 (eliminating GTX 10/16 & RX 5000 `0x80070057` errors), staggered sparse unmapping (`idle_unmap_cap`), validated Streamline `HUDLessColor` dimensions, wired `WM_KEYDOWN` `F3` overlay capture with `5s` timeout, and released topmost focus across Alt-Tab / Snipping Tool / `DXGI_STATUS_OCCLUDED`.
+- **Reborn Launcher Workstation (`launcher`)**: Integrated new Reborn logos and Emerald/Obsidian Clay/Glassmorphism styling, procedural Web Audio SFX (`ON`) + toggleable ambient synth music (`OFF` default) with volume slider, zero-drop windowed streaming Console, `.zip` mod archives, auto-renamed `dxgi.dll` proxies, persistent `.hyperport-mod-order.json` sorting, and duplicate/ASI-host conflict warnings.
+
+---
+
 ## [v0.4.8](docs/releases/v0.4.8.md) — Commit/RAM Relief, All-Pool Spill Recovery, WDDM Batching & Launcher Startup Rules (`v0.4.7 → v0.4.8`)
 
 - **System RAM, Commit & VRAM Spill Recovery (`xmem`, `main.rs`, `host`, `ownedslab`, `heaps`, `pager`, `cardheld`, `oomretry`, `dlssfg`, `sharpen`, `mips`)**: Switched `XMemAllocatePhysicalPages` to lazy `SEC_RESERVE` commit on `<= 20 GiB` RAM PCs (`LARP_XMEM_LAZY_COMMIT`) with `ERROR_COMMITMENT_LIMIT` backoff retries (`LARP_COMMIT_RETRY`) and tightened `mimalloc` purge delay (`10 ms` on `<= 16 GiB` RAM); swept finished auxiliary command-list pools (`SMALL_LISTS`, `SMALL_COMPUTE_LISTS`, `COPY_LISTS`) so shadow buffers cannot leak; auto-enabled `LARP_COPY_SLAB_BUDGET` on `<= 12 GiB` GPUs; added synchronous empty heap/slab/kept-mip reclaim before `repromote_live_all`; extended reclaim tracking to `Pool::Bind`, `FrameGen`, and `Sharpen`; lowered 8 GB Series X category cap (`1664 MiB`); added PDH local-VRAM contention sampling (`cardheld`); and added `oomretry` cache-reclaim retries around heap/texture allocation failures.

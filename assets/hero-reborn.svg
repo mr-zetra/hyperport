@@ -1,0 +1,114 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 280" width="1200" height="280" role="img" aria-label="Hyperport Reborn v0.6.0 Banner">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#040807" />
+      <stop offset="52%" stop-color="#081a14" />
+      <stop offset="100%" stop-color="#040907" />
+    </linearGradient>
+    <radialGradient id="auraL" cx="18%" cy="22%" r="55%">
+      <stop offset="0%" stop-color="#10b981" stop-opacity="0.34" />
+      <stop offset="60%" stop-color="#059669" stop-opacity="0.09" />
+      <stop offset="100%" stop-color="#040807" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="auraR" cx="84%" cy="76%" r="52%">
+      <stop offset="0%" stop-color="#34d399" stop-opacity="0.26" />
+      <stop offset="55%" stop-color="#065f46" stop-opacity="0.08" />
+      <stop offset="100%" stop-color="#040807" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="accentLine" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#10b981" stop-opacity="0" />
+      <stop offset="30%" stop-color="#34d399" stop-opacity="0.9" />
+      <stop offset="50%" stop-color="#a7f3d0" stop-opacity="1" />
+      <stop offset="70%" stop-color="#10b981" stop-opacity="0.9" />
+      <stop offset="100%" stop-color="#10b981" stop-opacity="0" />
+    </linearGradient>
+    <linearGradient id="scanSweep" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#10b981" stop-opacity="0" />
+      <stop offset="50%" stop-color="#34d399" stop-opacity="0.16" />
+      <stop offset="100%" stop-color="#10b981" stop-opacity="0" />
+    </linearGradient>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M 32 0 L 0 0 0 32" fill="none" stroke="#10b981" stroke-opacity="0.08" stroke-width="1" />
+    </pattern>
+    <filter id="glow" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="5" result="blur" />
+      <feMerge>
+        <feMergeNode in="blur" />
+        <feMergeNode in="SourceGraphic" />
+      </feMerge>
+    </filter>
+    <clipPath id="frameClip">
+      <rect x="2" y="2" width="1196" height="276" rx="18" />
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#frameClip)">
+    <rect width="1200" height="280" fill="url(#bg)" />
+    <rect width="1200" height="280" fill="url(#grid)" />
+
+    <ellipse cx="220" cy="70" rx="420" ry="200" fill="url(#auraL)">
+      <animate attributeName="opacity" values="0.72;1;0.72" dur="5.2s" repeatCount="indefinite" />
+    </ellipse>
+    <ellipse cx="980" cy="215" rx="390" ry="180" fill="url(#auraR)">
+      <animate attributeName="opacity" values="0.65;0.98;0.65" dur="6.4s" repeatCount="indefinite" />
+    </ellipse>
+
+    <!-- Moving emerald shimmer sweep -->
+    <rect x="-320" y="0" width="320" height="280" fill="url(#scanSweep)">
+      <animate attributeName="x" from="-320" to="1220" dur="5.5s" repeatCount="indefinite" />
+    </rect>
+
+    <!-- Geometric orbital emblem on left -->
+    <g transform="translate(132, 140)">
+      <circle cx="0" cy="0" r="64" fill="#06120e" stroke="#10b981" stroke-opacity="0.35" stroke-width="1.5" />
+      <circle cx="0" cy="0" r="54" fill="none" stroke="#34d399" stroke-opacity="0.55" stroke-width="2" stroke-dasharray="18 10 6 10">
+        <animateTransform attributeName="transform" type="rotate" from="0 0 0" to="360 0 0" dur="18s" repeatCount="indefinite" />
+      </circle>
+      <circle cx="0" cy="0" r="42" fill="none" stroke="#059669" stroke-opacity="0.65" stroke-width="1.25" stroke-dasharray="10 14">
+        <animateTransform attributeName="transform" type="rotate" from="360 0 0" to="0 0 0" dur="12s" repeatCount="indefinite" />
+      </circle>
+      <!-- Minimalist Stylized Crest 'H' -->
+      <path d="M-19 -24 L-9 -24 L-9 -5 L9 -5 L9 -24 L19 -24 L19 24 L9 24 L9 4 L-9 4 L-9 24 L-19 24 Z" fill="#10b981" filter="url(#glow)">
+        <animate attributeName="opacity" values="0.85;1;0.85" dur="3.4s" repeatCount="indefinite" />
+      </path>
+    </g>
+
+    <!-- Center-right Typography -->
+    <g transform="translate(232, 0)">
+      <rect x="0" y="48" width="236" height="26" rx="13" fill="#0b291f" stroke="#10b981" stroke-opacity="0.55" />
+      <circle cx="16" cy="61" r="4" fill="#34d399">
+        <animate attributeName="opacity" values="1;0.35;1" dur="1.8s" repeatCount="indefinite" />
+      </circle>
+      <text x="28" y="65" fill="#6ee7b7" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="700" letter-spacing="1.8">REBORN EDITION · v0.6.0</text>
+
+      <text x="0" y="128" fill="#f0fdf4" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="52" font-weight="900" letter-spacing="2.2">HYPERPORT</text>
+      <text x="344" y="128" fill="#34d399" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="22" font-weight="700" letter-spacing="3.2">BY ZETRA</text>
+
+      <text x="0" y="164" fill="#cbd5e1" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="17" font-weight="500">
+        Universal Windows x64 DirectX 12 Runtime · Desktop Command Workstation
+      </text>
+
+      <rect x="0" y="184" width="680" height="2" fill="url(#accentLine)" />
+
+      <!-- Feature Telemetry Pills -->
+      <g transform="translate(0, 204)" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="12" font-weight="700">
+        <rect x="0" y="0" width="152" height="28" rx="7" fill="#0a2018" stroke="#10b981" stroke-opacity="0.4" />
+        <text x="14" y="18" fill="#a7f3d0">DLSS · FSR · XeSS · NR</text>
+
+        <rect x="164" y="0" width="144" height="28" rx="7" fill="#0a2018" stroke="#10b981" stroke-opacity="0.4" />
+        <text x="178" y="18" fill="#a7f3d0">4–16+ GB VRAM GUARD</text>
+
+        <rect x="320" y="0" width="166" height="28" rx="7" fill="#0a2018" stroke="#10b981" stroke-opacity="0.4" />
+        <text x="334" y="18" fill="#a7f3d0">NVIDIA · AMD · INTEL</text>
+
+        <rect x="498" y="0" width="176" height="28" rx="7" fill="#0a2018" stroke="#10b981" stroke-opacity="0.4" />
+        <text x="512" y="18" fill="#a7f3d0">CLOUDFLARE D1 + DISCORD</text>
+      </g>
+    </g>
+
+    <!-- Corner Tech Framing Brackets -->
+    <path d="M22 36 L22 18 L40 18 M1160 18 L1178 18 L1178 36 M22 244 L22 262 L40 262 M1160 262 L1178 262 L1178 244" fill="none" stroke="#34d399" stroke-opacity="0.55" stroke-width="2" stroke-linecap="round" />
+  </g>
+
+  <rect x="1.5" y="1.5" width="1197" height="277" rx="18" fill="none" stroke="#10b981" stroke-opacity="0.45" stroke-width="1.5" />
+</svg>

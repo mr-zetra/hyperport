@@ -2,4 +2,7 @@ blank_issues_enabled: false
 contact_links:
   - name: GitHub Releases & Downloads
     url: https://github.com/mr-zetra/hyperport/releases
-    about: Download the latest Stable or Test Release ZIP and check SHA256SUMS.txt
+    about: Download published Stable or Test releases and verify SHA256SUMS.txt
+  - name: GTAHub Mirror Repository
+    url: https://git.gtahub.st/zetra_x/hyperport
+    about: Official mirror repository on GTAHub

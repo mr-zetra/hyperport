@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 190" width="1200" height="190" role="img" aria-label="Hyperport Reborn 3-Tier Architecture and Cloud Relay">
+  <defs>
+    <linearGradient id="cardBg" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#091a14" />
+      <stop offset="100%" stop-color="#050b09" />
+    </linearGradient>
+    <linearGradient id="flowLine" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#059669" />
+      <stop offset="100%" stop-color="#34d399" />
+    </linearGradient>
+  </defs>
+
+  <rect x="1" y="1" width="1198" height="188" rx="14" fill="#040807" stroke="#10b981" stroke-opacity="0.3" />
+
+  <!-- Node 1: Launcher -->
+  <rect x="34" y="34" width="248" height="122" rx="12" fill="url(#cardBg)" stroke="#10b981" stroke-opacity="0.55" stroke-width="1.5" />
+  <text x="54" y="64" fill="#34d399" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="800" letter-spacing="1.2">01 · WORKSTATION</text>
+  <text x="54" y="90" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="17" font-weight="800">HyperportLauncher.exe</text>
+  <text x="54" y="114" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="12">WebAudio SFX · Mods Load Order</text>
+  <text x="54" y="134" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="12">Full Log Stream · Live Sync</text>
+
+  <!-- Node 2: Runtime -->
+  <rect x="336" y="34" width="256" height="122" rx="12" fill="url(#cardBg)" stroke="#34d399" stroke-opacity="0.65" stroke-width="1.5" />
+  <text x="356" y="64" fill="#34d399" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="800" letter-spacing="1.2">02 · DX12 RUNTIME</text>
+  <text x="356" y="90" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="17" font-weight="800">Hyperport.exe</text>
+  <text x="356" y="114" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="12">DXIL Translator · Non-DXR Gate</text>
+  <text x="356" y="134" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="12">VRAM / RAM / Sparse Guard · F9/F10</text>
+
+  <!-- Node 3: Game Isolation -->
+  <rect x="646" y="34" width="234" height="122" rx="12" fill="url(#cardBg)" stroke="#10b981" stroke-opacity="0.5" stroke-width="1.5" />
+  <text x="666" y="64" fill="#34d399" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="800" letter-spacing="1.2">03 · READ-ONLY TARGET</text>
+  <text x="666" y="90" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="17" font-weight="800">Isolated Game Build</text>
+  <text x="666" y="114" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="12">Zero Game Folder Edits</text>
+  <text x="666" y="134" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="12">External Saves, Caches &amp; Mods</text>
+
+  <!-- Node 4: Cloudflare + Discord -->
+  <rect x="934" y="34" width="232" height="122" rx="12" fill="url(#cardBg)" stroke="#10b981" stroke-opacity="0.55" stroke-width="1.5" />
+  <text x="954" y="64" fill="#34d399" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="800" letter-spacing="1.2">04 · $0 CLOUD TELEMETRY</text>
+  <text x="954" y="90" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="17" font-weight="800">Cloudflare + Discord</text>
+  <text x="954" y="114" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="12">Workers + D1 SQLite Edge API</text>
+  <text x="954" y="134" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="12">Auto Crash &amp; Perf ZIP Relay</text>
+
+  <!-- Animated Connector Beams -->
+  <line x1="282" y1="95" x2="336" y2="95" stroke="url(#flowLine)" stroke-width="2" />
+  <circle cx="282" cy="95" r="3.5" fill="#a7f3d0">
+    <animate attributeName="cx" values="284;334" dur="1.4s" repeatCount="indefinite" />
+  </circle>
+
+  <line x1="592" y1="95" x2="646" y2="95" stroke="url(#flowLine)" stroke-width="2" />
+  <circle cx="592" cy="95" r="3.5" fill="#a7f3d0">
+    <animate attributeName="cx" values="594;644" dur="1.4s" begin="0.4s" repeatCount="indefinite" />
+  </circle>
+
+  <line x1="880" y1="95" x2="934" y2="95" stroke="url(#flowLine)" stroke-width="2" />
+  <circle cx="880" cy="95" r="3.5" fill="#a7f3d0">
+    <animate attributeName="cx" values="882;932" dur="1.4s" begin="0.8s" repeatCount="indefinite" />
+  </circle>
+</svg>

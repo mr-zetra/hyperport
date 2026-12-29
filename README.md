@@ -1,82 +1,100 @@
 <div align="center">
 
-<img src="launcher/src-tauri/icons/128x128.png" alt="Hyperport Logo" width="88" height="88" />
+<img src="assets/hero-reborn.svg" alt="Hyperport Reborn v0.6.0 — Emerald Edition" width="100%" />
 
-# HYPERPORT
+<br />
 
-**Universal Windows x64 Compatibility Runtime & Desktop Launcher**
+<p align="center">
+  <img src="assets/hyperport-nobg.png" alt="Hyperport Reborn Emblem" width="128" height="128" />
+  &nbsp;&nbsp;&nbsp;&nbsp;
+  <img src="assets/hyperport-logo.png" alt="Hyperport Reborn Crest" width="128" height="128" />
+</p>
 
-[![Latest Release](https://img.shields.io/github/v/release/mr-zetra/hyperport?label=Latest%20Release&color=10b981&style=for-the-badge)](https://github.com/mr-zetra/hyperport/releases/latest)
-[![Downloads](https://img.shields.io/github/downloads/mr-zetra/hyperport/total?color=059669&style=for-the-badge)](https://github.com/mr-zetra/hyperport/releases)
-[![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011%20x64-0f172a?style=for-the-badge&logo=windows)](https://github.com/mr-zetra/hyperport/releases)
-[![API](https://img.shields.io/badge/Graphics-DirectX%2012%20%2B%20ReBAR-065f46?style=for-the-badge)](docs/ARCHITECTURE.md)
+# HYPERPORT REBORN — v0.6.0
+
+**Universal Windows x64 DirectX 12 Compatibility Runtime, Desktop Command Workstation & $0 Serverless Cloud Telemetry**
+
+[![GitHub Repository](https://img.shields.io/badge/GitHub-mr--zetra%2Fhyperport-059669?style=for-the-badge&logo=github)](https://github.com/mr-zetra/hyperport)
+[![GTAHub Mirror](https://img.shields.io/badge/GTAHub-zetra__x%2Fhyperport-10b981?style=for-the-badge&logo=git)](https://git.gtahub.st/zetra_x/hyperport)
+[![Platform](https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-062019?style=for-the-badge&logo=windows)](docs/BUILD_AND_TEST.md)
+[![DirectX 12](https://img.shields.io/badge/API-DirectX%2012%20%2B%20ReBAR-065f46?style=for-the-badge)](docs/ARCHITECTURE.md)
+[![Cloud Backend](https://img.shields.io/badge/Backend-Cloudflare%20Workers%20%2B%20D1-0b291f?style=for-the-badge&logo=cloudflare)](https://github.com/mr-zetra/hyperport)
 [![License](https://img.shields.io/badge/License-GPL--3.0--or--later-16a34a?style=for-the-badge)](LICENSE)
 
-*Built and maintained by [**Zetra (`mr-zetra`)**](https://github.com/mr-zetra)*
+*Created, Engineered & Maintained by [**Zetra (`mr-zetra`)**](https://github.com/mr-zetra)*
 
-[Download Latest Release](https://github.com/mr-zetra/hyperport/releases/latest) · [Changelog](CHANGELOG.md) · [Architecture](docs/ARCHITECTURE.md) · [Build Guide](docs/BUILD_AND_TEST.md) · [Report a Bug](.github/ISSUE_TEMPLATE/bug_report.yml)
+[GitHub Repo](https://github.com/mr-zetra/hyperport) · [GTAHub Mirror](https://git.gtahub.st/zetra_x/hyperport) · [Changelog](CHANGELOG.md) · [Architecture](docs/ARCHITECTURE.md) · [Build Guide](docs/BUILD_AND_TEST.md) · [Report a Bug](.github/ISSUE_TEMPLATE/bug_report.yml)
 
 </div>
 
----
+<img src="assets/emerald-divider.svg" alt="" width="100%" />
 
 ## Overview
 
-**Hyperport** is a dual-binary Windows x64 compatibility runtime (**`Hyperport.exe`**) and Tauri v2 desktop workstation launcher (**`HyperportLauncher.exe`**) built on Rust and DirectX 12. It keeps your original game installation **100% read-only** while isolating caches, shader translations, pipelines, saves, bindings, mods, and logs outside the game directory.
+**Hyperport Reborn** pairs a high-efficiency Windows x64 DirectX 12 compatibility runtime (**`Hyperport.exe`**) with a redesigned **Royal Emerald & Obsidian Clay/Glassmorphism** Tauri v2 workstation (**`HyperportLauncher.exe`**) and a **$0 Cloudflare Workers + D1 SQLite** cloud telemetry relay.
 
----
+Your original game installation remains **100% read-only** while translated DXIL shaders, pipeline caches, saves, bindings, load-ordered mods, presets, custom audio packs, and full session diagnostics run cleanly outside the game folder.
+
+<div align="center">
+  <img src="assets/arch-pipeline.svg" alt="Hyperport Reborn 3-Tier & Cloud Relay Architecture" width="100%" />
+</div>
+
+<img src="assets/emerald-divider.svg" alt="" width="100%" />
+
+## What's New in v0.6.0 — Hyperport Reborn
+
+- **New Visual Identity & Audio Workstation**: Integrated the new Hyperport Reborn emblem and crest across the Launcher UI, Windows taskbar icons, GitHub/GTAHub branding, and static portal, paired with **procedural Web Audio UI SFX** (ON by default) and toggleable **Ambient Synth Music** (OFF by default) with a live volume slider.
+- **100% Hardware Fidelity & External Driver Profile**: Defaulted first-run profiles to full **Series X** quality with native mip LOD clarity (`HYPERPORT_ADAPTIVE_MIP_DROP` opt-in only), ranked discrete NVIDIA/AMD/Intel GPUs fairly by VRAM (`Why::DiscreteHighPerformance`), and isolated NVIDIA driver profile updates into `apps/hyperport-runtime/src/nvprofile.rs`.
+- **Non-DXR Multi-GPU, Sparse & FG Stability**: Gated DXR ray-tracing shader replacements behind DXR Tier 1.1 hardware checks (`0x80070057` fix on GTX 10/16 & RX 5000), staggered sparse memory unmapping (`idle_unmap_cap`), validated Streamline `HUDLessColor` dimensions at 4K, and added automatic 8 GB 4K secondary LOD protection when manual bias is unset.
+- **F3 Screenshots, Alt-Tab & Capture Stability**: Added `WM_KEYDOWN` `F3` overlay capture alongside game-input polling, extended PNG readback timeout to 5 s, added `WM_ACTIVATEAPP` topmost release for Snipping Tool / OBS / Alt-Tab, and yielded on `DXGI_STATUS_OCCLUDED`.
+- **Unlimited Console & Expanded Mods Workstation**: Eliminated early-line truncation with a zero-drop streaming Console (500-row smooth DOM window + `Top (#1)` / `Earlier` / `Newer` / `Latest`), `.zip` mod archive extraction, automatic proxy `dxgi.dll` rename to `MenyooDX12.dll`, `.hyperport-mod-order.json` load-order controls, duplicate/ASI-host conflict detection, and drag-and-drop installs.
+- **$0 Serverless Cloud Telemetry**: Replaced retired hosting with Cloudflare Workers + D1 SQLite and automatic multipart Discord `.zip` diagnostics for `shader-prepare`, `session`, `low-perf`, `low-spec`, `runtime-error`, and `crash` events.
+
+<img src="assets/emerald-divider.svg" alt="" width="100%" />
 
 ## Supported Hardware & Features
 
-| Component | Support in Hyperport v0.6.0 Reborn |
+| Component | Support in Hyperport Reborn v0.6.0 |
 | --- | --- |
-| **CPUs** | **Intel** & **AMD** x64 (`SSE4.2`, `AVX`, `AVX2`, `FMA`, `BMI1`, `BMI2`, Hybrid P/Ring-E topology scheduling, `LARP_WDDM_BATCH` submit-ahead, `LARP_PHASE_QUEUE_WAIT`, `LARP_THROTTLE_D3D_BG`) |
-| **GPUs** | **NVIDIA** (GTX 900/10/16 & RTX 20/30/40/50 + `LARP_CVV` + PCI Preset K), **AMD Radeon** (Polaris, Vega & RDNA 1–4 + `LARP_FSR4_MODEL`), & **Intel Arc / Iris Xe / UHD** (`LARP_ARC_ATOMIC64`) |
-| **Graphics API & Memory** | **DirectX 12** + Agility SDK `1.620.2` + **Resizable BAR** + **4–16+ GB VRAM & WDDM Spill Recovery** (`repromote_live_all`, 16/32 MiB D3D12MA blocks, `LARP_COPY_SLAB_REUSE`, 0.5 s sparse unmap, wait-free BLAS compaction, DXCache/DStorage trim) |
-| **Upscalers & Neural Rendering** | **NVIDIA DLSS 310.9.16**, **DLSS 5 Neural Rendering Ultra** (RTX 20–50), **Ray Reconstruction & RT Ultra**, **AMD FidelityFX 2.4.0**, **Intel XeSS 3.0.2**, & **30–60+ FPS Native TAAU** |
-| **Frame Generation & VRR** | **90–120+ FPS (`2×–6×` MFG)** (`DLSS-G` / `FSR` / `XeSS-FG`), **`PresentQueue` + Smooth Frame Pacing**, **NVIDIA Reflex 2.0 & Frame Warp**, **G-SYNC / FreeSync / Adaptive Sync (`vrr_mode`)**, & **`120 FPS` cap** |
-| **Storage & Audio** | **Windows 11 `IoRing`** & **Windows 10 `Overlapped`** DirectStorage with **GhostFilter + NVTEX1 bypass + AVX2 `fast_bcpack` + persistent 8 GiB plain-ZLIB cache** & **64-bit XMA SIMD mixer** |
-| **Captures, FOV & Display** | **Fullscreen / Borderless / Windowed**, **Auto + Ultrawide**, **First-Person FOV (`70°–120°`)**, **`VI-Ultrawide v0.1.11`**, **Swapped Mouse (`SM_SWAPBUTTON`)**, **`F9` Zetra Glass HUD (`75%–200%`)**, & **`F3` PNG** |
-| **Launcher & Server** | **New Emerald `H` Logo & Forest Green / Obsidian Clay/Glassmorphism UI**, `/DEPENDENTLOADFLAG:0x800` DLL hardening, Auto-Admin elevation, Main Server telemetry/bug portal, **Clear Cache**, 12 locales & Auto-Updater |
+| **CPUs** | **Intel** & **AMD** x64 (`SSE4.2`, `AVX`, `AVX2`, `FMA`, `BMI1`, `BMI2`, Hybrid P/E topology scheduling, `vehlock` + `vehfree`, WDDM batching & submit-ahead) |
+| **GPUs** | **NVIDIA** (GTX 900/10/16 & RTX 20/30/40/50 + NVAPI CVV), **AMD Radeon** (Polaris, Vega & RDNA 1–4 + `FSR 4` model select), & **Intel Arc / Iris Xe / UHD** (`Arc` atomic64 + DXR Tier 1.1 gating) |
+| **Graphics API & Memory** | **DirectX 12** + Agility SDK `1.620.2` + **Resizable BAR** + **4–16+ GB VRAM & WDDM Spill Recovery** (16/32 MiB pools, `ownedslab` slot reuse, staggered sparse unmap, DXCache/ramtrim) |
+| **Upscalers & Neural Rendering** | **NVIDIA DLSS 310.9.16**, **Neural Rendering** (RTX 20–50), **Ray Reconstruction**, **AMD FidelityFX**, **Intel XeSS (`ID3D12PipelineLibrary` pre-warm + live `xefg` rebuild)**, & **Native TAAU** |
+| **Frame Generation & VRR** | **`2×–6×` MFG** (`DLSS-G` / `FSR` / `XeSS-FG`), **`PresentQueue` + Smooth Frame Pacing**, **NVIDIA Reflex 2.0 & Frame Warp**, **G-SYNC / FreeSync / Adaptive Sync (`vrr_mode`)** |
+| **Storage & Audio** | **Windows 11 `IoRing`** & **Windows 10 `Overlapped`** DirectStorage with **AVX2 `fast_bcpack` + persistent cache**, **64-bit XMA SIMD mixer**, plus Launcher **WebAudio SFX & Ambient Music** |
+| **Captures, Mods & HUD** | **Fullscreen / Borderless / Windowed**, **`VI-Ultrawide`**, **`F9` Emerald Glass HUD (`75%–200%`)**, **`F3` PNG w/ Overlay**, & **`.zip` / `.asi` / `.dll` / `.vise` / Script / Audio / Preset Manager** |
 
----
+<img src="assets/emerald-divider.svg" alt="" width="100%" />
 
 ## Quick Start
 
-1. Download **`Hyperport-win64.zip`** from the [**Latest Release**](https://github.com/mr-zetra/hyperport/releases/latest) (verify optionally against `SHA256SUMS.txt`).
-2. Extract into its own dedicated folder **outside** your game installation folder.
+1. Download **`Hyperport-win64.zip`** from the repository's **Releases** page once published (verify optionally against `SHA256SUMS.txt`).
+2. Extract into its own dedicated folder **outside** your game installation directory.
 3. Launch **`HyperportLauncher.exe`** (automatically requests Administrator privileges for driver profiles and runtime setup).
 4. Complete First-Run Setup:
-   - Point **Game Directory** to your read-only game folder.
-   - Install verified **Runtimes** in the **Runtimes** tab (uses `get-runtimes.ps1` with SHA-256 verification).
-   - Run **Prepare Shaders** before first launch (`Full` recommended on initial setup).
-5. Click **Play**. Compatible saves, bindings, and shader caches carry forward across updates.
+   - Point **Game Folder** to your read-only game directory.
+   - Install verified **Runtimes** in the **Runtimes** tab (SHA-256 verified via `get-runtimes.ps1`).
+   - Run **Prepare Shaders** (`Full` recommended on initial setup).
+5. Click **Play**. Saves, bindings, mods, and shader caches carry forward across updates cleanly.
 
 ---
 
-## Default In-App Hotkeys
+## Default Hotkeys
 
 | Key | Action | Customizable |
 | --- | --- | --- |
-| **`F3`** | Save full-resolution lossless PNG screenshot (SDR & HDR10) | Yes (**Settings → Keybinds**) |
+| **`F3`** | Capture full-resolution lossless PNG screenshot with overlay (SDR & HDR10) | Yes (**Settings → Controls**) |
 | **`F9`** | Toggle live Performance & Memory Overlay | Built-in |
-| **`F10`** | Open in-game Graphics / Upscaler / FG settings menu (syncs live with Launcher) | Built-in |
+| **`F10`** | Open in-game Graphics / Upscaler / FG settings menu (live sync with Launcher) | Built-in |
 | **`F11`** | Toggle Launcher fullscreen mode | Built-in |
----
+
+<img src="assets/emerald-divider.svg" alt="" width="100%" />
 
 ## Support Zetra (UPI)
 
-If Hyperport helped you run or test the title smoothly, you can support ongoing development directly via **UPI**:
+If Hyperport Reborn helps your setup run smoother, you can support development directly via **UPI**:
 
-- **UPI ID:** `mushi@junio` (`upi://pay?pa=mushi@junio&pn=Zetra&cu=INR`)
-
-<p align="center">
-  <img src="docs/upi_qr.jpeg" alt="UPI QR — mushi@junio" width="220" />
-</p>
-
----
-
-github.com/mr-zetra/hyperport
+- **UPI ID:** `mushi@junio` (`upi://pay?pa=mushi@junio&pn=Zetra&cu=INR`) — also available as a scannable QR inside **Launcher → Support Zetra**.
 
 ---
 
@@ -102,9 +120,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\package-release.ps1
 
 ```text
 hyperport/
-├── apps/hyperport-runtime/   # Hyperport.exe compatibility runtime & CLI tools
+├── apps/hyperport-runtime/   # Hyperport.exe compatibility runtime, nvprofile, mods loader & CLI tools
+├── assets/                   # Official Reborn logos & animated Emerald/Obsidian repository SVGs
 ├── crates/                   # Core PE, loader, HLE, DirectX 12 GPU, shader, audio & ultrawide crates
-├── launcher/                 # Tauri v2 desktop launcher (Vite/TS UI + Rust backend)
+├── launcher/                 # Tauri v2 desktop launcher (Vite/TS + WebAudio + Rust backend)
 ├── shaders/                  # HLSL replacement shaders & DXC compile sources
 ├── scripts/                  # SHA-256 verified optional runtime downloader (get-runtimes.ps1)
 ├── tools/                    # Local release build & packaging scripts
@@ -116,7 +135,7 @@ hyperport/
 
 ## Documentation
 
-- [Changelog & Release Archive](CHANGELOG.md) ([`v0.3.3` Notes](docs/releases/v0.3.3.md) · [`v0.3.2` Notes](docs/releases/v0.3.2.md) · [`v0.3.1` Notes](docs/releases/v0.3.1.md) · [`v0.3.0` Notes](docs/releases/v0.3.0.md) · [`v0.2.8` Notes](docs/releases/v0.2.8.md) · [`v0.2.7` Notes](docs/releases/v0.2.7.md) · [`v0.2.6` Notes](docs/releases/v0.2.6.md) · [`v0.2.5` Notes](docs/releases/v0.2.5.md) · [`v0.2.0` Notes](docs/releases/v0.2.0.md))
+- [Changelog & Release Archive](CHANGELOG.md)
 - [Architecture Overview](docs/ARCHITECTURE.md)
 - [Build & Test Report](docs/BUILD_AND_TEST.md)
 - [Read-Only Game Protection Policy](docs/READ_ONLY_GAME_PROTECTION.md)
