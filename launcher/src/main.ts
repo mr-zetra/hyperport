@@ -482,7 +482,7 @@ async function refreshServerOverview(): Promise<void> {
     serverOverview = {
       online: false,
       channel: 'main',
-      serverUrl: config.serverUrl || 'https://hyperport-server.zetra.workers.dev',
+      serverUrl: config.serverUrl || 'https://hyperport-server.zetrax472.workers.dev',
       playersOnline: 0,
       mainPlayers: 0,
       testingPlayers: 0,
@@ -2950,7 +2950,7 @@ function drawSettingsTabContent(): void {
               <p class="setting-desc">${tx('Unified 3-in-1 server endpoint hosting API, unified database, and web portal. Mirrors GitHub and GTAHub automatically.')}</p>
             </div>
             <div class="setting-control-cell wide">
-              <input type="text" class="input path-input sm" data-server-url value="${esc(config.serverUrl ?? '')}" placeholder="https://hyperport-server.zetra.workers.dev">
+              <input type="text" class="input path-input sm" data-server-url value="${esc(config.serverUrl ?? '')}" placeholder="https://hyperport-server.zetrax472.workers.dev">
             </div>
           </div>
           <div class="setting-row">
@@ -4120,7 +4120,7 @@ function renderCredits(): string {
                   <p>${tx('Ultrawide HUD/FOV scaling v0.1.11, MFG-Unlocker, D3D12 Memory Allocator (MIT), DirectX 12 Agility SDK, DXC, mimalloc (MIT), and Tauri v2.')}</p>
                 </div>
                 <div class="credit-card-foot">
-                  <span class="credit-repo-url">hyperport-server.zetra.workers.dev</span>
+                  <span class="credit-repo-url">hyperport-server.zetrax472.workers.dev</span>
                   <button type="button" class="btn sm" data-action="open-link" data-link="hyperport-website"><span>${tx('Open Site')}</span></button>
                 </div>
               </article>
@@ -6764,7 +6764,7 @@ function wireEvents(): void {
       void saveConfig(t('Server telemetry updated')).catch(() => undefined)
       void refreshServerOverview()
     } else if (target.hasAttribute('data-server-url')) {
-      config.serverUrl = target.value.trim() || 'https://hyperport-server.zetra.workers.dev'
+      config.serverUrl = target.value.trim() || 'https://hyperport-server.zetrax472.workers.dev'
       void saveConfig(t('Hyperport Server URL updated')).catch(() => undefined)
       void refreshServerOverview()
     } else if (target.dataset.kbBool && bindingsState) {
@@ -6871,7 +6871,7 @@ function wireEvents(): void {
       void saveConfig(t('Server telemetry updated')).catch(() => undefined)
       void refreshServerOverview()
     } else if (target.hasAttribute('data-server-url')) {
-      config.serverUrl = target.value.trim() || 'https://hyperport-server.zetra.workers.dev'
+      config.serverUrl = target.value.trim() || 'https://hyperport-server.zetrax472.workers.dev'
       void saveConfig(t('Hyperport Server URL updated')).catch(() => undefined)
       void refreshServerOverview()
     } else if (target.dataset.kbBool && bindingsState) {

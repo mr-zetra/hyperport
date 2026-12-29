@@ -576,7 +576,7 @@ async fn import_vodka_data(
 /// Community links the launcher may open. Only these fixed URLs are accepted.
 const COMMUNITY_LINKS: &[(&str, &str)] = &[
     ("gtahub-repo", "https://git.gtahub.st/zetra_x/hyperport"),
-    ("hyperport-website", "https://hyperport-server.zetra.workers.dev"),
+    ("hyperport-website", "https://hyperport-server.zetrax472.workers.dev"),
     ("support-zetra", "upi://pay?pa=mushi@junio&pn=Zetra&cu=INR"),
     ("github", "https://github.com/mr-zetra/hyperport"),
     ("github-releases", "https://github.com/mr-zetra/hyperport/releases"),
@@ -1524,8 +1524,13 @@ fn open_link(name: String, state: State<'_, Launcher>) -> Reply<()> {
             let cfg = config::Config::load(&state.base).ok();
             let custom = cfg
                 .map(|c| c.server_url)
-                .filter(|u| !u.trim().is_empty() && !u.contains("plugged.host") && !u.contains("51.159.118.250"))
-                .unwrap_or_else(|| "https://hyperport-server.zetra.workers.dev".to_owned());
+                .filter(|u| {
+                    !u.trim().is_empty()
+                        && !u.contains("plugged.host")
+                        && !u.contains("51.159.118.250")
+                        && !u.contains("hyperport-server.zetra.workers.dev")
+                })
+                .unwrap_or_else(|| "https://hyperport-server.zetrax472.workers.dev".to_owned());
             custom_web = custom;
             &custom_web
         } else {

@@ -15,8 +15,8 @@ use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
 use crate::{config::Config, hardware::Hardware};
 
-pub const DEFAULT_SERVER_URL: &str = "https://hyperport-server.zetra.workers.dev";
-pub const FALLBACK_SERVER_URL: &str = "https://hyperport-server.zetra.workers.dev";
+pub const DEFAULT_SERVER_URL: &str = "https://hyperport-server.zetrax472.workers.dev";
+pub const FALLBACK_SERVER_URL: &str = "https://hyperport-server.zetrax472.workers.dev";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -51,6 +51,7 @@ pub fn resolve_server_bases(custom: &str) -> Vec<String> {
         && (trimmed.starts_with("https://") || trimmed.starts_with("http://"))
         && !trimmed.contains("plugged.host")
         && !trimmed.contains("51.159.118.250")
+        && !trimmed.contains("hyperport-server.zetra.workers.dev")
     {
         return vec![trimmed.to_owned()];
     }
