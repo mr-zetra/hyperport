@@ -339,7 +339,7 @@ export const launchFields: LaunchFieldMeta[] = [
   {
     key: 'discordRpc',
     label: 'Discord Rich Presence',
-    description: 'Shows Grand Theft Auto VI on Discord with a Hyperport GitHub button.',
+    description: 'Shows your Hyperport Reborn session on Discord with the official logo and GitHub link.',
     control: 'toggle',
   },
   {

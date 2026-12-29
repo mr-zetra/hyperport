@@ -4257,7 +4257,6 @@ fn checked_device(
             }
             #[cfg(feature = "aftermath")]
             crate::aftermath::enable();
-            crate::nvprofile::apply();
         });
     }
     // SAFETY: a hardware adapter and feature buffers of the indicated sizes.
@@ -4580,7 +4579,9 @@ fn create(usage: HostUse, select: fn(HostUse) -> Result<SelectedDevice, DeviceFa
         if policy.vendor == crate::vendor::Vendor::Nvidia {
             let xess_fg = crate::xefg::on();
             let requested = crate::dlssfg::dlss_asked_at_start() || crate::streamline::preload_requested();
-            if usage.needs_streamline(xess_fg, requested) {
+            let rtx_or_unlocker =
+                crate::vendor::nvidia_rtx_adapter(name) || crate::streamline::dlss_fg_unlocker_active();
+            if usage.needs_streamline(xess_fg, requested) && rtx_or_unlocker {
                 crate::streamline::init(&device);
             } else if usage == HostUse::Gameplay && !xess_fg {
                 crate::streamline::skip_for_fg_off();
@@ -4627,6 +4628,8 @@ fn create(usage: HostUse, select: fn(HostUse) -> Result<SelectedDevice, DeviceFa
         tracing::info!("host device: D3D12 device made");
         if usage == HostUse::Gameplay {
             crate::driverthreads::keep_aside();
+            crate::xess::prewarm();
+            crate::dlss::nr::prewarm();
         }
         // Before anything else has a static sampler (larpcity/larp #1858 + #3431).
         if policy.sampler_priming == crate::vendor::SamplerPriming::NativeRoots {
@@ -22786,6 +22789,16 @@ impl Host {
         if WINDOW_LOST.load(Ordering::Acquire) {
             return None;
         }
+        // Rebuild the swap chain live when XeSS FG turns on/off or hands off to FSR FG.
+        // Drop `*presenter = None` BEFORE dropping `_pending_xefg` so the DXGI proxy
+        // swap-chain refcount reaches 0 before `xefgSwapChainDestroy` runs.
+        if presenter.is_some() && crate::xefg::needs_swapchain_rebuild() {
+            settle_now(WHY_SYNC);
+            invalidate_target_views();
+            let pending_xefg = crate::xefg::begin_rebuild();
+            *presenter = None;
+            drop(pending_xefg);
+        }
         if presenter.is_none() {
             *presenter = match self.presenter(width, height, format) {
                 Ok(p) => Some(p),
@@ -22981,7 +22994,7 @@ impl Host {
             }
 
             let diagnostic_composed = diagnostic_capture && drawn && !crate::capture::scene_only();
-            let composed_capture = (diagnostic_composed || photo.is_some())
+            let composed_capture = diagnostic_composed
                 .then(|| {
                     to(&mut state, D3D12_RESOURCE_STATE_COPY_SOURCE);
                     crate::capture::read_back(&self.device, list, &back)
@@ -23000,6 +23013,15 @@ impl Host {
             } else {
                 None
             };
+            // F3 photo capture reads back after the Hyperport overlay is drawn so
+            // F9/F10/advisor diagnostics appear cleanly in full-res screenshots.
+            let photo_capture = photo
+                .is_some()
+                .then(|| {
+                    to(&mut state, D3D12_RESOURCE_STATE_COPY_SOURCE);
+                    crate::capture::read_back(&self.device, list, &back)
+                })
+                .flatten();
             #[cfg(feature = "diagnostics")]
             let probe = if slot.is_some() { None } else { crate::capture::probe(&self.device, list, texture) };
             // Diagnostics: rows for the pass recorder's flash detector.
@@ -23032,7 +23054,7 @@ impl Host {
             if let Some((buffer, footprint)) = diagnostic {
                 crate::capture::save_read_back(frame, buffer, footprint);
             }
-            if let (Some(photo), Some((buffer, footprint))) = (photo, composed_capture) {
+            if let (Some(photo), Some((buffer, footprint))) = (photo, photo_capture) {
                 let hdr_paper_white = crate::hdr::hdr_active().then(crate::hdr::paper_white);
                 let _ = photo.send(crate::capture::photo::PhotoFrame { buffer, footprint, hdr_paper_white });
             }
@@ -23056,6 +23078,10 @@ impl Host {
                 };
                 crate::reflex::present_call_end(reflex_frame);
                 presented(hr);
+                // DXGI_STATUS_OCCLUDED (0x087A0001): desktop locked, minimized, or UAC/Snipping overlay active.
+                if hr.0 == 0x087A_0001 {
+                    std::thread::sleep(std::time::Duration::from_millis(8));
+                }
                 note_hitch_us(HITCH_PRESENT, present_t0.elapsed().as_micros() as u64);
                 if held > 1 && hr.0 == 0 && !crate::frame::adaptive_holding() {
                     drain_flips(&p.swap_chain, held);
@@ -24908,7 +24934,7 @@ pub fn alt_enter(hwnd: *mut std::ffi::c_void, message: u32, wparam: usize, lpara
     }
     let watched = matches!(
         message,
-        WM_ACTIVATE | WM_SIZE | WM_DISPLAYCHANGE | WM_DPICHANGED | WM_WINDOWPOSCHANGED
+        WM_ACTIVATE | WM_ACTIVATEAPP | WM_SIZE | WM_DISPLAYCHANGE | WM_DPICHANGED | WM_WINDOWPOSCHANGED
     );
     if shown != 0 && hwnd as usize == shown {
         if matches!(message, WM_DISPLAYCHANGE | WM_DPICHANGED) {
@@ -24984,6 +25010,14 @@ pub fn alt_enter(hwnd: *mut std::ffi::c_void, message: u32, wparam: usize, lpara
                         }
                     }
                 }
+                WM_ACTIVATEAPP => {
+                    if wparam == 0 && topmost {
+                        if let Some(backdrop) = backdrop() {
+                            let _ = SetWindowPos(backdrop, Some(HWND_NOTOPMOST), 0, 0, 0, 0, z_only);
+                        }
+                        let _ = SetWindowPos(window, Some(HWND_NOTOPMOST), 0, 0, 0, 0, z_only);
+                    }
+                }
                 // A minimized game leaves no black monitor behind.
                 WM_SIZE if wparam == SIZE_MINIMIZED as usize => hide_backdrop(),
                 // Back from minimized: the activation came while still iconic,
@@ -25024,6 +25058,15 @@ pub fn alt_enter(hwnd: *mut std::ffi::c_void, message: u32, wparam: usize, lpara
     const ALT: isize = 1 << 29;
     // The key was already down: a repeat.
     const REPEAT: isize = 1 << 30;
+    if message == WM_KEYDOWN
+        && lparam & ALT == 0
+        && lparam & REPEAT == 0
+        && hwnd as usize == shown
+        && let Ok(vk) = u8::try_from(wparam)
+        && crate::capture::is_screenshot_vk(vk)
+    {
+        crate::capture::request_screenshot();
+    }
     const VK_RETURN: usize = 0x0D;
     let enter = match message {
         WM_SYSKEYDOWN => wparam == VK_RETURN,
@@ -25061,6 +25104,11 @@ unsafe impl Send for Windowed {}
 static WINDOWED: Mutex<Option<Windowed>> = Mutex::new(None);
 /// Packed swapchain dimensions `(width << 32) | height` for borderless aspect fitting.
 static SWAPCHAIN_SIZE: AtomicU64 = AtomicU64::new(0);
+
+/// Returns the latest packed swapchain size `(width << 32) | height`.
+pub(crate) fn swapchain_size_packed() -> u64 {
+    SWAPCHAIN_SIZE.load(Ordering::Relaxed)
+}
 /// Full-monitor black backdrop window behind a letterboxed borderless game window.
 static BACKDROP: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 

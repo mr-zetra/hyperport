@@ -360,7 +360,11 @@ pub fn status() -> String {
         if crate::streamline::active() {
             return "Streamline active this run; restart to switch generator to XeSS (FG paused).".to_owned();
         }
-        return "XeSS Frame Generation is selected; restart the game (or wait for swap-chain handoff) with libxess_fg.dll and libxell.dll installed.".to_owned();
+        return if crate::xefg::rebuild_pending() || crate::xefg::on() {
+            "Switching swap chain to Intel XeSS frame generation at the next present.".to_owned()
+        } else {
+            "XeSS Frame Generation is selected; install libxess_fg.dll and libxell.dll beside Hyperport.exe.".to_owned()
+        };
     }
     let (generator, most) = match offered() {
         Ok(found) => found,
@@ -2667,14 +2671,28 @@ fn streamline_frame(
         }
         return failed(&mut earlier, "no_reflex");
     }
-    // Track window focus so Alt-Tabbing never permanently exhausts SL_STUCK_TRIES
-    // and regaining focus immediately re-arms Streamline DLSS-G.
+    // Track sustained window focus loss (>= 300 ms with a non-null foreign
+    // foreground HWND) so transient overlay/screen-share/Alt-Tab composition
+    // flashes never spam full DLSS-G teardown & re-arm cycles every few seconds.
     let focused = focused_window(swap_chain);
     static WAS_FOCUSED: AtomicBool = AtomicBool::new(true);
-    let focus_regained = focused && !WAS_FOCUSED.swap(true, Relaxed);
-    if !focused {
-        WAS_FOCUSED.store(false, Relaxed);
-    }
+    static LOST_AT: Mutex<Option<Instant>> = Mutex::new(None);
+    let now_focus = Instant::now();
+    let focus_regained = if focused {
+        let lost_long_enough = LOST_AT
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+            .is_some_and(|t| now_focus.duration_since(t) >= Duration::from_millis(300));
+        !WAS_FOCUSED.swap(true, Relaxed) && lost_long_enough
+    } else {
+        let mut guard = LOST_AT.lock().unwrap_or_else(|e| e.into_inner());
+        let first_loss = guard.get_or_insert(now_focus);
+        if now_focus.duration_since(*first_loss) >= Duration::from_millis(300) {
+            WAS_FOCUSED.store(false, Relaxed);
+        }
+        false
+    };
     if focus_regained {
         *earlier = None;
     }
@@ -2729,7 +2747,11 @@ fn streamline_frame(
     // yields an empty diff mask and makes Streamline optical-flow smear across
     // letterbox borders. Still allocate `kept` when Frame Warp needs a target.
     let stretch = size != window;
-    let tag_hudless_enabled = use_hudless_tag(over.len());
+    let over_matches_size = over.iter().all(|plane| {
+        let (_, (w, h, _)) = describe(&plane.0.texture);
+        w == u64::from(size[0]) && h == size[1]
+    });
+    let tag_hudless_enabled = use_hudless_tag(over.len()) && over_matches_size;
     let path = crate::framewarp::generation_path(!over.is_empty(), p.field_refused);
     if crate::framewarp::active() {
         // Say why no warp is recorded under DLSS-G; a recorded one says its own.

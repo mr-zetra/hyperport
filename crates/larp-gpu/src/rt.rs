@@ -266,6 +266,37 @@ fn options5_failure_is_distinct_from_an_insufficient_tier() {
     assert!(raytracing_support(Ok(D3D12_RAYTRACING_TIER(12))).unwrap());
 }
 
+/// Returns `true` when hardware ray tracing (`D3D12_RAYTRACING_TIER_1_1+`) is
+/// both supported by the adapter and enabled (`LARP_RT != off`).
+/// Safe to query from shader-replacement selection without initializing RT pools.
+pub(crate) fn tier11_supported() -> bool {
+    if off() {
+        return false;
+    }
+    let cached = TIER.load(Ordering::Relaxed);
+    if cached != 0 {
+        return cached as i32 >= D3D12_RAYTRACING_TIER_1_1.0;
+    }
+    let Some(host) = host() else {
+        return false;
+    };
+    let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS5::default();
+    // SAFETY: read-only feature support query against initialized D3D12 device.
+    let asked = unsafe {
+        host.device.CheckFeatureSupport(
+            D3D12_FEATURE_D3D12_OPTIONS5,
+            (&raw mut options).cast(),
+            size_of_val(&options) as u32,
+        )
+    };
+    if asked.is_err() {
+        return false;
+    }
+    let tier = options.RaytracingTier.0;
+    TIER.store(tier as u64, Ordering::Relaxed);
+    tier >= D3D12_RAYTRACING_TIER_1_1.0
+}
+
 fn make_ready() -> Option<Ready> {
     let _zone = larp_tracy::zone!("ray tracing: set-up");
     let host = host()?;
@@ -5347,14 +5378,11 @@ fn host_inputs(
     }
 }
 
-/// In place of the DLL's `GetRaytracingAccelerationStructurePrebuildInfo(inputs, stream,
-/// info)`: the sizes (result, scratch, update scratch) the title is told for a structure of the
-/// 24-byte D3D12 inputs at `inputs` (descriptions as the build's, [`header`] and [`describe`]),
-/// the host device's prebuild of them; 0 for inputs the layer does not build by their
-/// description (counted by why), which the title takes as no structure. `None` without host
-/// ray tracing ([`ready`]): the console library answers ([`crate::bvh`]). The stream
-/// description (the console's, of a dehydrated structure) is null at every call the title
-/// makes; one that is not is said once, counted and not read.
+/// Translates the title's `GetRaytracingAccelerationStructurePrebuildInfo(inputs, stream,
+/// info)` into the host device's prebuild result (`[result, scratch, update_scratch]`),
+/// returning `None` when host ray tracing is unavailable ([`ready`]) so the console library
+/// answers ([`crate::bvh`]). Any unsupported input error logs cleanly once and zeroes the
+/// size triple so the host never attempts an invalid build.
 pub(crate) fn prebuild(inputs: u64, stream: u64) -> Option<[u64; 3]> {
     if off() {
         // Make the empty TLAS before the title creates views. The guest still
@@ -5408,6 +5436,13 @@ pub(crate) fn prebuild(inputs: u64, stream: u64) -> Option<[u64; 3]> {
             Some([result, scratch, update])
         }
         Err(r) => {
+            static LOGGED_REFUSAL: std::sync::Once = std::sync::Once::new();
+            LOGGED_REFUSAL.call_once(|| {
+                tracing::warn!(
+                    refusal = ?r,
+                    "host ray tracing: unsupported acceleration structure input during prebuild"
+                );
+            });
             r.zero();
             Some([0; 3])
         }

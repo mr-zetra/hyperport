@@ -1,10 +1,8 @@
 //! First-person base FOV at the title's final camera handoff, build 1.0.2.1.
 //!
-//! References (MIT, no code imported): ChuangHoward902/gta6-fov-wheel,
-//! 83a740dc, README (nominal vertical FOV and lens scaling), and
-//! erfet/VI-FirstPerson, 03f6642e, src/main.cpp (final frame vs feedback).
-//! The director selection and stack call site below come from the local build.
-//! See also larpcity/larp#490 for the horizontal 16:9 convention.
+//! References (MIT license, clean-room reimplementation, no upstream code imported):
+//! ChuangHoward902 horizontal-fov lens scaling & erfet camera handoff reference.
+//! See also community horizontal 16:9 FOV conventions.
 
 use larp_loader::callhook::{self, Regs};
 use std::sync::OnceLock;

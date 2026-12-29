@@ -45,8 +45,6 @@ use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
 use windows::core::{Interface, s};
 
-const INTEL: u32 = 0x8086;
-
 /// The host card's vendor and device ids, and whether the host is native
 /// Windows (not Wine), once the device is made ([`set_host`]); 0 before.
 static VENDOR: AtomicU32 = AtomicU32::new(0);
@@ -61,6 +59,8 @@ pub(crate) struct Card {
     /// Of those, an A-series card (Alchemist) or the integrated Arc of the
     /// same architecture (Meteor Lake, Arrow Lake).
     pub(crate) alchemist: bool,
+    /// Of those, a Battlemage discrete/integrated Arc GPU (`0xE2xx`).
+    pub(crate) battlemage: bool,
 }
 
 /// Whether an Intel adapter of `device` is Alchemist: the A-series cards
@@ -70,10 +70,21 @@ fn alchemist_device(device: u32) -> bool {
     matches!(device & 0xff00, 0x5600 | 0x7d00)
 }
 
+/// Whether an Intel adapter of `device` is Battlemage (`B580`/`B570`, `0xE2xx`).
+/// Integrated Intel UHD / Iris Xe GPUs must NOT take Battlemage-only
+/// command-memory fragmentation workarounds.
+fn battlemage_device(device: u32) -> bool {
+    matches!(device & 0xff00, 0xe200 | 0x6400)
+}
+
 /// [`Card`] of a host with `ids` (vendor, device), native Windows or not.
 pub(crate) fn card_of(ids: Option<(u32, u32)>, native: bool) -> Card {
     match ids {
-        Some((INTEL, device)) if native => Card { intel: true, alchemist: alchemist_device(device) },
+        Some((crate::vendor::INTEL, device)) if native => Card {
+            intel: true,
+            alchemist: alchemist_device(device),
+            battlemage: battlemage_device(device),
+        },
         _ => Card::default(),
     }
 }
@@ -194,10 +205,10 @@ pub(crate) fn mesh_rest() -> MeshRest {
 }
 
 /// Whether each host list takes a command allocator of its own
-/// (`CLANCY_ALLOCATOR_PER_LIST`): a set value wins; unset, on an Intel card
-/// under Windows that is not Alchemist.
+/// (`CLANCY_ALLOCATOR_PER_LIST`): a set value wins; unset, on an Intel
+/// Battlemage card under Windows (not Alchemist, UHD, or Iris Xe).
 fn allocator_per_list_for(env: Option<&str>, card: Card) -> bool {
-    said("CLANCY_ALLOCATOR_PER_LIST", env, &[]).unwrap_or(card.intel && !card.alchemist)
+    said("CLANCY_ALLOCATOR_PER_LIST", env, &[]).unwrap_or(card.intel && card.battlemage)
 }
 
 /// [`allocator_per_list_for`] of this host, read once after the device is
@@ -212,12 +223,12 @@ pub(crate) fn allocator_per_list() -> bool {
 
 /// The units after which a title list goes on in a fresh host list
 /// (`CLANCY_LIST_CUT`, 0 never): a number set wins (`0` or a word that is no
-/// number: never); unset, 256 on an Intel card under Windows that is not
-/// Alchemist, else never.
+/// number: never); unset, 256 on an Intel Battlemage card under Windows,
+/// else never.
 fn list_cut_for(env: Option<&str>, card: Card) -> u32 {
     match env.map(str::trim).filter(|v| !v.is_empty()) {
         Some(v) => v.parse::<u32>().unwrap_or(0),
-        None if card.intel && !card.alchemist => 256,
+        None if card.intel && card.battlemage => 256,
         None => 0,
     }
 }
@@ -396,6 +407,7 @@ pub(crate) fn record_rest(list: &ID3D12GraphicsCommandList) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::vendor::INTEL;
 
     const B580: Option<(u32, u32)> = Some((INTEL, 0xe20b));
     const A770: Option<(u32, u32)> = Some((INTEL, 0x56a0));
@@ -404,10 +416,11 @@ mod tests {
 
     #[test]
     fn only_an_intel_card_under_windows_counts() {
-        assert_eq!(card_of(B580, true), Card { intel: true, alchemist: false });
-        assert_eq!(card_of(A770, true), Card { intel: true, alchemist: true });
+        assert_eq!(card_of(B580, true), Card { intel: true, alchemist: false, battlemage: true });
+        assert_eq!(card_of(A770, true), Card { intel: true, alchemist: true, battlemage: false });
         assert_eq!(card_of(Some((INTEL, 0x7d55)), true).alchemist, true, "Meteor Lake's integrated Arc");
         assert_eq!(card_of(Some((INTEL, 0x64a0)), true).alchemist, false, "Lunar Lake (Xe2)");
+        assert_eq!(card_of(Some((INTEL, 0x46a6)), true), Card { intel: true, alchemist: false, battlemage: false });
         assert_eq!(card_of(B580, false), Card::default(), "under Wine");
         assert_eq!(card_of(RX7800, true), Card::default());
         assert_eq!(card_of(RTX4070, true), Card::default());

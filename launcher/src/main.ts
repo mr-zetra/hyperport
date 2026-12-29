@@ -96,8 +96,9 @@ import type {
   VramObserved,
 } from './types'
 import { backendText } from './backend-text'
+import { launcherAudio } from './audio'
 import hyperportLogo from './assets/hyperport-logo.png'
-import gta6Logo from './assets/gta6-logo.png'
+import newLogo from './assets/newlogo.png'
 import upiQrImage from './assets/upi_qr.jpeg'
 import './theme.css'
 import './style.css'
@@ -150,7 +151,9 @@ const TITLE_CASE: Values = {
   full: 'Full',
 }
 
-const MAX_LOG_LINES = 1500
+// Retain every log line in memory (no first-line deletion at 1,500 or 50,000 lines),
+// while rendering a 500-row slice into the DOM for smooth scrolling.
+const CONSOLE_DOM_WINDOW = 500
 const app = document.querySelector<HTMLDivElement>('#app')!
 
 /* Application State */
@@ -203,6 +206,8 @@ let logLines: StoredLogLine[] = []
 let logFilter: LogFilter = 'all'
 let logSearch = ''
 let autoScroll = true
+let consoleWindowEnd: number | null = null
+let fpsSessionSamples: number[] = []
 let search = ''
 let settingsTab: SettingsTab = 'graphics'
 let untestedOpen = false
@@ -249,6 +254,8 @@ interface ModEntry {
   enabled: boolean
   source: string
   readOnly?: boolean
+  orderIndex?: number
+  conflict?: string | null
 }
 
 interface ModRepoStatus {
@@ -279,7 +286,7 @@ let modProgress: { id: string; message: string; bytes: number; total: number | n
 type ReleaseCategory = 'new' | 'improved' | 'changed' | 'fixed'
 type ReleaseFilter = 'all' | ReleaseCategory
 
-let selectedReleaseId = 'v0.5.0'
+let selectedReleaseId = 'v0.6.0'
 let releaseFilter: ReleaseFilter = 'all'
 let creditsSubTab: 'credits' | 'licenses' = 'credits'
 let githubStats: GithubCommunityStats | null = null
@@ -476,7 +483,7 @@ async function refreshServerOverview(): Promise<void> {
     serverOverview = {
       online: false,
       channel: 'main',
-      serverUrl: config.serverUrl || 'http://fr3.plugged.host:43840',
+      serverUrl: config.serverUrl || 'https://hyperport-server.zetra.workers.dev',
       playersOnline: 0,
       mainPlayers: 0,
       testingPlayers: 0,
@@ -566,9 +573,6 @@ function updateReportModal(): void {
           <div style="display:flex;gap:8px;flex-wrap:wrap">
             <button type="button" class="btn sm" data-action="copy-github-report"${reportSubmitting ? ' disabled' : ''}>
               ${icons.github}<span>${tx('Open GitHub Issues')}</span>
-            </button>
-            <button type="button" class="btn sm" data-action="open-link" data-link="portwatch-report"${reportSubmitting ? ' disabled' : ''}>
-              ${icons.shieldCheck}<span>${tx('Report on PortWatch')}</span>
             </button>
           </div>
           <div class="hp-modal-actions">
@@ -1074,10 +1078,29 @@ function scheduleColorSave(): void {
 
 function resetLiveMetrics(kind: ProcessKind): void {
   telemetry = { startedAt: Date.now(), fps: null, frameMs: null, hasIntervalTotal: false }
+  if (kind === 'play') {
+    fpsSessionSamples = []
+  }
   if (kind === 'shaders') {
     shaderStats = { translated: null, total: null, cached: null, pipelines: null }
     shaderPipelineSum = 0
   }
+}
+
+function recordFpsSample(fps: number): void {
+  if (!Number.isFinite(fps) || fps <= 0 || fps > 1000) return
+  fpsSessionSamples.push(fps)
+  if (fpsSessionSamples.length > 512) {
+    fpsSessionSamples.shift()
+  }
+}
+
+function computeOnePercentLow(): number | null {
+  if (fpsSessionSamples.length < 4) return telemetry.fps
+  const sorted = [...fpsSessionSamples].sort((a, b) => a - b)
+  const count = Math.max(1, Math.floor(sorted.length * 0.05))
+  const slice = sorted.slice(0, count)
+  return slice.reduce((sum, v) => sum + v, 0) / slice.length
 }
 
 function ingestLogMetrics(line: LogLine): void {
@@ -1091,6 +1114,7 @@ function ingestLogMetrics(line: LogLine): void {
         telemetry.fps = (frames * 1e6) / us
         telemetry.frameMs = us / (frames * 1000)
         telemetry.hasIntervalTotal = true
+        recordFpsSample(telemetry.fps)
         updateHeroLiveReadout()
         updateTopbarLiveChip()
       }
@@ -1098,7 +1122,10 @@ function ingestLogMetrics(line: LogLine): void {
       const fpsMatch = text.match(/\b(\d+(?:\.\d+)?)\s*fps(?:,\s*(\d+(?:\.\d+)?)\s*ms\/frame)?/i)
       if (fpsMatch) {
         const fps = Number.parseFloat(fpsMatch[1])
-        if (Number.isFinite(fps)) telemetry.fps = fps
+        if (Number.isFinite(fps)) {
+          telemetry.fps = fps
+          recordFpsSample(fps)
+        }
         if (fpsMatch[2]) {
           const ms = Number.parseFloat(fpsMatch[2])
           if (Number.isFinite(ms)) telemetry.frameMs = ms
@@ -1183,7 +1210,7 @@ function getTopbarSubtitle(): string {
     case 'Console':
       return t('{0} lines captured', logLines.length.toLocaleString(getLanguage()))
     case 'Mods':
-      return t('Universal GTA 6 mods loader (.asi / .dll — outside game folder)')
+      return t('Universal mods, scripts, audio & presets loader (isolated outside title folder)')
     case 'WhatsNew':
       return t('Dual-channel GitHub updater & developer changelogs (Stable + Test RC)')
     case 'Credits':
@@ -1841,15 +1868,15 @@ function renderPlayHardwareStrip(): string {
       : t('Missing runtimes: {0}', totalCount - verifiedCount)
   const heroVer = boot?.appVersion || BUILTIN_WHATS_NEW.version
   return `
-    <section class="hp-play-banner" aria-label="${tx('Hyperport Universal Runtime')}">
+    <section class="hp-play-banner" aria-label="${tx('Hyperport Reborn Runtime')}">
       <div class="hp-play-banner-left">
-        <img class="hp-gta6-logo" src="${gta6Logo}" alt="Grand Theft Auto VI">
+        <img class="hp-logo-badge" src="${newLogo}" alt="Hyperport Reborn">
         <div class="hp-play-banner-copy">
-          <span class="hp-play-banner-title">Grand Theft Auto VI · Hyperport v${esc(heroVer)}</span>
+          <span class="hp-play-banner-title">Hyperport Reborn · v${esc(heroVer)}</span>
           <span class="hp-play-banner-sub">${tx('Universal Intel + AMD CPU · NVIDIA / AMD / Intel GPU · Windows 10 & 11')}</span>
         </div>
       </div>
-      <img class="hp-gta6-logo sm" src="${hyperportLogo}" alt="Hyperport">
+      <img class="hp-logo-badge sm" src="${hyperportLogo}" alt="Hyperport">
     </section>
     <section class="hp-hw-strip" aria-label="${tx('System telemetry summary')}">
       <div class="hp-hw-tile">
@@ -2925,7 +2952,7 @@ function drawSettingsTabContent(): void {
               <p class="setting-desc">${tx('Unified 3-in-1 server endpoint hosting API, unified database, and web portal. Mirrors GitHub and GTAHub automatically.')}</p>
             </div>
             <div class="setting-control-cell wide">
-              <input type="text" class="input path-input sm" data-server-url value="${esc(config.serverUrl ?? '')}" placeholder="http://fr3.plugged.host:43840">
+              <input type="text" class="input path-input sm" data-server-url value="${esc(config.serverUrl ?? '')}" placeholder="https://hyperport-server.zetra.workers.dev">
             </div>
           </div>
           <div class="setting-row">
@@ -3026,7 +3053,7 @@ function drawSettingsTabContent(): void {
                 <span class="setting-label">${tx('Live Presence Status')}</span>
                 <span class="runtime-tag">${esc(discordRpcStatus?.connected ? t('Connected') : config.launch.discordRpc ? t('Standby') : t('Off'))}</span>
               </div>
-              <p class="setting-desc">${tx('Displays Playing Grand Theft Auto VI • Using Hyperport Launcher with the GTA VI logo and Hyperport GitHub button.')}</p>
+              <p class="setting-desc">${tx('Displays live Hyperport Reborn status on Discord with the official logo and Hyperport GitHub button.')}</p>
             </div>
             <div class="setting-control-cell">
               <button type="button" class="btn sm" data-action="sync-discord-rpc">${icons.refresh}<span>${tx('Reconnect Discord')}</span></button>
@@ -3037,7 +3064,7 @@ function drawSettingsTabContent(): void {
               <div class="setting-label-row">
                 <span class="setting-label">${tx('Discord Application ID')}</span>
               </div>
-              <p class="setting-desc">${tx('Optional custom Discord App ID containing your gta6logo asset (blank uses built-in Hyperport ID).')}</p>
+              <p class="setting-desc">${tx('Optional custom Discord App ID containing your hyperportlogo asset (blank uses built-in Hyperport ID).')}</p>
             </div>
             <div class="setting-control-cell wide">
               <input type="text" class="input path-input sm" data-discord-app-id value="${esc(config.launch.discordAppId ?? '')}" placeholder="${tx('Built-in ID (optional override)')}">
@@ -3049,17 +3076,6 @@ function drawSettingsTabContent(): void {
         <h3 class="adv-section-title">${esc(t('Paths & Driver Profile'))}</h3>
         <div class="flat-rows">
           ${gameTabPathKeys.map(renderPathSettingRow).join('')}
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-label-row">
-                <span class="setting-label">${tx('GTA VI Game Build Link')}</span>
-              </div>
-              <p class="setting-desc">${tx('Open the mirror link to obtain the supported GTA VI build archive before pointing your Game Folder path above.')}</p>
-            </div>
-            <div class="setting-control-cell">
-              <button type="button" class="btn sm" data-action="open-link" data-link="get-game">${icons.download}<span>${tx('Download Game')}</span></button>
-            </div>
-          </div>
           <div class="setting-row">
             <div class="setting-info">
               <div class="setting-label-row">
@@ -3076,7 +3092,7 @@ function drawSettingsTabContent(): void {
               <div class="setting-label-row">
                 <span class="setting-label">${tx('Launcher & Shader Cache Cleanup')}</span>
               </div>
-              <p class="setting-desc">${tx('Clears corrupted shader or pipeline caches inside Hyperport cache folders. Saves, mods, and GTA VI game files stay untouched.')}</p>
+              <p class="setting-desc">${tx('Clears corrupted shader or pipeline caches inside Hyperport cache folders. Saves, mods, and game files stay untouched.')}</p>
             </div>
             <div class="setting-control-cell">
               <button type="button" class="btn sm" data-action="clear-shader-cache"${isBusyProcess() ? ' disabled' : ''}><span>${tx('Clear Shader Cache')}</span></button>
@@ -3568,6 +3584,15 @@ function renderConsole(): string {
         </div>
       </div>
       ${renderExtractedErrorsPanel()}
+      <div class="console-window-bar">
+        <span id="console-window-info">${tx('Retaining all captured lines with 0 deletions')}</span>
+        <div class="console-window-nav">
+          <button type="button" class="btn sm ghost" data-action="console-top">${tx('Top (#1)')}</button>
+          <button type="button" class="btn sm ghost" data-action="console-prev">${tx('Earlier')}</button>
+          <button type="button" class="btn sm ghost" data-action="console-next">${tx('Newer')}</button>
+          <button type="button" class="btn sm ghost" data-action="console-bottom">${tx('Latest')}</button>
+        </div>
+      </div>
       <div class="console-surface">
         <div class="console-output" id="log-console" role="log" aria-label="${tx('Process output')}" tabindex="0"></div>
         <button type="button" class="btn sm primary jump-latest" id="jump-latest" data-action="jump-latest" hidden>${tx('Jump to latest')}</button>
@@ -3575,36 +3600,77 @@ function renderConsole(): string {
     </div>`
 }
 
+function updateConsoleWindowInfo(total: number, start: number, end: number): void {
+  const info = el('console-window-info')
+  if (!info) return
+  if (total === 0) {
+    info.textContent = t('0 lines captured (full history retained cleanly)')
+    return
+  }
+  info.textContent = t(
+    'Showing lines {0}–{1} of {2} captured (0 deleted)',
+    start + 1,
+    end,
+    total,
+  )
+}
+
 function appendConsoleLines(lines: StoredLogLine[], reset = false): void {
   const output = el('log-console')
   if (!output) return
 
-  const matching = lines.filter(lineMatchesFilter)
+  const allMatching = reset ? lines.filter(lineMatchesFilter) : logLines.filter(lineMatchesFilter)
+  const total = allMatching.length
 
-  if (reset) {
+  if (!reset && consoleWindowEnd !== null) {
+    // Viewing an older historical slice: keep position steady without mutating scrolled lines
+    updateConsoleWindowInfo(total, Math.max(0, consoleWindowEnd - CONSOLE_DOM_WINDOW), Math.min(consoleWindowEnd, total))
+    return
+  }
+
+  if (reset || consoleWindowEnd === null) {
+    const end = consoleWindowEnd === null ? total : Math.min(Math.max(CONSOLE_DOM_WINDOW, consoleWindowEnd), total)
+    const start = Math.max(0, end - CONSOLE_DOM_WINDOW)
+    const visible = allMatching.slice(start, end)
+    updateConsoleWindowInfo(total, start, end)
+
     output.replaceChildren()
-    if (!matching.length) {
+    if (!visible.length) {
       output.innerHTML = `<div class="console-empty">${tx('No logs yet. Start the game or prepare shaders.')}</div>`
       return
     }
-  } else {
-    if (!matching.length) return
-    const empty = output.querySelector('.console-empty')
-    if (empty) empty.remove()
+    const fragment = document.createDocumentFragment()
+    for (const line of visible) fragment.append(createLogRowElement(line))
+    output.append(fragment)
+
+    if (autoScroll && consoleWindowEnd === null) {
+      output.scrollTop = output.scrollHeight
+      const jump = el('jump-latest')
+      if (jump) jump.hidden = true
+    }
+    return
   }
+
+  const incoming = lines.filter(lineMatchesFilter)
+  if (!incoming.length) {
+    updateConsoleWindowInfo(total, Math.max(0, total - CONSOLE_DOM_WINDOW), total)
+    return
+  }
+  const empty = output.querySelector('.console-empty')
+  if (empty) empty.remove()
 
   const fragment = document.createDocumentFragment()
-  for (const line of matching) fragment.append(createLogRowElement(line))
+  for (const line of incoming) fragment.append(createLogRowElement(line))
   output.append(fragment)
 
-  const overflow = output.childElementCount - MAX_LOG_LINES
+  const overflow = output.childElementCount - CONSOLE_DOM_WINDOW
   if (overflow > 0) {
-    const trim = Math.min(overflow, output.childElementCount)
     const range = document.createRange()
     range.setStart(output, 0)
-    range.setEnd(output, trim)
+    range.setEnd(output, Math.min(overflow, output.childElementCount))
     range.deleteContents()
   }
+  updateConsoleWindowInfo(total, Math.max(0, total - output.childElementCount), total)
 
   if (autoScroll) {
     output.scrollTop = output.scrollHeight
@@ -3744,6 +3810,12 @@ function applyTokenColorChange(tokenKey: string, hexValue: string, fromCoreAccen
 
   config.serverEnv = 'main'
   config.updateChannel = 'stable'
+  launcherAudio.configure({
+    sfxEnabled: config.sfxEnabled !== false,
+    musicEnabled: Boolean(config.musicEnabled),
+    volume: config.audioVolume ?? 0.55,
+  })
+  document.addEventListener('pointerdown', () => launcherAudio.unlock(), { once: true })
   applyThemeToDocument(config.theme)
   updatePaletteTrigger()
 
@@ -3854,22 +3926,28 @@ function renderMods(): string {
   const rows = list.length
     ? list
         .map(
-          m => `
+          (m, idx) => `
           <article class="runtime-row">
             <div class="runtime-info">
               <div class="runtime-title-line">
                 <span class="dot ${m.enabled ? 'ok' : 'hollow'}"></span>
+                <span class="mod-order-pill">#${(m.orderIndex ?? idx) + 1}</span>
                 <h2 class="runtime-title">${esc(m.name)}</h2>
                 <span class="runtime-tag">${esc(m.kind)}</span>
                 <span class="runtime-tag">${esc(m.source)}</span>
               </div>
               <p class="runtime-detail mono">${esc(m.path)}</p>
+              ${m.conflict ? `<div class="mod-conflict-banner"><span>⚠ ${esc(m.conflict)}</span></div>` : ''}
             </div>
             <div class="runtime-actions">
               ${
                 m.readOnly
                   ? `<span class="runtime-tag">${tx('Detected (Read-Only)')}</span>`
-                  : `<button type="button" class="btn sm ${m.enabled ? '' : 'primary'}" data-action="mod-toggle" data-mod-path="${esc(m.path)}" data-mod-enable="${String(!m.enabled)}">
+                  : `<div class="mod-order-group">
+                      <button type="button" class="btn sm ghost" data-action="mod-order" data-mod-name="${esc(m.name)}" data-mod-delta="-1" title="${tx('Move earlier in load order')}">↑</button>
+                      <button type="button" class="btn sm ghost" data-action="mod-order" data-mod-name="${esc(m.name)}" data-mod-delta="1" title="${tx('Move later in load order')}">↓</button>
+                    </div>
+                    <button type="button" class="btn sm ${m.enabled ? '' : 'primary'}" data-action="mod-toggle" data-mod-path="${esc(m.path)}" data-mod-enable="${String(!m.enabled)}">
                       <span>${m.enabled ? tx('Disable') : tx('Enable')}</span>
                     </button>
                     <button type="button" class="btn sm ghost" data-action="mod-uninstall" data-mod-path="${esc(m.path)}" title="${tx('Remove')}">
@@ -3880,31 +3958,36 @@ function renderMods(): string {
           </article>`,
         )
         .join('')
-    : `<div class="empty-state">${modsLoading ? t('Scanning native mods, VISE plugins & scripts…') : t('No mods installed yet. Add native DLLs, .asi plugins, VISE plugins (.vise), or scripts safely outside the GTA VI folder.')}</div>`
+    : `<div class="empty-state">${modsLoading ? t('Scanning native mods, VISE plugins & scripts…') : t('No mods installed yet. Add native DLLs, .asi plugins, VISE plugins, scripts, presets, audio packs, or .zip packages outside your title folder.')}</div>`
 
   const modUpdatesCount = (modCatalog ?? []).filter(m => m.hasUpdate).length
+  const conflictCount = list.filter(m => !!m.conflict).length
   return `
     <div class="mods-stack">
       <section class="runtimes-header-bar">
         <div class="runtimes-summary">
           <div class="runtimes-summary-top">
-            <span class="card-title">${tx('Universal GTA 6 Mods & VISE Manager')}</span>
+            <span class="card-title">${tx('Universal Mods, Plugins, Audio & Presets Manager')}</span>
             <span class="readiness-pill">
               <span class="dot ${enabledCount > 0 ? 'ok' : 'hollow'}"></span>
               <span>${tx('{0} active / {1} total', enabledCount, list.length)}</span>
             </span>
+            ${conflictCount > 0 ? `<span class="runtime-tag" style="color:var(--warn,#fbbf24)">${tx('{0} conflict(s)', conflictCount)}</span>` : ''}
           </div>
-          <p class="runtime-detail">${tx('Manage native DLL mods, .asi plugins, and detected VISE plugins & scripts (.vise, .lua, .cs, .py, .js) safely inside %APPDATA%\\Zetra\\Launcher\\mods without modifying GTA VI files.')}</p>
+          <p class="runtime-detail">${tx('Manage native DLL mods, .asi / .vise plugins, scripts (.lua, .cs, .py, .js), presets (.ini, .json), custom audio packs, and .zip mod archives safely inside %APPDATA%\\Zetra\\Launcher\\mods with load-order & conflict checks.')}</p>
         </div>
         <div class="runtimes-top-actions">
           <button type="button" class="btn sm primary" data-action="check-mod-updates"${modCatalogChecking || !!modBusyId ? ' disabled' : ''}>
             ${icons.refresh}<span>${modCatalogChecking ? tx('Checking…') : tx('Check Mod Updates')}</span>
           </button>
-          <button type="button" class="btn sm" data-action="mod-install">${icons.upload}<span>${tx('Add Mod / VISE Plugin')}</span></button>
+          <button type="button" class="btn sm" data-action="mod-install">${icons.upload}<span>${tx('Add Mod / ZIP / Pack')}</span></button>
           <button type="button" class="btn sm ghost" data-action="open-mods-folder">${icons.folder}<span>${tx('Open Mods Folder')}</span></button>
           <button type="button" class="btn sm" data-action="mods-refresh"${modsLoading ? ' disabled' : ''}>${icons.refresh}<span>${tx('Refresh')}</span></button>
         </div>
       </section>
+      <div class="mods-dropzone" id="mods-dropzone">
+        <span>${tx('Drag & drop .zip archives, .asi / .dll / .vise plugins, scripts, presets, or custom audio files anywhere in the Mods view — proxy dxgi.dll files are auto-renamed cleanly.')}</span>
+      </div>
       <section class="card" aria-label="${tx('Mod Repositories (Downloads & Updates)')}">
         <div class="card-head-line">
           <h3 class="card-title">${tx('Mod Repositories (Downloads & Updates)')}</h3>
@@ -3949,9 +4032,9 @@ function renderCredits(): string {
           ? `<section class="credits-hero">
               <div class="credits-hero-left">
                 <img class="credits-hero-logo" src="${hyperportLogo}" alt="Hyperport">
-                <img class="hp-gta6-logo" src="${gta6Logo}" alt="Grand Theft Auto VI">
+                <img class="hp-logo-badge" src="${newLogo}" alt="Hyperport Reborn">
                 <div>
-                  <h2 class="credits-hero-title">Hyperport</h2>
+                  <h2 class="credits-hero-title">Hyperport Reborn</h2>
                   <p class="credits-hero-sub">${tx('Created, Integrated, Built & Tested by Zetra (mr-zetra)')}</p>
                 </div>
               </div>
@@ -3990,7 +4073,7 @@ function renderCredits(): string {
             <section class="card" aria-label="${tx('Independent HYPERPORT Engine')}">
               <div class="runtime-info">
                 <h3 class="card-title">${tx('Universal Engine Architecture by Zetra')}</h3>
-                <p class="runtime-detail">${tx('Hyperport.exe compiles DXIL shaders, generates pipeline caches, runs universal Intel/AMD CPU and NVIDIA/AMD/Intel DX12 scheduling with Win11 IoRing / Win10 OVERLAPPED DirectStorage, and keeps all caches and saves isolated outside your GTA VI files.')}</p>
+                <p class="runtime-detail">${tx('Hyperport.exe compiles DXIL shaders, generates pipeline caches, runs universal Intel/AMD CPU and NVIDIA/AMD/Intel DX12 scheduling with Win11 IoRing / Win10 OVERLAPPED DirectStorage, and keeps all caches and saves isolated outside your game files.')}</p>
               </div>
             </section>`
           : `<section class="card" aria-label="${tx('Open-Source Licenses & Upstream Notices')}">
@@ -4036,12 +4119,12 @@ function renderCredits(): string {
 
               <article class="credit-card">
                 <div>
-                  <h3>Revive · Tequila · OceanDrive · VI-Ultrawide · SDKs</h3>
-                  <p>${tx('InsertQ compatibility thunks, ultrawide HUD/FOV scaling v0.1.11, MFG-Unlocker, D3D12 Memory Allocator (MIT), DirectX 12 Agility SDK, DXC, and Tauri v2.')}</p>
+                  <h3>VI-Ultrawide · DirectX 12 Agility SDK · D3D12MA · Tauri</h3>
+                  <p>${tx('Ultrawide HUD/FOV scaling v0.1.11, MFG-Unlocker, D3D12 Memory Allocator (MIT), DirectX 12 Agility SDK, DXC, mimalloc (MIT), and Tauri v2.')}</p>
                 </div>
                 <div class="credit-card-foot">
-                  <span class="credit-repo-url">portwatch-vi.xyz</span>
-                  <button type="button" class="btn sm" data-action="open-link" data-link="portwatch"><span>${tx('Open Site')}</span></button>
+                  <span class="credit-repo-url">hyperport-server.zetra.workers.dev</span>
+                  <button type="button" class="btn sm" data-action="open-link" data-link="hyperport-website"><span>${tx('Open Site')}</span></button>
                 </div>
               </article>
             </div>`
@@ -4381,7 +4464,10 @@ async function launchProcess(kind: ProcessKind, skipShaderAutoGate = false): Pro
       }
       if (!config.autoSetupDone) {
         await autoApplyInitialSetup()
-      } else if (!config.migratedV050Fps60) {
+      } else if (!config.migratedV050Fps60 || !config.migratedV051Fps60) {
+        if (config.paths.dataDir && Object.keys(values).length === 0) {
+          await refreshSettings().catch(() => undefined)
+        }
         const cap = Number(values.frame_rate)
         if (!values.frame_rate || values.frame_rate === 'default' || (Number.isFinite(cap) && cap > 0 && cap <= 30)) {
           pendingSettingWrites.frame_rate = '60'
@@ -4389,6 +4475,7 @@ async function launchProcess(kind: ProcessKind, skipShaderAutoGate = false): Pro
           await flushSettingWrites().catch(() => undefined)
         }
         config.migratedV050Fps60 = true
+        config.migratedV051Fps60 = true
         await saveConfig().catch(() => undefined)
       }
     }
@@ -4907,9 +4994,9 @@ async function applySetupFix(id: string): Promise<boolean> {
   }
 }
 
-// Opening links, removing files, and runtime downloads require an explicit click on their own row.
+// Opening links, removing files, preset changes, and runtime downloads require an explicit click on their own row.
 function isBulkSetupFix(check: SetupCheck): boolean {
-  return Boolean(check.fix) && !['gpu', 'driver', 'shaders', 'vcredist', 'agility'].includes(check.id)
+  return Boolean(check.fix) && !['preset', 'gpu', 'driver', 'shaders', 'vcredist', 'agility'].includes(check.id)
 }
 
 async function autoApplyInitialSetup(): Promise<void> {
@@ -5143,6 +5230,12 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       config.theme = custom ? buildThemeForPreset(activePreset) : buildThemeForPreset('zetra-green')
       config.serverEnv = 'main'
   config.updateChannel = 'stable'
+  launcherAudio.configure({
+    sfxEnabled: config.sfxEnabled !== false,
+    musicEnabled: Boolean(config.musicEnabled),
+    volume: config.audioVolume ?? 0.55,
+  })
+  document.addEventListener('pointerdown', () => launcherAudio.unlock(), { once: true })
   applyThemeToDocument(config.theme)
       drawPaletteDrawer()
       updatePaletteTrigger()
@@ -5228,13 +5321,73 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       break
     }
     case 'jump-latest': {
+      consoleWindowEnd = null
       autoScroll = true
       const toggleBtn = el('toggle-autoscroll')
       if (toggleBtn) toggleBtn.setAttribute('aria-pressed', 'true')
-      const output = el('log-console')
-      if (output) output.scrollTop = output.scrollHeight
+      appendConsoleLines(logLines, true)
       const jump = el('jump-latest')
       if (jump) jump.hidden = true
+      break
+    }
+    case 'console-top': {
+      const total = filteredLogs().length
+      autoScroll = false
+      const toggleBtn = el('toggle-autoscroll')
+      if (toggleBtn) toggleBtn.setAttribute('aria-pressed', 'false')
+      consoleWindowEnd = Math.min(total, CONSOLE_DOM_WINDOW)
+      appendConsoleLines(logLines, true)
+      const output = el('log-console')
+      if (output) output.scrollTop = 0
+      break
+    }
+    case 'console-prev': {
+      const total = filteredLogs().length
+      autoScroll = false
+      const toggleBtn = el('toggle-autoscroll')
+      if (toggleBtn) toggleBtn.setAttribute('aria-pressed', 'false')
+      const curEnd = consoleWindowEnd === null ? total : consoleWindowEnd
+      consoleWindowEnd = Math.max(Math.min(total, CONSOLE_DOM_WINDOW), curEnd - CONSOLE_DOM_WINDOW)
+      appendConsoleLines(logLines, true)
+      break
+    }
+    case 'console-next': {
+      const total = filteredLogs().length
+      const curEnd = consoleWindowEnd === null ? total : consoleWindowEnd
+      const nextEnd = curEnd + CONSOLE_DOM_WINDOW
+      if (nextEnd >= total) {
+        consoleWindowEnd = null
+        autoScroll = true
+      } else {
+        consoleWindowEnd = nextEnd
+      }
+      appendConsoleLines(logLines, true)
+      break
+    }
+    case 'console-bottom': {
+      consoleWindowEnd = null
+      autoScroll = true
+      const toggleBtn = el('toggle-autoscroll')
+      if (toggleBtn) toggleBtn.setAttribute('aria-pressed', 'true')
+      appendConsoleLines(logLines, true)
+      break
+    }
+    case 'toggle-sfx': {
+      config.sfxEnabled = config.sfxEnabled === false
+      launcherAudio.configure({ sfxEnabled: config.sfxEnabled })
+      if (config.sfxEnabled) launcherAudio.play('toggle')
+      const sfxBtn = el('audio-sfx-btn')
+      if (sfxBtn) sfxBtn.setAttribute('aria-pressed', String(config.sfxEnabled))
+      void saveConfig(t(config.sfxEnabled ? 'UI SFX on' : 'UI SFX off')).catch(() => undefined)
+      break
+    }
+    case 'toggle-music': {
+      config.musicEnabled = !config.musicEnabled
+      launcherAudio.configure({ musicEnabled: config.musicEnabled })
+      launcherAudio.play('toggle')
+      const musicBtn = el('audio-music-btn')
+      if (musicBtn) musicBtn.setAttribute('aria-pressed', String(config.musicEnabled))
+      void saveConfig(t(config.musicEnabled ? 'Ambient music on' : 'Ambient music off')).catch(() => undefined)
       break
     }
     case 'copy-logs': {
@@ -5300,16 +5453,43 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       break
     case 'mod-install': {
       const chosen = await open({
-        title: t('Select a mod, VISE plugin, or script'),
+        title: t('Select a mod, plugin, script, preset, audio file, or .zip archive'),
         directory: false,
         multiple: false,
-        filters: [{ name: 'GTA 6 Mods & VISE Plugins', extensions: ['dll', 'asi', 'vise', 'lua', 'cs', 'py', 'js'] }],
+        filters: [
+          {
+            name: 'Mods, Plugins, Audio, Presets & Archives',
+            extensions: ['zip', 'dll', 'asi', 'vise', 'lua', 'cs', 'py', 'js', 'ini', 'json', 'toml', 'mp3', 'ogg', 'wav', 'flac', 'm3u'],
+          },
+        ],
       })
       if (typeof chosen === 'string') {
         try {
-          const dest = await invoke<string>('install_mod_file', { sourceFile: chosen })
+          if (chosen.toLowerCase().endsWith('.zip')) {
+            const summary = await invoke<string>('install_mod_archive', { sourceArchive: chosen })
+            await refreshMods()
+            setNotice(summary)
+          } else {
+            const dest = await invoke<string>('install_mod_file', { sourceFile: chosen })
+            await refreshMods()
+            setNotice(t('Mod installed cleanly to {0}', dest))
+          }
+          launcherAudio.play('ready')
+        } catch (error) {
+          launcherAudio.play('error')
+          setNotice(String(error), true)
+        }
+      }
+      break
+    }
+    case 'mod-order': {
+      const modName = triggerBtn?.dataset.modName
+      const delta = Number.parseInt(triggerBtn?.dataset.modDelta ?? '0', 10)
+      if (modName && Number.isFinite(delta) && delta !== 0) {
+        try {
+          await invoke<string[]>('reorder_mod', { modName, delta })
           await refreshMods()
-          setNotice(t('Mod installed cleanly to {0}', dest))
+          launcherAudio.play('toggle')
         } catch (error) {
           setNotice(String(error), true)
         }
@@ -5641,18 +5821,16 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
  * ============================================================================ */
 
 const BUILTIN_WHATS_NEW = {
-  version: '0.5.0',
+  version: '0.6.0',
   launcherNotes: [
-    'Hyperport v0.5.0 — CPU/Subrender Throughput, 4–16 GB VRAM/RAM Tier Scaling, Switch Freeze Elimination & Frame Cap Migration: Eliminates up to 8 synchronous VRAM trim storms on upscaler switches, builds XeSS PSOs at context creation, enables subrender skip-yield/wave-boost/targeted-wake by default, isolates DirectStorage decompression priority, and upgrades legacy Series S 30 FPS defaults to 60 FPS on first launch',
-    'Complete UPI Integration & Launcher Polish: Serves `/upi_qr.jpeg` cleanly on the portal server, bundles `docs/upi_qr.jpeg` in releases and updater allowlists, auto-rebinds bundled `shader-replace` across install folders, deduplicates active log exports, eliminates auto-report 429 races, and restores distinct amber/red console severity colors',
+    'Hyperport Reborn v0.6.0 — Serverless Cloudflare + D1 Telemetry, Reborn Emerald Glass UI, WebAudio SFX/Music, Unlimited Streaming Console & Expanded Mods/Archive Manager: Rebuilt server architecture on Cloudflare Workers + D1 SQLite (removed all legacy external tracker & expired host links), added procedural WebAudio SFX (ON) + optional Ambient Music toggle (OFF by default), eliminated console 1,500/50K first-line truncation with a 500-row windowed log inspector, added .zip mod archives + load-order controls + duplicate/host conflict detection + presets/audio packs, and enabled automatic structured telemetry on shader preparation, low FPS, low specs, runtime errors, and crashes.',
+    'DMCA Hygiene, 100% Hardware Fidelity Defaults & New Hyperport Brand Identity: Stripped commercial title identifiers, duplicate tables, and third-party branding; defaulted new setups cleanly to full Series X fidelity with unmasked native mip LODs, fair multi-vendor GPU ranking, and external NVIDIA driver profile management.',
   ],
   clientNotes: [
-    'CPU, Subrender & Switch Latency Overhaul: Flipped `LARP_SUBRENDER_SKIP_YIELD`, `LARP_SUBRENDER_WAVE_BOOST`, and `LARP_SUBRENDER_TARGETED_WAKE` to default ON, demoted background DirectStorage decompression to `BELOW_NORMAL` priority so city streaming stops starving render/recording threads, skipped redundant `LARP_SEND_AS_PREPARED` splits on <=12T CPUs, subtracted synchronous `prep`/`settle` waits accurately in `Host::submit`, and built XeSS pipelines synchronously during `create()` instead of mid-frame',
-    'Memory & Multi-GPU Scalability (4–16 GB VRAM / 8–32 GB RAM): Enabled `AliasPool` sharing up to 17 GiB DXGI budget (12–16 GB GPUs), added whole-resource `R11G11B10` intermediate isolation fallback in `poolheap`, gated `copyheaps` packing for all `tight_budget()` GPUs, added physical-RAM hysteresis to `CommitPressure` (fixing pagefile growth masking low RAM on 16 GB PCs), moved `ownedslab::SHARED` onto 4–8 MiB slot reuse + idle sweeps, tightened `Upload/ReadBack/Shared` PC heap sizes (`32 MiB`) and `sparse` pressure unmap (`<=500 ms`), halved `mips::STAGED_MAX` under `CommitPressure::Tight`, scaled `kept_limit` for 4–6 GB GPUs, cleared retained Streamline FG buffers when tight/over-budget, and expanded `vendor::translation_supported` + `advisor` Maxwell GM200 PCI detection across GTX/RTX/Radeon/Arc GPUs',
+    'CPU, Sparse Scanning, Shader & Non-DXR Stability Upgrades: Gated DXR ray-tracing shader replacements cleanly on DXR Tier 1.1 hardware (eliminating GTX 10/16 & RX 5000 0x80070057 PSO rejects), staggered sparse memory unmapping cleanly (8/24 ops), verified Streamline HUDLessColor target dimensions, extended F3 screenshot readback timeout to 5 seconds, added WM_KEYDOWN F3 capture + DXGI_STATUS_OCCLUDED / WM_ACTIVATEAPP focus handling, and preserved clean 4K mip fidelity with optional 8 GB card LOD protection.',
   ],
   fixes: [
-    'Fixed multi-second upscaler switch freezes (`trim_now_for_switch` storms + un-subtracted `Host::submit` settle/prep times + non-blocking async wakeups), fixed Pagefile growth hiding low-RAM `CommitPressure::Tight` on 16 GB PCs, fixed `ownedslab::SHARED` 16 MiB leak/pinning, and prevented Streamline FG from retaining stale buffers over tight VRAM budgets during DLSS -> FSR switches',
-    'Fixed legacy `autoSetupDone: true` profiles staying silently capped at 30 FPS on Series S, fixed `hyperport-server` 404/fallback on `/upi_qr.jpeg`, fixed duplicate active console sections in `Download Logs` and `hp-auto-report` 429 races, and fixed `BUILD_ID` stamping (`0.5.0`) + `docs/upi_qr.jpeg` release packaging',
+    'Fixed GTX 10/16 & RX 5000 non-DXR PSO creation failures, fixed F3 overlay screenshots during heavy frame hitches, fixed WM_ACTIVATEAPP topmost overlap with Snipping Tool / Alt-Tab, fixed Streamline 4K FG HUDLessColor mismatch crashes, and fixed launcher Console dropping early startup lines.',
   ],
   contributors: ['Zetra (mr-zetra) — Creator, Architecture, Integration, Build & Verification'],
 }
@@ -5676,10 +5854,30 @@ interface ReleaseTimelineItem {
 
 const RELEASE_TIMELINE: ReleaseTimelineItem[] = [
   {
+    id: 'v0.6.0',
+    version: '0.6.0',
+    group: '0.6',
+    latest: true,
+    entries: [
+      { area: 'Serverless Cloud Backend & Auto-Telemetry', category: 'new', text: 'Rebuilt Hyperport backend on Cloudflare Workers + D1 SQLite with global HTTPS, GitHub + GTAHub release caching, and automatic multipart Discord ZIP diagnostics for shader prep, sessions, low-FPS/low-spec runs, runtime errors, and crashes.' },
+      { area: '100% Hardware Fidelity, Multi-GPU Fixes & Screenshot Reliability', category: 'fixed', text: 'Defaulted to full Series X fidelity with native mip LOD clarity, gated RT shader replacements to DXR Tier 1.1 GPUs (fixing GTX 10/16 & RX 5000 0x80070057 errors), staggered sparse heap unmaps, added HUDLessColor dimension matching, added WM_KEYDOWN F3 capture with 5s readback timeout, and fixed WM_ACTIVATEAPP / DXGI_STATUS_OCCLUDED desktop overlay behavior.' },
+      { area: 'Reborn Launcher UI, WebAudio, Unlimited Console & Mods Load Order', category: 'new', text: 'Updated official Hyperport Reborn brand logos and Emerald/Obsidian Clay/Glassmorphism styling, added procedural Web Audio SFX + toggleable ambient synth music, removed Console early-line deletion via paged history navigation, and added .zip mod archives, load-order sorting, audio/preset packs, and conflict detection.' },
+    ],
+  },
+  {
+    id: 'v0.5.1',
+    version: '0.5.1',
+    group: '0.5',
+    entries: [
+      { area: 'CPU Hot Paths, Vehicle Free-List Guard & Off-Thread Reaping', category: 'improved', text: 'Added guest per-thread 256-entry L1 PSO lookup caching paired with teardown tracking, runtime CPUID-gated AVX2 `vptest` sparse scanning (safe on pre-AVX2 CPUs), vehicle buffer free-list loop/corruption guards (`vehfree` + `vehlock`), and default-on off-thread COM retirement (`LARP_OPT_RELEASE_HELD`).' },
+      { area: 'Seamless Upscaling, Restartless XeSS FG & F3 Overlay Screenshots', category: 'fixed', text: 'Added background `ID3D12PipelineLibrary` XeSS pre-warming and async Neural Rendering shader pre-compilation, wired live XeSS FG swap-chain rebuilds/handoffs in `Host::present`, debounced sustained Alt-Tab/screen-share DLSS-G focus transitions (`300 ms`), debounced `F3` screenshots and moved capture readback after F9/F10 overlay rendering.' },
+      { area: 'RAM/VRAM Pressure, Multi-Vendor GPUs & 50K Console Logging', category: 'fixed', text: 'Tightened copy-slab empty-heap reclamation and `< 14 GiB` `4 MiB` card slabs, extended `ramtrim` to `PAGE_READWRITE` driver-cache views with `<= 16 GiB` startup deferral, widened AMD Polaris/Vega/APU & Intel UHD/Iris Xe detection, skipped pre-Turing GTX Streamline DLSS-G probes without an unlocker, eliminated 160-line UI burst drops and 1,500-line log truncation (`50,000` stored lines), and preserved Series X choices during bulk setup fixes.' },
+    ],
+  },
+  {
     id: 'v0.5.0',
     version: '0.5.0',
     group: '0.5',
-    latest: true,
     entries: [
       { area: 'CPU, Subrender & Upscaler Switch Latency', category: 'improved', text: 'Enabled `LARP_SUBRENDER_SKIP_YIELD`, `LARP_SUBRENDER_WAVE_BOOST`, and `LARP_SUBRENDER_TARGETED_WAKE` by default, isolated DirectStorage background workers (`BELOW_NORMAL`), disabled wasteful multi-group `sendprep` splits on `<= 12T` CPUs, subtracted `settle` wait durations in `Host::submit`, replaced `trim_now_for_switch` storms with async `trim::wake()`, and prebuilt XeSS PSOs during context creation.' },
       { area: '4–16 GB VRAM, Copy-Slab & Physical-RAM Scalability', category: 'fixed', text: 'Fixed `CommitPressure` missing low physical RAM behind Windows pagefile expansion, enabled `AliasPool` sharing up to `17 GiB` (`12–16 GB` GPUs), moved `ownedslab::SHARED` onto slot-reusing `4–8 MiB` swept heaps, enabled `copyheaps` packing for `tight_budget()` GPUs, shrank `PC` heaps to `32 MiB`, lowered `LARP_BURY_LAG` to `12`, tightened `kept_limit` (`48–128 MiB` on 4–6 GB GPUs) and `staged_cap()`, dropped retained Streamline FG buffers when VRAM is tight/over-budget, and added intermediate `whole: [R11G11B10]` alias isolation fallback.' },
@@ -5703,7 +5901,7 @@ const RELEASE_TIMELINE: ReleaseTimelineItem[] = [
     entries: [
       { area: 'Demand-Paged Commit, Aux List Bounds & Full-Pool Spill Recovery', category: 'fixed', text: 'Enabled lazy `SEC_RESERVE` demand-paged `xmem` commit on `<= 20 GiB` systems with `ERROR_COMMITMENT_LIMIT` retry backoff, capped idle auxiliary command lists at `32` with post-spill sweeping, gated `ownedslab` expansion on `<= 12 GiB` VRAM, added OOM retry wrappers + instant empty-heap release across `AliasPool`/`Textures`/`placedrt`/`FedHeap`/`FrameGen`/`Sharpen`, tightened 8 GB `pager` budgets, and added live PDH `cardheld` GPU memory caps.' },
       { area: 'CPU Pacing, OM Dedup & Multi-Vendor GPU Upgrades', category: 'improved', text: 'Added 128-slot render-phase ring capacity waits (`phase_room`), allocation-free `FenceCall` WDDM submission batching with split condvars and EcoQoS timer boost, idle D3D background throttling, redundant `OMSetRenderTargets` elision, PCI-ID NVIDIA arch classification, NVAPI CPU-Visible VRAM (`LARP_CVV`), Intel Arc `Atomic64` + DXIL `umax` compatibility, and RDNA 2/3/4 FSR 4 model selection.' },
-      { area: 'Launcher & Server Startup Rules 1–9', category: 'new', text: 'Enforced automatic runtime pre-install before Play, Windows reboot-aware build caching, one-time optimal settings/shader setup, automatic background telemetry uploads, unified Main Server online counts, 30-minute idle auto-update checks, and PortWatch report links.' },
+      { area: 'Launcher & Server Startup Rules 1–9', category: 'new', text: 'Enforced automatic runtime pre-install before Play, Windows reboot-aware build caching, one-time optimal settings/shader setup, automatic background telemetry uploads, unified Main Server online counts, 30-minute idle auto-update checks, and integrated community report links.' },
     ],
   },
   {
@@ -5964,7 +6162,7 @@ const RELEASE_TIMELINE: ReleaseTimelineItem[] = [
     version: '0.1.1',
     group: '0.1',
     entries: [
-      { area: 'Client Runtime', category: 'new', text: 'Unified **Hyperport (`Hyperport.exe`)** and **Hyperport Launcher (`HyperportLauncher.exe`)** offline build with read-only GTA VI isolation, DXIL shader translation, and hardware readiness verification.' },
+      { area: 'Client Runtime', category: 'new', text: 'Unified **Hyperport (`Hyperport.exe`)** and **Hyperport Launcher (`HyperportLauncher.exe`)** offline build with read-only game-folder isolation, DXIL shader translation, and hardware readiness verification.' },
     ],
   },
 ]
@@ -6450,9 +6648,11 @@ function wireEvents(): void {
         selectTab('Settings')
       } else if (button.dataset.tab) {
         capturingBind = null
+        launcherAudio.play('tab')
         selectTab(button.dataset.tab as Tab)
       } else if (button.dataset.settingsTab) {
         capturingBind = null
+        launcherAudio.play('tab')
         settingsTab = button.dataset.settingsTab as SettingsTab
         drawSettingsTabContent()
         const canvas = el('canvas')
@@ -6522,6 +6722,12 @@ function wireEvents(): void {
         config.theme = buildThemeForPreset(nextPreset)
         config.serverEnv = 'main'
   config.updateChannel = 'stable'
+  launcherAudio.configure({
+    sfxEnabled: config.sfxEnabled !== false,
+    musicEnabled: Boolean(config.musicEnabled),
+    volume: config.audioVolume ?? 0.55,
+  })
+  document.addEventListener('pointerdown', () => launcherAudio.unlock(), { once: true })
   applyThemeToDocument(config.theme)
         drawPaletteDrawer()
         updatePaletteTrigger()
@@ -6561,7 +6767,7 @@ function wireEvents(): void {
       void saveConfig(t('Server telemetry updated')).catch(() => undefined)
       void refreshServerOverview()
     } else if (target.hasAttribute('data-server-url')) {
-      config.serverUrl = target.value.trim() || 'http://fr3.plugged.host:43840'
+      config.serverUrl = target.value.trim() || 'https://hyperport-server.zetra.workers.dev'
       void saveConfig(t('Hyperport Server URL updated')).catch(() => undefined)
       void refreshServerOverview()
     } else if (target.dataset.kbBool && bindingsState) {
@@ -6587,6 +6793,14 @@ function wireEvents(): void {
       } else {
         target.value = String(bindingsState[key])
       }
+    } else if (target.id === 'audio-vol-slider') {
+      const pct = Number.parseFloat(target.value)
+      if (Number.isFinite(pct)) {
+        const vol = Math.max(0, Math.min(1, pct / 100))
+        config.audioVolume = vol
+        launcherAudio.configure({ volume: vol })
+        void saveConfig(t('Launcher volume updated')).catch(() => undefined)
+      }
     } else if (target.dataset.swatchHex) {
       const token = target.dataset.swatchHex
       if (!isValidHex(target.value)) {
@@ -6600,7 +6814,14 @@ function wireEvents(): void {
   app.addEventListener('input', event => {
     const target = event.target as HTMLInputElement
 
-    if (target.dataset.reportField === 'title') {
+    if (target.id === 'audio-vol-slider') {
+      const pct = Number.parseFloat(target.value)
+      if (Number.isFinite(pct)) {
+        const vol = Math.max(0, Math.min(1, pct / 100))
+        config.audioVolume = vol
+        launcherAudio.configure({ volume: vol })
+      }
+    } else if (target.dataset.reportField === 'title') {
       reportDraftTitle = target.value
     } else if (target.dataset.reportField === 'desc') {
       reportDraftDesc = (target as unknown as HTMLTextAreaElement).value
@@ -6653,7 +6874,7 @@ function wireEvents(): void {
       void saveConfig(t('Server telemetry updated')).catch(() => undefined)
       void refreshServerOverview()
     } else if (target.hasAttribute('data-server-url')) {
-      config.serverUrl = target.value.trim() || 'http://fr3.plugged.host:43840'
+      config.serverUrl = target.value.trim() || 'https://hyperport-server.zetra.workers.dev'
       void saveConfig(t('Hyperport Server URL updated')).catch(() => undefined)
       void refreshServerOverview()
     } else if (target.dataset.kbBool && bindingsState) {
@@ -6678,6 +6899,14 @@ function wireEvents(): void {
         void persistBindings(t('Sensitivity saved'))
       } else {
         target.value = String(bindingsState[key])
+      }
+    } else if (target.id === 'audio-vol-slider') {
+      const pct = Number.parseFloat(target.value)
+      if (Number.isFinite(pct)) {
+        const vol = Math.max(0, Math.min(1, pct / 100))
+        config.audioVolume = vol
+        launcherAudio.configure({ volume: vol })
+        void saveConfig(t('Launcher volume updated')).catch(() => undefined)
       }
     } else if (target.dataset.swatchHex) {
       const key = target.dataset.swatchHex
@@ -6953,6 +7182,11 @@ function mountShell(): void {
           </div>
         </div>
         <div class="hp-header-actions">
+          <div class="hp-audio-dock" aria-label="${tx('Launcher audio controls')}">
+            <button type="button" class="hp-audio-btn" id="audio-sfx-btn" data-action="toggle-sfx" aria-pressed="${config?.sfxEnabled !== false}" title="${tx('Toggle UI sound effects')}">${tx('SFX')}</button>
+            <button type="button" class="hp-audio-btn" id="audio-music-btn" data-action="toggle-music" aria-pressed="${Boolean(config?.musicEnabled)}" title="${tx('Toggle ambient background music')}">${tx('Music')}</button>
+            <input type="range" class="hp-audio-vol" id="audio-vol-slider" min="0" max="100" value="${Math.round((config?.audioVolume ?? 0.55) * 100)}" title="${tx('Launcher audio volume')}" aria-label="${tx('Launcher audio volume')}">
+          </div>
           <button type="button" class="hp-server-pill is-online" id="topbar-server-btn" data-action="sync-server" title="${tx('Unified Main Server — Click to sync')}">
             <span class="dot ${serverOverview?.online ? 'ok' : 'hollow'}"></span>
             <span class="hp-server-badge" id="topbar-server-badge">MAIN</span>
@@ -7090,10 +7324,12 @@ async function main(): Promise<void> {
       if (!process.active) {
         const finishedElapsed = telemetry.startedAt ? formatDuration(Date.now() - telemetry.startedAt) : '00:00'
         const snapFps = telemetry.fps
+        const snap1Low = computeOnePercentLow()
         const snapFrameMs = telemetry.frameMs
         stopping = false
         telemetry.startedAt = null
         if (process.failed && process.message) {
+          launcherAudio.play('error')
           if (process.kind === 'shaders') pendingPlayAfterShaders = null
           const refined = refineFailureNotice(process.message)
           const backendRepairs: NoticeAction[] = (process.repairOptions ?? []).map((r: RepairOption) => ({
@@ -7105,6 +7341,7 @@ async function main(): Promise<void> {
           const mergedActions = [...refined.actions, ...backendRepairs.filter(a => !seenActions.has(a.action))]
           setNotice(refined.text, true, mergedActions)
         } else {
+          if (!/cancel/i.test(process.message || '')) launcherAudio.play('ready')
           setNotice(process.message, process.failed)
         }
         const wasCanceled = /cancel/i.test(process.message || '')
@@ -7115,27 +7352,47 @@ async function main(): Promise<void> {
         }
         const shouldAutoTelemetry =
           (process.kind === 'play' && (process.failed || logLines.length > 0)) ||
-          (process.kind === 'shaders' && process.failed && !wasCanceled)
+          (process.kind === 'shaders' && !wasCanceled)
         if (shouldAutoTelemetry) {
           const nowMs = Date.now()
-          if (config.telemetryOptIn !== false && nowMs - lastAutoTelemetryAt > 90_000) {
+          const failedRun = process.failed
+          const bypassCooldown = failedRun || process.kind === 'shaders'
+          if (config.telemetryOptIn !== false && (bypassCooldown || nowMs - lastAutoTelemetryAt > 90_000)) {
             lastAutoTelemetryAt = nowMs
-            const failedRun = process.failed
             const consoleSnapshot = logLines
-              .slice(-600)
+              .slice(-800)
               .map(l => `[${l.timestamp}] [${l.source}] ${l.text}`)
               .join('\n')
+            const shaderTotalCount = shaderStats.total ?? shaderStats.translated ?? null
             void (async () => {
               try {
                 const extracted = await invoke<ExtractedErrorsResult>('extract_error_logs', {
                   extraLines: logLines.map(l => `[${l.source}] ${l.text}`),
                 })
                 const crashSummary = extracted.lines.slice(-40).join('\n')
-                const perfLine = `Duration ${finishedElapsed}${snapFps !== null ? ` · Avg FPS ${snapFps.toFixed(1)}` : ''}${snapFrameMs !== null ? ` · Frame Time ${snapFrameMs.toFixed(2)} ms` : ''}`
-                const title = failedRun
-                  ? `Auto ${process.kind === 'shaders' ? 'Shader Prep' : 'Crash'}/Error Report (${config.launch.console})`
-                  : `Session Telemetry & Frame-Time Report (${config.launch.console})`
-                const desc = `Automatic ${process.kind} telemetry\n${perfLine}\nStatus: ${failedRun ? 'Failed/Crashed' : 'Completed'}`
+                const vramGb = (hardware?.vramBytes ?? 0) / 1_073_741_824
+                const isLowSpec = (vramGb > 0 && vramGb < 6.5) || (hardware?.logicalCores ?? 8) < 8
+                const isLowPerf = process.kind === 'play' && !failedRun && snapFps !== null && snapFps < 30
+                const eventType =
+                  process.kind === 'shaders'
+                    ? 'shader-prepare'
+                    : failedRun
+                      ? 'crash'
+                      : isLowPerf
+                        ? 'low-perf'
+                        : isLowSpec
+                          ? 'low-spec'
+                          : extracted.errorCount > 0
+                            ? 'runtime-error'
+                            : 'session'
+                const perfLine = `Duration ${finishedElapsed}${snapFps !== null ? ` · Avg FPS ${snapFps.toFixed(1)}` : ''}${snap1Low !== null ? ` · 1% Low ${snap1Low.toFixed(1)}` : ''}${snapFrameMs !== null ? ` · Frame Time ${snapFrameMs.toFixed(2)} ms` : ''}`
+                const title =
+                  process.kind === 'shaders'
+                    ? `Shader Prep ${failedRun ? 'Failure' : 'Complete'} (${config.launch.console})`
+                    : failedRun
+                      ? `Auto Crash/Error Report (${config.launch.console})`
+                      : `${eventType === 'low-perf' ? 'Low-FPS' : eventType === 'low-spec' ? 'Low-Spec' : eventType === 'runtime-error' ? 'Runtime-Error' : 'Session'} Telemetry (${config.launch.console})`
+                const desc = `Automatic ${process.kind} [${eventType}] telemetry\n${perfLine}\nErrors extracted: ${extracted.errorCount}\nStatus: ${failedRun ? 'Failed/Crashed' : 'Completed'}`
                 await invoke<ReportReceipt>('submit_bug_report', {
                   config,
                   title,
@@ -7143,6 +7400,11 @@ async function main(): Promise<void> {
                   consoleText: consoleSnapshot,
                   crashSummary: crashSummary || perfLine,
                   automatic: true,
+                  eventType,
+                  fpsAvg: snapFps,
+                  fps1Low: snap1Low,
+                  shaderCount: shaderTotalCount,
+                  errorCount: extracted.errorCount,
                 })
               } catch (err) {
                 console.warn('[Hyperport] Automatic telemetry upload failed:', err)
@@ -7197,9 +7459,6 @@ async function main(): Promise<void> {
         }
       })
       logLines.push(...stamped)
-      if (logLines.length > MAX_LOG_LINES) {
-        logLines.splice(0, logLines.length - MAX_LOG_LINES)
-      }
       if (tab === 'Console') {
         scheduleConsoleFilterCounts()
         appendConsoleLines(stamped)
@@ -7222,9 +7481,53 @@ async function main(): Promise<void> {
 
   config.serverEnv = 'main'
   config.updateChannel = 'stable'
+  launcherAudio.configure({
+    sfxEnabled: config.sfxEnabled !== false,
+    musicEnabled: Boolean(config.musicEnabled),
+    volume: config.audioVolume ?? 0.55,
+  })
+  document.addEventListener('pointerdown', () => launcherAudio.unlock(), { once: true })
   applyThemeToDocument(config.theme)
   wireEvents()
   renderPane()
+  try {
+    void getCurrentWebview().onDragDropEvent(event => {
+      const dropzone = el('mods-dropzone')
+      if (event.payload.type === 'enter' || event.payload.type === 'over') {
+        if (dropzone && tab === 'Mods') dropzone.classList.add('is-dragover')
+      } else if (event.payload.type === 'leave') {
+        if (dropzone) dropzone.classList.remove('is-dragover')
+      } else if (event.payload.type === 'drop') {
+        if (dropzone) dropzone.classList.remove('is-dragover')
+        if (tab !== 'Mods') return
+        const paths = event.payload.paths ?? []
+        if (!paths.length) return
+        void (async () => {
+          let count = 0
+          for (const filePath of paths) {
+            try {
+              if (filePath.toLowerCase().endsWith('.zip')) {
+                await invoke<string>('install_mod_archive', { sourceArchive: filePath })
+              } else {
+                await invoke<string>('install_mod_file', { sourceFile: filePath })
+              }
+              count += 1
+            } catch (err) {
+              launcherAudio.play('error')
+              setNotice(String(err), true)
+            }
+          }
+          if (count > 0) {
+            launcherAudio.play('ready')
+            await refreshMods()
+            setNotice(t('Installed {0} dropped mod item(s).', count))
+          }
+        })()
+      }
+    })
+  } catch {
+    // Ignore outside Tauri runtime
+  }
   void syncWindowMaxState()
   void applyUiScale()
   window.addEventListener('resize', () => {

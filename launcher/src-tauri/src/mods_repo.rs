@@ -95,7 +95,7 @@ const MOD_CATALOG: &[ModCatalogEntry] = &[
     },
     ModCatalogEntry {
         id: "custom-radio",
-        title: "GTA 6 Custom Radio Station",
+        title: "Custom Radio Station Bridge",
         detail: "Custom radio wheel station (VISE .asi plugin) supporting local music, YouTube playlists, and Plex streams.",
         repo_url: "https://github.com/kunaiss/GTA-6-Custom-Radio-Station",
         primary_rel: "plugins/gta6-custom-radio.asi",
@@ -606,7 +606,7 @@ fn extract_kerosene_archive<R: Read + Seek>(reader: R, mods_dir: &Path) -> Resul
 }
 
 fn extract_custom_radio_archive<R: Read + Seek>(reader: R, mods_dir: &Path) -> Result<()> {
-    let mut archive = ZipArchive::new(reader).context("Opening GTA 6 Custom Radio archive")?;
+    let mut archive = ZipArchive::new(reader).context("Opening Custom Radio archive")?;
     let mut wrote_asi = false;
     let plugins_dir = mods_dir.join("plugins");
     let data_dir = plugins_dir.join("gta6-custom-radio");

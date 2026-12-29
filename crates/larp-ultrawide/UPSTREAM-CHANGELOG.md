@@ -1,4 +1,4 @@
-# Changelog
+﻿# Changelog
 
 ## v0.1.9
 
@@ -30,7 +30,7 @@
 - The DXGI proxy no longer calls a missing export if the system `dxgi.dll` lacks one; it forwards `CreateDXGIFactoryInternal` and `DXGIDeclareAdapterRemovalSupport` too, returning `E_FAIL` when the real export is absent.
 
 ### Added
-- `disable_upscaling` (replaces `disable_fsr`, which still parses and migrates automatically): `full` turns off all game and VIctory upscaling (FSR, DLSS — including a fork's FSR 4 renderer patch, reverted in memory), `game` only the game's own built-in upscaling. Old ini files migrate on the next start and keep the user's value. Both modes also set `VICTORY_RENDER_SCALE=1`, so a fork whose host renders the title's frames itself (VIctory-xmem's upscaler defaults to 2/3) renders natively too.
+- `disable_upscaling` (replaces `disable_fsr`, which still parses and migrates automatically): `full` turns off all game and VIctory upscaling (FSR, DLSS â€” including a fork's FSR 4 renderer patch, reverted in memory), `game` only the game's own built-in upscaling. Old ini files migrate on the next start and keep the user's value. Both modes also set `VICTORY_RENDER_SCALE=1`, so a fork whose host renders the title's frames itself (VIctory-xmem's upscaler defaults to 2/3) renders natively too.
 - `scale_to_fit` / `stretch_to_fit`: scale or stretch the game window to the monitor whether the game's resolution is smaller or larger than the screen.
 - With a resolution set, the mod clears `VICTORY_NATIVE_1440P` and `VICTORY_RENDER_1080P` so fork presets cannot fight the chosen output.
 - On Linux/Proton, the mod warns at startup when Wine loaded its builtin `d3d12.dll` instead of vkd3d-proton (typically `WINEDLLOVERRIDES=dxgi=n,b` without `d3d12,d3d12core=n`).
@@ -63,7 +63,7 @@
 ## v0.1.3
 
 ### Added
-- **Game version check**: on anything but GTA VI v1.0.2.1 the mod logs `uw: invalid game version ...` and leaves the game alone. `ignore_gamever = true` patches anyway (every changed byte is still checked first).
+- **Game version check**: on anything but console title v1.0.2.1 the mod logs `uw: invalid game version ...` and leaves the game alone. `ignore_gamever = true` patches anyway (every changed byte is still checked first).
 
 ### Fixed
 - **Pause-menu map under UI scaling**: the cursor circle, icons and player marker are where they belong, follow panning, and markers are placed under the cursor.
@@ -78,7 +78,7 @@
 - On 4:3, the first tile on the pause menu's Progress tab is cut off at the left edge.
 - Some title cards and the intro cutscene are stretched on ultrawide.
 - At 7680x1080, a lighting seam shows near the right edge in some outdoor cutscenes.
-- GTA VI v1.0.2.1 only.
+- console title v1.0.2.1 only.
 
 ## v0.1.2
 
@@ -103,7 +103,7 @@
 - Pause-menu map below 2160p: the cursor circle and icons are drawn offset and don't follow panning. A fix is in progress.
 - Some title cards and the intro cutscene are stretched on ultrawide.
 - At 7680x1080, a lighting seam shows near the right edge in some outdoor cutscenes.
-- GTA VI v1.0.2.1 only.
+- console title v1.0.2.1 only.
 
 ## v0.1.1
 

@@ -93,9 +93,13 @@ export interface Config {
   preparedRuntimeStamp: string
   autoSetupDone?: boolean
   migratedV050Fps60?: boolean
+  migratedV051Fps60?: boolean
   serverEnv: ServerEnv
   serverUrl: string
   telemetryOptIn: boolean
+  sfxEnabled?: boolean
+  musicEnabled?: boolean
+  audioVolume?: number
 }
 
 export interface Definition {
@@ -330,7 +334,7 @@ export interface VramObserved {
 }
 
 export interface Bindings {
-  /** bindings.ini `Enabled`; false when the user turned VODKA's mouse & keyboard off (e.g. for TrueKeys). Not editable in the UI, only round-tripped. */
+  /** bindings.ini `Enabled`; false when the user turned built-in mouse & keyboard off (e.g. for custom input hooks). Not editable in the UI, only round-tripped. */
   enabled: boolean
   sensitivity: number
   nativeAim: boolean

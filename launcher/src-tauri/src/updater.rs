@@ -333,17 +333,8 @@ fn allowed_update_url(url: &str) -> bool {
                 | "release-assets.githubusercontent.com"
                 | "uploads.github.com"
                 | "git.gtahub.st"
-                | "fr3.plugged.host"
-                | "fr3.plugged.host:43840"
-                | "51.159.118.250"
-                | "51.159.118.250:43840"
-        );
-    }
-    if let Some(host) = url.strip_prefix("http://").and_then(|r| r.split('/').next()) {
-        return matches!(
-            host,
-            "fr3.plugged.host:43840" | "51.159.118.250:43840" | "127.0.0.1:43840" | "localhost:43840"
-        );
+        ) || host.ends_with(".workers.dev")
+            || host.ends_with(".pages.dev");
     }
     false
 }

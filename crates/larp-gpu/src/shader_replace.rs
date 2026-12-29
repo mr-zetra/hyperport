@@ -462,7 +462,7 @@ struct Interface {
 fn file(hash: &str, stage: &str) -> Option<&'static File> {
     let stage = STAGES.iter().find(|s| s.0 == stage)?.0;
     let key = (ReplacementHash::parse(hash)?, stage);
-    files().active(key, crate::host::shadow_od())
+    files().active_for(key, crate::host::shadow_od(), crate::rt::tier11_supported())
 }
 
 /// Reads the folder, once. Called at the start of `larp run` and
@@ -495,7 +495,7 @@ fn files() -> &'static Replacements {
 /// and `.interface`), for the pipeline warm manifest (`pipeline::manifest`).
 pub(crate) fn identity() -> [u8; 32] {
     match FOLDER.get() {
-        Some(Ok(files)) => files.identity(crate::host::shadow_od()),
+        Some(Ok(files)) => files.identity_for(crate::host::shadow_od(), crate::rt::tier11_supported()),
         _ => *blake3::hash(b"no shader replacements").as_bytes(),
     }
 }
@@ -505,10 +505,25 @@ impl Replacements {
         key == SHADOW && guarded && self.files.get(&key).is_some_and(|base| !structured_shadow(&base.bytes))
     }
 
+    #[cfg(test)]
+    fn active(&self, key: ReplacementKey, use_od: bool) -> Option<&File> {
+        self.active_for(key, use_od, true)
+    }
+
+    #[cfg(test)]
+    fn identity(&self, use_od: bool) -> [u8; 32] {
+        self.identity_for(use_od, true)
+    }
+
     /// All lookups (including untranslated programs) and the warm manifest
     /// must agree. A missing or refused sidecar never falls back to -O3.
-    fn active(&self, key: ReplacementKey, use_od: bool) -> Option<&File> {
+    /// RT-only replacements (`.views`, `heap`) are skipped on GPUs
+    /// without DXR Tier 1.1 (e.g. GTX 10/16, RX 5000) to avoid 0x80070057 PSO rejects.
+    fn active_for(&self, key: ReplacementKey, use_od: bool, rt_supported: bool) -> Option<&File> {
         let base = self.files.get(&key)?;
+        if (!base.views.is_empty() || base.heap) && !rt_supported {
+            return None;
+        }
         if base.uses_promoted_bindings() && !larp_shader::emit::promote_bindings_enabled() {
             return None;
         }
@@ -552,14 +567,14 @@ impl Replacements {
             .as_ref()
     }
 
-    fn identity(&self, use_od: bool) -> [u8; 32] {
+    fn identity_for(&self, use_od: bool, rt_supported: bool) -> [u8; 32] {
         let mut hash = blake3::Hasher::new();
         // A replacement for another adapter must not change even the file
         // count. A missing required sidecar still needs its refusal marker.
         let mut selected = Vec::with_capacity(self.files.len());
         for &key in self.files.keys() {
-            let file = self.active(key, use_od);
-            let guarded = self.needs_sidecar(key, use_od);
+            let file = self.active_for(key, use_od, rt_supported);
+            let guarded = file.is_some() && self.needs_sidecar(key, use_od);
             if file.is_some() || guarded {
                 selected.push((key, file, guarded));
             }
@@ -2206,5 +2221,50 @@ mod tests {
                 .unwrap_or_else(|e| panic!("{hash}.tuavs: {e}"));
             assert!(!cbvs.is_empty() && !srvs.is_empty() && !tsrvs.is_empty() && !tuavs.is_empty());
         }
+    }
+
+    #[test]
+    fn rt_replacements_skipped_when_dxr_tier11_unsupported() {
+        let rt_key = (ReplacementHash(0xdeadbeef), "compute");
+        let plain_key = (ReplacementHash(0xcafebabe), "compute");
+        let mut rt_file = File {
+            path: std::path::PathBuf::from("deadbeef.compute.dxil"),
+            bytes: vec![1, 2, 3, 4],
+            digest_set: false,
+            bindings: Vec::new(),
+            views: vec![super::View { k: 0, slot: 1, dword: 0, positions: true }],
+            heap: true,
+            cbvs: Vec::new(),
+            srvs: Vec::new(),
+            srv_shift_dword: None,
+            tsrvs: Vec::new(),
+            tsrv_shift_dword: None,
+            tuavs: Vec::new(),
+            interface: None,
+        };
+        let plain_file = File {
+            path: std::path::PathBuf::from("cafebabe.compute.dxil"),
+            bytes: vec![5, 6, 7, 8],
+            digest_set: false,
+            bindings: Vec::new(),
+            views: Vec::new(),
+            heap: false,
+            cbvs: Vec::new(),
+            srvs: Vec::new(),
+            srv_shift_dword: None,
+            tsrvs: Vec::new(),
+            tsrv_shift_dword: None,
+            tuavs: Vec::new(),
+            interface: None,
+        };
+        rt_file.heap = true;
+        let folder = Replacements {
+            files: std::collections::HashMap::from([(rt_key, rt_file), (plain_key, plain_file)]),
+            shadow_od: OnceLock::new(),
+        };
+        assert!(folder.active_for(rt_key, false, false).is_none());
+        assert!(folder.active_for(plain_key, false, false).is_some());
+        assert!(folder.active_for(rt_key, false, true).is_some());
+        assert_ne!(folder.identity_for(false, true), folder.identity_for(false, false));
     }
 }

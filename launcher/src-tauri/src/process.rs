@@ -782,14 +782,12 @@ impl Output {
         for line in lines {
             let _ = writeln!(self.log, "[{}] {}", line.source, line.text);
         }
-        // Keep 100% of output on disk, while bounding per-tick WebView IPC batches so log bursts cannot stall the runtime pipe.
-        const MAX_UI_LOG_BATCH: usize = 160;
-        let slice = if lines.len() > MAX_UI_LOG_BATCH {
-            &lines[lines.len() - MAX_UI_LOG_BATCH..]
-        } else {
-            lines
-        };
-        let _ = self.app.emit("process-log", slice);
+        // Keep 100% of output both on disk and in the Console UI by chunking large bursts
+        // across IPC batches instead of silently dropping early lines past 160 entries.
+        const UI_LOG_CHUNK: usize = 250;
+        for chunk in lines.chunks(UI_LOG_CHUNK) {
+            let _ = self.app.emit("process-log", chunk);
+        }
     }
 
     fn note(&mut self, text: impl Into<String>) {
@@ -1336,7 +1334,7 @@ fn diagnose_run(kind: Kind, code: Option<i32>, panic: Option<&str>, crash_tail: 
         }
         0xE06D_7363 => diagnose_cpp_exception(kind, crash_tail),
         78 => {
-            "Unsupported GPU (exit 78): Your GPU does not support DirectX 12 Hardware Ray Tracing (DXR), which GTA VI requires (RTX 20-series / RX 6000-series or newer).".into()
+            "Unsupported GPU (exit 78): Your GPU does not support DirectX 12 Hardware Ray Tracing (DXR), which the title requires unless shader compatibility fallback is active.".into()
         }
         _ => {
             let lower_tail = crash_tail.to_ascii_lowercase();

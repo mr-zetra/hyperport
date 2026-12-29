@@ -1,6 +1,6 @@
-# Read-Only Game File Protection Policy
+﻿# Read-Only Game File Protection Policy
 
-Hyperport treats the user's GTA VI installation directory (`<game-dir>`) and title executable (`game_scarlett_master.exe`) as **strictly read-only inputs**.
+Hyperport treats the user's console title installation directory (`<game-dir>`) and title executable (`game_scarlett_master.exe`) as **strictly read-only inputs**.
 
 ## Enforcement Mechanisms
 

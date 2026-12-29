@@ -26,7 +26,7 @@
 //!   `NvAPI_DRS_SetSetting` to a user without them with
 //!   `NVAPI_INVALID_USER_PRIVILEGE` (-137, `nvapi_lite_common.h`), and the
 //!   game is not started as administrator. So the steps are also the
-//!   command `vodka.exe nvprofile` ([`command`]). If it exits with code 2,
+//!   command `Hyperport.exe nvprofile` ([`command`]). If it exits with code 2,
 //!   run it once as administrator. At each start the game checks the same
 //!   setting ([`apply`]) and only writes it if needed.
 //!
@@ -55,7 +55,7 @@ const SETTING: u32 = 0x001A_BC0F;
 const BIT: u32 = 0x4000_0000;
 
 /// The profile a program with none is put into.
-const PROFILE: &str = "larp";
+const PROFILE: &str = "hyperport";
 
 /// `NvAPI_Status` values with a meaning here.
 const SETTING_NOT_FOUND: i32 = -160;
@@ -187,9 +187,55 @@ fn zeroed<T>() -> Box<T> {
     Box::new(unsafe { std::mem::zeroed() })
 }
 
+type Query = unsafe extern "C" fn(u32) -> *mut c_void;
+
+const fn nvapi_version<T>() -> u32 {
+    size_of::<T>() as u32 | (1 << 16)
+}
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetModuleHandleA(lpModuleName: *const std::ffi::c_char) -> *mut c_void;
+    fn LoadLibraryW(lpLibFileName: *const u16) -> *mut c_void;
+    fn GetProcAddress(hModule: *mut c_void, lpProcName: *const std::ffi::c_char) -> *mut c_void;
+}
+
+fn nvapi_interface() -> Result<Query, String> {
+    const INITIALIZE: u32 = 0x0150_E828;
+    static QUERY: std::sync::OnceLock<Result<Query, String>> = std::sync::OnceLock::new();
+    QUERY
+        .get_or_init(|| {
+            let name: Vec<u16> = "nvapi64.dll\0".encode_utf16().collect();
+            // SAFETY: NUL-terminated UTF-16 DLL name.
+            let module = unsafe { LoadLibraryW(name.as_ptr()) };
+            if module.is_null() {
+                return Err("no nvapi64.dll: the card's driver is not NVIDIA's".into());
+            }
+            // SAFETY: loaded module and NUL-terminated ASCII export name.
+            let query = unsafe { GetProcAddress(module, c"nvapi_QueryInterface".as_ptr()) };
+            if query.is_null() {
+                return Err("nvapi64.dll has no nvapi_QueryInterface".into());
+            }
+            // SAFETY: export matches Query signature.
+            let query: Query = unsafe { std::mem::transmute(query) };
+            // SAFETY: NVAPI query lookup.
+            let initialize = unsafe { query(INITIALIZE) };
+            if initialize.is_null() {
+                return Err("NVAPI has no NvAPI_Initialize".into());
+            }
+            // SAFETY: NvAPI_Initialize takes no arguments.
+            let status = unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn() -> i32>(initialize)() };
+            if status != 0 {
+                return Err(format!("NvAPI_Initialize: status {status}"));
+            }
+            Ok(query)
+        })
+        .clone()
+}
+
 /// The functions; `Err` where NVAPI or its driver is not there.
 fn load() -> Result<Api, String> {
-    let query = crate::reflex::interface()?;
+    let query = nvapi_interface()?;
     let find = |id: u32, name: &str| {
         // SAFETY: NVAPI's one export, which takes a function's number and
         // returns the function or null.
@@ -268,7 +314,7 @@ fn write(api: &Api) -> Result<Done, Refused> {
     // program put into it.
     let mut profile: Handle = std::ptr::null_mut();
     let mut application = zeroed::<Application>();
-    application.version = crate::reflex::version::<Application>();
+    application.version = nvapi_version::<Application>();
     // SAFETY: the session, a terminated string of NVAPI's length, and out
     // pointers for the profile and the application's record.
     let found =
@@ -280,7 +326,7 @@ fn write(api: &Api) -> Result<Done, Refused> {
         let status = unsafe { (api.find_profile_by_name)(session.handle, ours.as_mut_ptr(), &mut profile) };
         if status == PROFILE_NOT_FOUND {
             let mut made = zeroed::<Profile>();
-            made.version = crate::reflex::version::<Profile>();
+            made.version = nvapi_version::<Profile>();
             made.name = *ours;
             // SAFETY: the session, the profile's description and an out pointer.
             ok(unsafe { (api.create_profile)(session.handle, &mut *made, &mut profile) }, "NvAPI_DRS_CreateProfile")?;
@@ -288,7 +334,7 @@ fn write(api: &Api) -> Result<Done, Refused> {
             ok(status, "NvAPI_DRS_FindProfileByName")?;
         }
         let mut application = zeroed::<Application>();
-        application.version = crate::reflex::version::<Application>();
+        application.version = nvapi_version::<Application>();
         application.name = *name;
         // SAFETY: the session, the profile and the application's record.
         ok(
@@ -300,7 +346,7 @@ fn write(api: &Api) -> Result<Done, Refused> {
     }
 
     let mut setting = zeroed::<Setting>();
-    setting.version = crate::reflex::version::<Setting>();
+    setting.version = nvapi_version::<Setting>();
     // SAFETY: the session, the profile and an out structure.
     let status = unsafe { (api.get_setting)(session.handle, profile, SETTING, &mut *setting) };
     let before = match status {
@@ -312,7 +358,7 @@ fn write(api: &Api) -> Result<Done, Refused> {
     let now = before | BIT;
     if now != before {
         let mut setting = zeroed::<Setting>();
-        setting.version = crate::reflex::version::<Setting>();
+        setting.version = nvapi_version::<Setting>();
         setting.id = SETTING;
         setting.current.dword = now;
         // SAFETY: the session, the profile and the setting.
@@ -338,15 +384,23 @@ pub enum Outcome {
     Refused { why: String, needs_administrator: bool },
 }
 
+fn on_wine() -> bool {
+    // SAFETY: read-only check for Wine's `wine_get_version` export in ntdll.
+    unsafe {
+        let ntdll = GetModuleHandleA(c"ntdll.dll".as_ptr().cast());
+        !ntdll.is_null() && !GetProcAddress(ntdll, c"wine_get_version".as_ptr().cast()).is_null()
+    }
+}
+
 /// Has the bit in this program's profile (the module's comment), saying
 /// what was found or done.
 pub fn ensure() -> Outcome {
     // GPU unit tests can create a real host. Keep the test executable out
-    // of the driver's settings database (hodenbaer #1496, 15fe5a33).
+    // of the driver's settings database.
     if cfg!(test) {
         return Outcome::NotHere("driver profile changes disabled in GPU tests".to_owned());
     }
-    if crate::host::on_wine() {
+    if on_wine() {
         return Outcome::NotHere("under Wine, whose driver has no settings database".to_owned());
     }
     let api = match load() {
@@ -388,7 +442,7 @@ pub(crate) fn apply() {
             bit = format_args!("{BIT:#010x}"),
             why,
             "NVIDIA driver profile: the shader heap setting is not set, and writing it needs administrator rights: \
-             run `vodka.exe nvprofile` as administrator once, or set \
+             run `Hyperport.exe nvprofile` as administrator once, or set \
              it by hand in this program's profile (NVIDIA Profile Inspector)"
         ),
         Outcome::Refused { why, needs_administrator: false } => tracing::warn!(
@@ -401,7 +455,7 @@ pub(crate) fn apply() {
     }
 }
 
-/// `vodka.exe nvprofile`: [`ensure`], said in one line on standard output. The
+/// `Hyperport.exe nvprofile`: [`ensure`], said in one line on standard output. The
 /// exit code: 0 the setting is set (now or before), 1 a step failed, 2 the
 /// write needs administrator rights, 3 nothing to do here (no NVIDIA
 /// driver settings).

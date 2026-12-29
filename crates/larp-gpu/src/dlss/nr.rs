@@ -1041,6 +1041,31 @@ const VIEWS_PER_FRAME: u32 = 8;
 /// than lists of ours are ever in flight.
 const VIEW_RING: u32 = 16;
 
+/// Cached DXBC bytecode for `SHADER` (`cs_5_1`), warmed asynchronously at host init.
+fn compiled_shader() -> Result<&'static [u8], String> {
+    static CODE: OnceLock<Result<Vec<u8>, String>> = OnceLock::new();
+    CODE.get_or_init(|| {
+        crate::host::compile(SHADER, windows::core::s!("main"), windows::core::s!("cs_5_1"))
+            .map_err(|e| format!("its shader did not compile ({e})"))
+    })
+    .as_deref()
+    .map_err(Clone::clone)
+}
+
+/// Pre-compiles the NR compute pass bytecode on a low-priority background thread
+/// so toggling Neural Rendering on during play does not stall the presenter.
+pub(crate) fn prewarm() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        std::thread::Builder::new()
+            .name("hyperport-nr-prewarm".into())
+            .spawn(|| {
+                let _ = compiled_shader();
+            })
+            .ok();
+    });
+}
+
 impl Pass {
     fn new(device: &ID3D12Device) -> Result<Pass, String> {
         let ranges = [
@@ -1100,12 +1125,7 @@ impl Pass {
             pStaticSamplers: &sampler,
             Flags: D3D12_ROOT_SIGNATURE_FLAG_NONE,
         };
-        let code = crate::host::compile(
-            SHADER,
-            windows::core::s!("main"),
-            windows::core::s!("cs_5_1"),
-        )
-        .map_err(|e| format!("its shader did not compile ({e})"))?;
+        let code = compiled_shader()?;
         let kind = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
         // SAFETY: the descriptions point at live parameters, ranges, sampler
         // and code; the blob's bytes are used before it is dropped.
@@ -2088,7 +2108,10 @@ fn evaluate(
         if s.has_pending_retirements() {
             return;
         }
-        crate::cardmem::trim::trim_now_for_switch();
+        let mem = fresh_figures();
+        if mem.is_some_and(|f| f.budget != 0 && f.budget.saturating_sub(f.used) < (512 << 20)) {
+            crate::cardmem::trim::trim_now_for_switch();
+        }
         if !fits_budget(fresh_figures(), size, work) {
             return pause(MEMORY);
         }

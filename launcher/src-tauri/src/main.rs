@@ -436,6 +436,11 @@ async fn submit_bug_report(
     console_text: String,
     crash_summary: Option<String>,
     automatic: Option<bool>,
+    event_type: Option<String>,
+    fps_avg: Option<f64>,
+    fps_1low: Option<f64>,
+    shader_count: Option<u64>,
+    error_count: Option<u32>,
 ) -> Reply<server_sync::ReportReceipt> {
     let base = state.base.clone();
     async_runtime::spawn_blocking(move || {
@@ -451,6 +456,11 @@ async fn submit_bug_report(
             &console_text,
             crash_summary.as_deref(),
             automatic.unwrap_or(false),
+            event_type.as_deref(),
+            fps_avg,
+            fps_1low,
+            shader_count,
+            error_count,
         ))
     })
     .await
@@ -566,9 +576,8 @@ async fn import_vodka_data(
 /// Community links the launcher may open. Only these fixed URLs are accepted.
 const COMMUNITY_LINKS: &[(&str, &str)] = &[
     ("gtahub-repo", "https://git.gtahub.st/zetra_x/hyperport"),
-    ("hyperport-website", "http://fr3.plugged.host:43840"),
+    ("hyperport-website", "https://hyperport-server.zetra.workers.dev"),
     ("support-zetra", "upi://pay?pa=mushi@junio&pn=Zetra&cu=INR"),
-    ("get-game", "https://gtahub.st/a/ddls"),
     ("github", "https://github.com/mr-zetra/hyperport"),
     ("github-releases", "https://github.com/mr-zetra/hyperport/releases"),
     ("github-issues", "https://github.com/mr-zetra/hyperport/issues/new"),
@@ -580,8 +589,6 @@ const COMMUNITY_LINKS: &[(&str, &str)] = &[
     ("larp-repo", "https://github.com/larpcity/larp"),
     ("minixs-repo", "https://github.com/Androtim/MiniXS"),
     ("minixs-launcher-repo", "https://github.com/Androtim/MiniXS-Launcher"),
-    ("portwatch", "https://portwatch-vi.xyz/"),
-    ("portwatch-report", "https://portwatch-vi.xyz/lab/#report/hyperport"),
     ("tech-dlss", "https://www.nvidia.com/en-in/geforce/technologies/dlss/"),
     ("tech-fsr", "https://www.amd.com/en/products/graphics/technologies/fidelityfx/super-resolution.html"),
     ("tech-xess", "https://www.corsair.com/us/en/explorer/gamer/gaming-pcs/what-is-intel-xess/"),
@@ -610,6 +617,8 @@ struct ModEntry {
     enabled: bool,
     source: String,
     read_only: bool,
+    order_index: usize,
+    conflict: Option<String>,
 }
 
 fn unix_secs() -> u64 {
@@ -642,9 +651,23 @@ fn looks_like_error(line: &str) -> bool {
         .replace("failed=0", "")
         .replace("errors=0", "")
         .replace("error=0", "");
-    let has_ntstatus = sanitized
-        .match_indices("0xc000")
-        .any(|(idx, _)| sanitized[idx + 6..].chars().take(4).filter(|c| c.is_ascii_hexdigit()).count() == 4);
+    let is_info_only = sanitized.contains(" info ")
+        && !sanitized.contains("exception")
+        && !sanitized.contains("panic")
+        && !sanitized.contains("crash")
+        && !sanitized.contains("fatal")
+        && !sanitized.contains("device removed");
+    let has_ntstatus = !is_info_only
+        && sanitized
+            .match_indices("0xc000")
+            .any(|(idx, _)| {
+                sanitized[idx + 6..]
+                    .chars()
+                    .take(4)
+                    .filter(|c| c.is_ascii_hexdigit())
+                    .count()
+                    == 4
+            });
     sanitized.contains("error")
         || sanitized.contains("[err]")
         || sanitized.contains("panic")
@@ -693,15 +716,15 @@ fn collect_error_files(dir: &Path, out: &mut Vec<PathBuf>) {
 
 fn collect_extracted_error_lines(files: &[PathBuf], extra_lines: &[String]) -> Vec<String> {
     let mut extracted: Vec<String> = Vec::new();
-    let mut seen = std::collections::HashSet::new();
+    let mut seen_body = std::collections::HashSet::new();
     for file in files {
         if let Ok(text) = fs::read_to_string(file) {
             let tag = file.file_name().unwrap_or_default().to_string_lossy();
             for raw in text.lines() {
                 if looks_like_error(raw) {
-                    let line = format!("[{tag}] {}", sanitize_user_paths(raw.trim()));
-                    if seen.insert(line.clone()) {
-                        extracted.push(line);
+                    let clean = sanitize_user_paths(raw.trim());
+                    if seen_body.insert(clean.clone()) {
+                        extracted.push(format!("[{tag}] {clean}"));
                     }
                 }
             }
@@ -709,9 +732,9 @@ fn collect_extracted_error_lines(files: &[PathBuf], extra_lines: &[String]) -> V
     }
     for raw in extra_lines {
         if looks_like_error(raw) {
-            let line = format!("[console] {}", sanitize_user_paths(raw.trim()));
-            if seen.insert(line.clone()) {
-                extracted.push(line);
+            let clean = sanitize_user_paths(raw.trim());
+            if seen_body.insert(clean.clone()) {
+                extracted.push(format!("[console] {clean}"));
             }
         }
     }
@@ -795,10 +818,24 @@ fn download_logs_bundle(state: State<'_, Launcher>, console_text: String) -> Rep
     })())
 }
 
+fn read_mod_order(dir: &Path) -> Vec<String> {
+    let path = dir.join(".hyperport-mod-order.json");
+    let Ok(text) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    serde_json::from_str::<Vec<String>>(&text)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
 fn scan_mods_dir(dir: &Path, source: &str, read_only: bool, out: &mut Vec<ModEntry>) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
+    let order = read_mod_order(dir);
     let mut paths: Vec<(PathBuf, Option<String>)> = Vec::new();
     for entry in entries.flatten() {
         let p = entry.path();
@@ -815,15 +852,47 @@ fn scan_mods_dir(dir: &Path, source: &str, read_only: bool, out: &mut Vec<ModEnt
             }
         }
     }
-    paths.sort_by(|a, b| a.0.cmp(&b.0));
+    paths.sort_by(|a, b| {
+        let rank = |p: &Path| -> usize {
+            let name = p
+                .file_name()
+                .map(|n| n.to_string_lossy().to_ascii_lowercase())
+                .unwrap_or_default();
+            let base = name.strip_suffix(".disabled").unwrap_or(&name);
+            order.iter().position(|o| o == base).unwrap_or(usize::MAX)
+        };
+        rank(&a.0).cmp(&rank(&b.0)).then_with(|| a.0.cmp(&b.0))
+    });
+    let mut collected = Vec::new();
     for (p, parent) in paths {
         let fname = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        if fname.eq_ignore_ascii_case(".hyperport-mod-order.json") {
+            continue;
+        }
         let lower = fname.to_ascii_lowercase();
         let disabled = lower.ends_with(".disabled");
         let base_lower = lower.strip_suffix(".disabled").unwrap_or(&lower);
         let in_scripts = parent.as_deref() == Some("scripts");
         let in_plugins = parent.as_deref() == Some("plugins");
-        let kind = if base_lower.ends_with(".vise") || (in_plugins && (base_lower.ends_with(".dll") || base_lower.ends_with(".asi"))) {
+        let in_audio = parent.as_deref() == Some("audio");
+        let in_presets = parent.as_deref() == Some("presets");
+        let kind = if in_audio
+            || base_lower.ends_with(".mp3")
+            || base_lower.ends_with(".ogg")
+            || base_lower.ends_with(".wav")
+            || base_lower.ends_with(".flac")
+            || base_lower.ends_with(".m3u")
+        {
+            "Audio / Radio"
+        } else if in_presets
+            || base_lower.ends_with(".ini")
+            || base_lower.ends_with(".json")
+            || base_lower.ends_with(".toml")
+        {
+            "Config / Preset"
+        } else if base_lower.ends_with(".vise")
+            || (in_plugins && (base_lower.ends_with(".dll") || base_lower.ends_with(".asi")))
+        {
             "VISE Plugin"
         } else if in_scripts
             && [".lua", ".cs", ".py", ".js", ".asi", ".dll", ".vise"]
@@ -831,7 +900,11 @@ fn scan_mods_dir(dir: &Path, source: &str, read_only: bool, out: &mut Vec<ModEnt
                 .any(|ext| base_lower.ends_with(ext))
         {
             "VISE Script"
-        } else if base_lower.ends_with(".lua") || base_lower.ends_with(".cs") || base_lower.ends_with(".py") || base_lower.ends_with(".js") {
+        } else if base_lower.ends_with(".lua")
+            || base_lower.ends_with(".cs")
+            || base_lower.ends_with(".py")
+            || base_lower.ends_with(".js")
+        {
             "VISE Script"
         } else if base_lower.ends_with(".asi") {
             "ASI Plugin"
@@ -841,15 +914,19 @@ fn scan_mods_dir(dir: &Path, source: &str, read_only: bool, out: &mut Vec<ModEnt
             continue;
         };
         let clean_name = fname.strip_suffix(".disabled").unwrap_or(&fname).to_owned();
-        out.push(ModEntry {
+        let order_index = collected.len();
+        collected.push(ModEntry {
             name: clean_name,
             path: p.to_string_lossy().into_owned(),
             kind: kind.to_owned(),
             enabled: !disabled,
             source: source.to_owned(),
             read_only,
+            order_index,
+            conflict: None,
         });
     }
+    out.extend(collected);
 }
 
 #[tauri::command]
@@ -879,6 +956,35 @@ fn list_mods(
                 if target.is_dir() {
                     scan_mods_dir(&target, label, true, &mut entries);
                 }
+            }
+        }
+        // Detect duplicate filenames, proxy DLL collisions, and multiple enabled ASI hosts.
+        const HOSTS: &[&str] = &[
+            "vicehook.dll",
+            "scripthookv.dll",
+            "scripthookvi.dll",
+            "asiloader.dll",
+            "vise.dll",
+            "viseloader.dll",
+            "visehost.dll",
+        ];
+        let mut name_counts = std::collections::HashMap::<String, usize>::new();
+        let mut enabled_hosts = Vec::<String>::new();
+        for e in &entries {
+            let lower = e.name.to_ascii_lowercase();
+            *name_counts.entry(lower.clone()).or_insert(0) += 1;
+            if e.enabled && HOSTS.contains(&lower.as_str()) {
+                enabled_hosts.push(e.name.clone());
+            }
+        }
+        for e in &mut entries {
+            let lower = e.name.to_ascii_lowercase();
+            if lower == "dxgi.dll" && e.enabled {
+                e.conflict = Some("Proxy dxgi.dll may clash with DX12 swapchain; rename to MenyooDX12.dll.".into());
+            } else if name_counts.get(&lower).copied().unwrap_or(0) > 1 {
+                e.conflict = Some(format!("Duplicate mod name detected ({}); disable or remove extra copy.", e.name));
+            } else if e.enabled && HOSTS.contains(&lower.as_str()) && enabled_hosts.len() > 1 {
+                e.conflict = Some(format!("Multiple ASI hosts enabled ({}); keep only one active host.", enabled_hosts.join(", ")));
             }
         }
         Ok(entries)
@@ -922,27 +1028,138 @@ fn toggle_mod(state: State<'_, Launcher>, larp_exe: PathBuf, path: PathBuf, enab
 #[tauri::command]
 fn install_mod_file(state: State<'_, Launcher>, source_file: PathBuf) -> Reply<String> {
     reply((|| {
-        ensure!(source_file.is_file(), "Select a valid mod, VISE plugin, or script file");
+        ensure!(source_file.is_file(), "Select a valid mod, plugin, script, preset, or audio file");
         let ext = source_file
             .extension()
             .and_then(|e| e.to_str())
             .unwrap_or("")
             .to_ascii_lowercase();
         ensure!(
-            matches!(ext.as_str(), "dll" | "asi" | "vise" | "lua" | "cs" | "py" | "js"),
-            "Mods manager accepts .dll, .asi, .vise, .lua, .cs, .py, or .js files"
+            matches!(
+                ext.as_str(),
+                "dll" | "asi" | "vise" | "lua" | "cs" | "py" | "js" | "ini" | "json" | "toml" | "mp3" | "ogg" | "wav" | "flac" | "m3u"
+            ),
+            "Supported mod formats: .dll, .asi, .vise, .lua, .cs, .py, .js, .ini, .json, .toml, .mp3, .ogg, .wav, .flac, .m3u (or .zip archives)"
         );
         let mods_dir = state.base.join("mods");
         let dest_dir = match ext.as_str() {
             "vise" => mods_dir.join("plugins"),
             "lua" | "cs" | "py" | "js" => mods_dir.join("scripts"),
+            "mp3" | "ogg" | "wav" | "flac" | "m3u" => mods_dir.join("audio"),
+            "ini" | "json" | "toml" => mods_dir.join("presets"),
             _ => mods_dir,
         };
         fs::create_dir_all(&dest_dir)?;
         let fname = source_file.file_name().context("Mod file needs a name")?;
-        let dest = dest_dir.join(fname);
+        let fname_str = fname.to_string_lossy();
+        let target_name = if fname_str.eq_ignore_ascii_case("dxgi.dll") {
+            "MenyooDX12.dll"
+        } else {
+            &fname_str
+        };
+        let dest = dest_dir.join(target_name);
         fs::copy(&source_file, &dest).context("Copying mod file into Hyperport mods folder")?;
         Ok(dest.to_string_lossy().into_owned())
+    })())
+}
+
+#[tauri::command]
+fn install_mod_archive(state: State<'_, Launcher>, source_archive: PathBuf) -> Reply<String> {
+    reply((|| {
+        ensure!(source_archive.is_file(), "Select a valid .zip mod archive");
+        let ext = source_archive
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        ensure!(ext == "zip", "Mod archive installer supports .zip packages");
+
+        let file = fs::File::open(&source_archive).context("Opening mod zip archive")?;
+        let mut archive = zip::ZipArchive::new(file).context("Reading mod zip archive")?;
+        let mods_dir = state.base.join("mods");
+        fs::create_dir_all(&mods_dir)?;
+
+        let mut installed = 0usize;
+        for idx in 0..archive.len() {
+            let mut entry = archive.by_index(idx).context("Reading archive entry")?;
+            if entry.is_dir() {
+                continue;
+            }
+            let Some(enclosed) = entry.enclosed_name().map(PathBuf::from) else {
+                continue;
+            };
+            let Some(fname) = enclosed.file_name().map(|n| n.to_string_lossy().into_owned()) else {
+                continue;
+            };
+            let lower = fname.to_ascii_lowercase();
+            let entry_ext = enclosed
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if matches!(entry_ext.as_str(), "exe" | "rpf" | "xvd" | "bat" | "cmd" | "ps1") {
+                continue;
+            }
+            if !matches!(
+                entry_ext.as_str(),
+                "dll" | "asi" | "vise" | "lua" | "cs" | "py" | "js" | "ini" | "json" | "toml" | "mp3" | "ogg" | "wav" | "flac" | "m3u"
+            ) {
+                continue;
+            }
+            let sub = match entry_ext.as_str() {
+                "vise" => "plugins",
+                "lua" | "cs" | "py" | "js" => "scripts",
+                "mp3" | "ogg" | "wav" | "flac" | "m3u" => "audio",
+                "ini" | "json" | "toml" => "presets",
+                _ => {
+                    let norm = enclosed.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+                    if norm.contains("plugins/") {
+                        "plugins"
+                    } else if norm.contains("scripts/") {
+                        "scripts"
+                    } else {
+                        ""
+                    }
+                }
+            };
+            let target_dir = if sub.is_empty() { mods_dir.clone() } else { mods_dir.join(sub) };
+            fs::create_dir_all(&target_dir)?;
+            let target_name = if lower == "dxgi.dll" { "MenyooDX12.dll".to_owned() } else { fname };
+            let dest = target_dir.join(target_name);
+            let mut out = fs::File::create(&dest).context("Extracting mod file")?;
+            std::io::copy(&mut entry, &mut out).context("Writing extracted mod file")?;
+            installed += 1;
+        }
+        ensure!(installed > 0, "No compatible mod, plugin, script, preset, or audio files were found in the .zip archive.");
+        Ok(format!("Installed {installed} file(s) from archive into Hyperport mods"))
+    })())
+}
+
+#[tauri::command]
+fn reorder_mod(state: State<'_, Launcher>, mod_name: String, delta: i32) -> Reply<Vec<String>> {
+    reply((|| {
+        let zetra_mods = state.base.join("mods");
+        fs::create_dir_all(&zetra_mods)?;
+        let mut entries = Vec::new();
+        scan_mods_dir(&zetra_mods, "Zetra Mods", false, &mut entries);
+        let mut order: Vec<String> = entries
+            .into_iter()
+            .filter(|e| matches!(e.kind.as_str(), "Native DLL" | "ASI Plugin" | "VISE Plugin" | "VISE Script"))
+            .map(|e| e.name.to_ascii_lowercase())
+            .collect();
+        order.dedup();
+        let needle = mod_name.trim().to_ascii_lowercase();
+        if let Some(pos) = order.iter().position(|n| n == &needle) {
+            let next = if delta < 0 {
+                pos.saturating_sub(1)
+            } else {
+                (pos + 1).min(order.len().saturating_sub(1))
+            };
+            order.swap(pos, next);
+        }
+        let json = serde_json::to_vec_pretty(&order)?;
+        fs::write(zetra_mods.join(".hyperport-mod-order.json"), &json)?;
+        Ok(order)
     })())
 }
 
@@ -1024,8 +1241,8 @@ fn open_mods_folder(state: State<'_, Launcher>) -> Reply<()> {
     })())
 }
 
-/// The folder `vodka.exe` runs from (its runtimes, the MFG ini), or the
-/// launcher's own folder when vodka.exe is not chosen yet.
+/// The folder `Hyperport.exe` runs from (its runtimes, the MFG ini), or the
+/// launcher's own folder when Hyperport.exe is not chosen yet.
 fn runtime_root(state: &Launcher, config: &Config) -> PathBuf {
     process::runtime_dir(&config.paths.larp_exe).unwrap_or_else(|_| state.base.clone())
 }
@@ -1258,7 +1475,7 @@ fn clear_shader_cache(state: State<'_, Launcher>, config: Config) -> Reply<Strin
             String::new()
         };
         Ok(format!(
-            "Cleared {cleared} shader cache item(s).{nvph_note} Saves, mods, and GTA VI files remain untouched; shaders will re-prepare cleanly on next launch."
+            "Cleared {cleared} shader cache item(s).{nvph_note} Saves, mods, and title files remain untouched; shaders will re-prepare cleanly on next launch."
         ))
     })())
 }
@@ -1294,19 +1511,30 @@ fn clear_all_cache(state: State<'_, Launcher>, config: Config) -> Reply<String> 
         }
         let _ = fs::write(cache_dir.join(".hyperport-cache-v1"), b"hyperport-cache-v1\n");
         Ok(format!(
-            "Cleared {cleared} cache & pipeline item(s). Saves, bindings, mods, and GTA VI files remain untouched."
+            "Cleared {cleared} cache & pipeline item(s). Saves, bindings, mods, and title files remain untouched."
         ))
     })())
 }
 
 #[tauri::command]
-fn open_link(name: String) -> Reply<()> {
+fn open_link(name: String, state: State<'_, Launcher>) -> Reply<()> {
     reply((|| {
-        let url = COMMUNITY_LINKS
-            .iter()
-            .find(|(key, _)| *key == name)
-            .map(|(_, url)| *url)
-            .context("Unknown link")?;
+        let custom_web;
+        let url: &str = if name == "hyperport-website" {
+            let cfg = config::Config::load(&state.base).ok();
+            let custom = cfg
+                .map(|c| c.server_url)
+                .filter(|u| !u.trim().is_empty() && !u.contains("plugged.host") && !u.contains("51.159.118.250"))
+                .unwrap_or_else(|| "https://hyperport-server.zetra.workers.dev".to_owned());
+            custom_web = custom;
+            &custom_web
+        } else {
+            COMMUNITY_LINKS
+                .iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, url)| *url)
+                .context("Unknown link")?
+        };
         let explorer = std::env::var_os("WINDIR")
             .map(PathBuf::from)
             .context("The Windows folder could not be located")?
@@ -1471,6 +1699,8 @@ fn main() {
             list_mods,
             toggle_mod,
             install_mod_file,
+            install_mod_archive,
+            reorder_mod,
             list_mod_catalog,
             check_mod_repo_updates,
             install_mod_repo,

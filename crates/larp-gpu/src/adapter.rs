@@ -11,7 +11,8 @@
 //! Selection policy:
 //! - `HYPERPORT_ADAPTER=<index|name>` or `LARP_ADAPTER=<index|name>` overrides selection.
 //! - A Windows per-app Graphics Preference (`UserGpuPreferences`) is honored if set.
-//! - Otherwise, discrete NVIDIA GeForce adapters (`0x10DE`) with the most dedicated VRAM
+//! - Otherwise, discrete GPUs (`DXCore IsIntegrated == false`, or non-integrated
+//!   hardware adapters across NVIDIA, AMD, and Intel with the highest VRAM)
 //!   are preferred over integrated GPUs (`DXCore IsIntegrated` or `< half VRAM`).
 //! - Software adapters (Microsoft Basic Render Driver) are never selected.
 
@@ -56,8 +57,8 @@ pub(crate) enum Why {
     WindowsPreference,
     /// Not more than one hardware card.
     OnlyOne,
-    /// Discrete NVIDIA GeForce adapter preferred by Hyperport policy.
-    NvidiaGeForce,
+    /// Discrete hardware adapter preferred over an integrated or software adapter.
+    DiscreteHighPerformance,
     /// The first hardware card of DXGI's high-performance order.
     HighPerformance,
     /// DXGI gave no high-performance order (no `IDXGIFactory6`).
@@ -92,22 +93,30 @@ pub(crate) fn automatic(
     if listed.iter().filter(|card| !card.software).count() <= 1 {
         return (Pick::Default, Why::OnlyOne);
     }
-    // Hyperport discrete vendor policy: prefer discrete primary vendor if card 0 is other/integrated.
-    if let Some((nv_idx, _)) = listed
+    // Hyperport universal discrete policy: prefer the highest-VRAM discrete
+    // GPU across NVIDIA, AMD, and Intel whenever card 0 is software or integrated.
+    if let Some((best_idx, best_card)) = listed
         .iter()
         .enumerate()
-        .filter(|(_, c)| !c.software && crate::vendor::is_nvidia_id(c.vendor) && c.integrated != Some(true))
+        .filter(|(_, c)| {
+            !c.software
+                && c.integrated != Some(true)
+                && (crate::vendor::is_nvidia_id(c.vendor) || crate::vendor::is_amd_or_intel_id(c.vendor))
+        })
         .max_by_key(|(_, c)| c.dedicated)
     {
         let first = &listed[0];
-        if first.software || !crate::vendor::is_nvidia_id(first.vendor) || first.integrated == Some(true) {
+        if first.software
+            || first.integrated == Some(true)
+            || (best_idx != 0 && looks_integrated_beside(first, best_card))
+        {
             return (
-                if nv_idx == 0 {
+                if best_idx == 0 {
                     Pick::Default
                 } else {
-                    Pick::Listed(nv_idx)
+                    Pick::Listed(best_idx)
                 },
-                Why::NvidiaGeForce,
+                Why::DiscreteHighPerformance,
             );
         }
     }
@@ -348,20 +357,17 @@ pub fn select_geforce() -> Option<Listed> {
         .max_by_key(|a| a.dedicated)
 }
 
-/// Selects the highest-VRAM non-software GPU (preferring discrete NVIDIA, AMD Radeon, or Intel Arc).
+/// Selects the highest-VRAM discrete non-software GPU across all supported vendors (NVIDIA, AMD, Intel).
 pub fn select_best_gpu() -> Option<Listed> {
     let adapters = enumerate_adapters();
     let discrete = |a: &Listed| !a.software && a.integrated != Some(true);
     adapters
         .iter()
-        .filter(|a| discrete(a) && crate::vendor::is_nvidia_id(a.vendor))
-        .max_by_key(|a| a.dedicated)
-        .or_else(|| {
-            adapters
-                .iter()
-                .filter(|a| discrete(a) && crate::vendor::is_amd_or_intel_id(a.vendor))
-                .max_by_key(|a| a.dedicated)
+        .filter(|a| {
+            discrete(a)
+                && (crate::vendor::is_nvidia_id(a.vendor) || crate::vendor::is_amd_or_intel_id(a.vendor))
         })
+        .max_by_key(|a| a.dedicated)
         .or_else(|| adapters.iter().filter(|a| !a.software).max_by_key(|a| a.dedicated))
         .cloned()
 }
@@ -659,7 +665,20 @@ mod tests {
     fn hybrid_intel_nvidia_prefers_geforce() {
         assert_eq!(
             automatic(&hybrid(), &[1, 0, 2], false),
-            (Pick::Listed(1), Why::NvidiaGeForce)
+            (Pick::Listed(1), Why::DiscreteHighPerformance)
+        );
+    }
+
+    #[test]
+    fn hybrid_intel_radeon_prefers_discrete_radeon() {
+        let amd_rig = vec![
+            card("Intel(R) UHD Graphics 730", crate::vendor::INTEL, 128),
+            card("AMD Radeon RX 9070 XT", crate::vendor::AMD, 16384),
+            basic_render(),
+        ];
+        assert_eq!(
+            automatic(&amd_rig, &[1, 0, 2], false),
+            (Pick::Listed(1), Why::DiscreteHighPerformance)
         );
     }
 
@@ -700,7 +719,7 @@ mod tests {
     fn software_adapter_is_never_picked() {
         assert_eq!(
             automatic(&hybrid(), &[2, 1, 0], false),
-            (Pick::Listed(1), Why::NvidiaGeForce)
+            (Pick::Listed(1), Why::DiscreteHighPerformance)
         );
         assert_eq!(asked_card(&hybrid(), "2"), None);
         assert_eq!(asked_card(&hybrid(), "basic render"), None);

@@ -1,5 +1,5 @@
 //! Keeps the process's soft minimum working set above a floor so Windows trims
-//! other processes before paging out active GTA VI / runtime allocations.
+//! other processes before paging out active console runtime allocations.
 //!
 //! When free RAM drops low during extended gameplay or multitasking, Windows
 //! can aggressively trim process working sets back to disk, causing heavy page

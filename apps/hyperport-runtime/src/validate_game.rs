@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// HYPERPORT (Powered by Zetra) read-only GTA VI game directory validator.
+// HYPERPORT (Powered by Zetra) read-only console game directory validator.
 
 use std::fs::{self, File};
 use std::io::Read;
@@ -25,11 +25,11 @@ pub struct GameValidation {
     pub missing_items: Vec<String>,
 }
 
-/// Validates a user-selected GTA VI game directory strictly read-only. Never opens any file for write.
+/// Validates a user-selected console game directory strictly read-only. Never opens any file for write.
 pub fn validate_read_only(target: &Path) -> Result<GameValidation> {
     anyhow::ensure!(
         target.is_dir(),
-        "select the GTA VI game directory containing game_scarlett_master.exe (got: {})",
+        "select the console game directory containing game_scarlett_master.exe (got: {})",
         target.display()
     );
     let game_dir = target.to_path_buf();
@@ -103,7 +103,7 @@ pub fn validate_read_only(target: &Path) -> Result<GameValidation> {
 
     anyhow::ensure!(
         has_microsoft_game_config || has_ttdb_graphics || rpf_count > 0,
-        "game_scarlett_master.exe at {} is not inside a GTA VI game directory (missing MicrosoftGame.config, ttdb_graphics.ttpf, and *.rpf archives)",
+        "game_scarlett_master.exe at {} is not inside a console game directory (missing MicrosoftGame.config, ttdb_graphics.ttpf, and *.rpf archives)",
         game_dir.display()
     );
 
@@ -200,7 +200,7 @@ mod tests {
         assert!(format!("{err_file:#}").contains("game directory"));
 
         let err_dir = validate_read_only(temp.path()).unwrap_err();
-        assert!(format!("{err_dir:#}").contains("not inside a GTA VI game directory"));
+        assert!(format!("{err_dir:#}").contains("not inside a console game directory"));
     }
 
     #[test]

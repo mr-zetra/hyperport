@@ -67,13 +67,67 @@ fn file_stem(path: &Path) -> String {
     path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
+fn parse_mod_order(text: &str) -> Vec<String> {
+    let trimmed = text.trim();
+    if let Some(inner) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        let mut out = Vec::new();
+        let mut cur = String::new();
+        let mut in_str = false;
+        let mut escape = false;
+        for ch in inner.chars() {
+            if !in_str {
+                if ch == '"' {
+                    in_str = true;
+                    cur.clear();
+                }
+                continue;
+            }
+            if escape {
+                cur.push(ch);
+                escape = false;
+            } else if ch == '\\' {
+                escape = true;
+            } else if ch == '"' {
+                in_str = false;
+                let norm = cur.trim().to_ascii_lowercase();
+                if !norm.is_empty() {
+                    out.push(norm);
+                }
+            } else {
+                cur.push(ch);
+            }
+        }
+        return out;
+    }
+    trimmed
+        .lines()
+        .map(|l| l.trim().to_ascii_lowercase())
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .collect()
+}
+
+fn read_folder_order(dir: &Path) -> Vec<String> {
+    std::fs::read_to_string(dir.join(".hyperport-mod-order.json"))
+        .map(|s| parse_mod_order(&s))
+        .unwrap_or_default()
+}
+
 /// Loads the mods of `folders` (each one's `.dll` and `.asi` files, the
-/// folders in search order) with `load`, by file name within a folder, a file
-/// name already seen in an earlier folder skipped, and tells `event` what
-/// happened to each. In a folder with a plugin host, the `.asi` files wait
-/// for the host's result: left to the host once it has loaded, else loaded
-/// after it, as without a host.
-fn load_folders(folders: Vec<Vec<PathBuf>>, mut load: impl FnMut(&Path) -> Result<(), u32>, mut event: impl FnMut(ModEvent)) {
+/// folders in search order) with `load`, by `.hyperport-mod-order.json` (when present)
+/// then file name within a folder, a file name already seen in an earlier folder
+/// skipped, and tells `event` what happened to each. In a folder with a plugin
+/// host, the `.asi` files wait for the host's result: left to the host once it has
+/// loaded, else loaded after it, as without a host.
+fn load_folders(folders: Vec<Vec<PathBuf>>, load: impl FnMut(&Path) -> Result<(), u32>, event: impl FnMut(ModEvent)) {
+    let with_orders = folders.into_iter().map(|files| (Vec::new(), files)).collect();
+    load_folders_ordered(with_orders, load, event);
+}
+
+fn load_folders_ordered(
+    folders: Vec<(Vec<String>, Vec<PathBuf>)>,
+    mut load: impl FnMut(&Path) -> Result<(), u32>,
+    mut event: impl FnMut(ModEvent),
+) {
     let lower = |p: &Path| p.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase());
     let mut seen: HashSet<String> = HashSet::new();
     let mut load_one = |path: PathBuf, event: &mut dyn FnMut(ModEvent)| -> bool {
@@ -88,8 +142,15 @@ fn load_folders(folders: Vec<Vec<PathBuf>>, mut load: impl FnMut(&Path) -> Resul
             }
         }
     };
-    for mut files in folders {
-        files.sort();
+    for (order, mut files) in folders {
+        files.sort_by(|a, b| {
+            let rank = |p: &Path| -> usize {
+                lower(p)
+                    .and_then(|n| order.iter().position(|item| item == &n))
+                    .unwrap_or(usize::MAX)
+            };
+            rank(a).cmp(&rank(b)).then_with(|| a.cmp(b))
+        });
         let host = files
             .iter()
             .find(|p| lower(p).is_some_and(|n| ASI_HOSTS.contains(&n.as_str()) && !seen.contains(&n)))
@@ -243,12 +304,14 @@ pub fn load_mods() {
         tracing::info!("mods: off");
         return;
     }
-    let folders: Vec<Vec<PathBuf>> = mod_dirs()
+    let folders: Vec<(Vec<String>, Vec<PathBuf>)> = mod_dirs()
         .iter()
-        .map(|dir| collect_mod_files(dir))
-        .filter(|files| !files.is_empty())
+        .filter_map(|dir| {
+            let files = collect_mod_files(dir);
+            (!files.is_empty()).then(|| (read_folder_order(dir), files))
+        })
         .collect();
-    load_folders(folders, load_library, |event| match event {
+    load_folders_ordered(folders, load_library, |event| match event {
         ModEvent::Loaded(dll) => {
             let name = file_stem(&dll);
             tracing::info!(mod_name = %name, path = %dll.display(), "mod loaded");
@@ -328,5 +391,24 @@ mod tests {
         assert!(found.iter().any(|p| p.ends_with("ScriptHookV.dll")));
         assert!(found.iter().any(|p| p.ends_with("menu.asi")));
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn respects_mod_order_file() {
+        let order = super::parse_mod_order("[\"zebra.dll\", \"alpha.dll\"]");
+        let mut events = Vec::new();
+        super::load_folders_ordered(
+            vec![(order, vec!["m/alpha.dll".into(), "m/zebra.dll".into(), "m/beta.dll".into()])],
+            |_| Ok(()),
+            |e| events.push(e),
+        );
+        assert_eq!(
+            events,
+            vec![
+                ModEvent::Loaded("m/zebra.dll".into()),
+                ModEvent::Loaded("m/alpha.dll".into()),
+                ModEvent::Loaded("m/beta.dll".into()),
+            ]
+        );
     }
 }

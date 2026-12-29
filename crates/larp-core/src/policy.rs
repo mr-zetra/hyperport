@@ -1,5 +1,5 @@
 //! Rule #1, enforced at runtime: game-derived data never lands in the repo
-//! or inside the original GTA VI installation directory.
+//! or inside the original console game installation directory.
 
 use std::path::{Component, Path, PathBuf};
 
@@ -19,7 +19,7 @@ pub enum PolicyError {
     InsideRepo { path: PathBuf, root: PathBuf },
     #[error(
         "refusing to write {path}: it is inside the read-only game directory ({game_dir}). \
-         Original GTA VI files must remain untouched"
+         Original console files must remain untouched"
     )]
     InsideGameDir { path: PathBuf, game_dir: PathBuf },
     #[error("cannot resolve {path}: {source}")]

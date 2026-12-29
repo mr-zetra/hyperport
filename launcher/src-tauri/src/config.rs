@@ -121,7 +121,7 @@ fn default_true() -> bool {
 impl Default for LaunchOptions {
     fn default() -> Self {
         Self {
-            console: "series-s".into(),
+            console: "series-x".into(),
             resolution: DEFAULT.into(),
             skip_intro: true,
             stream_budget: None,
@@ -214,6 +214,10 @@ fn default_server_url() -> String {
     String::new()
 }
 
+fn default_audio_volume() -> f32 {
+    0.55
+}
+
 pub const SUPPORTED_LANGUAGES: &[&str] = &[
     "auto", "ar", "en", "zh-CN", "zh-TW", "es", "pt-BR", "fr", "de", "ru", "it", "pl", "tr", "ko",
 ];
@@ -244,9 +248,17 @@ pub struct Config {
     #[serde(default)]
     pub migrated_v050_fps60: bool,
     #[serde(default)]
+    pub migrated_v051_fps60: bool,
+    #[serde(default)]
     pub prepared_runtime_stamp: String,
     #[serde(default)]
     pub auto_setup_done: bool,
+    #[serde(default = "default_true")]
+    pub sfx_enabled: bool,
+    #[serde(default)]
+    pub music_enabled: bool,
+    #[serde(default = "default_audio_volume")]
+    pub audio_volume: f32,
 }
 
 impl Default for Config {
@@ -262,8 +274,12 @@ impl Default for Config {
             telemetry_opt_in: true,
             migrated_v020_main: true,
             migrated_v050_fps60: true,
+            migrated_v051_fps60: true,
             prepared_runtime_stamp: String::new(),
             auto_setup_done: false,
+            sfx_enabled: true,
+            music_enabled: false,
+            audio_volume: default_audio_volume(),
         }
     }
 }
@@ -346,13 +362,6 @@ impl Config {
                     config.launch.rt = "hardware".into();
                     dirty = true;
                 }
-                if config.launch.weather_fix
-                    && !env::var_os("HYPERPORT_FORCE_WEATHER_FIX")
-                        .is_some_and(|v| matches!(v.to_string_lossy().trim(), "1" | "true" | "yes" | "on"))
-                {
-                    config.launch.weather_fix = false;
-                    dirty = true;
-                }
                 if !SUPPORTED_LANGUAGES.contains(&config.language.as_str()) {
                     config.language = default_language();
                     dirty = true;
@@ -385,6 +394,10 @@ impl Config {
                 let trimmed_url = config.server_url.trim().to_owned();
                 if trimmed_url != config.server_url {
                     config.server_url = trimmed_url;
+                    dirty = true;
+                }
+                if !config.audio_volume.is_finite() || !(0.0..=1.0).contains(&config.audio_volume) {
+                    config.audio_volume = default_audio_volume();
                     dirty = true;
                 }
                 if dirty {
@@ -613,11 +626,11 @@ pub fn validate_path(key: &str, path: &Path) -> Result<()> {
             let dir = absolute(path)?;
             ensure!(
                 dir.is_dir() && dir.join(GAME_EXE).is_file(),
-                "Select your GTA VI game directory containing {GAME_EXE}"
+                "Select your console package directory containing {GAME_EXE}"
             );
             ensure!(
                 has_game_directory_markers(&dir),
-                "{GAME_EXE} must be inside your GTA VI game directory (missing MicrosoftGame.config and game data files)"
+                "{GAME_EXE} must be inside your console package directory (missing MicrosoftGame.config and game data files)"
             );
         }
         "larpExe" => {
@@ -809,7 +822,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join(GAME_EXE), b"exe").unwrap();
         let err = validate_path("gameDir", dir.path()).unwrap_err();
-        assert!(err.to_string().contains("must be inside your GTA VI game directory"));
+        assert!(err.to_string().contains("must be inside your console package directory"));
 
         fs::write(dir.path().join("appdata0.rpf"), b"rpf").unwrap();
         validate_path("gameDir", dir.path()).unwrap();

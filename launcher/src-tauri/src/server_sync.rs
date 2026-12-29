@@ -1,4 +1,4 @@
-//! Hyperport dual-server client (Main & Testing), telemetry heartbeat, and redacted report upload.
+//! Hyperport Reborn serverless telemetry client, update index, and Discord ZIP relay.
 //! Never stores database credentials or Discord webhook URLs in the client.
 use std::{
     fs,
@@ -15,8 +15,8 @@ use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
 use crate::{config::Config, hardware::Hardware};
 
-pub const DEFAULT_SERVER_URL: &str = "http://fr3.plugged.host:43840";
-pub const FALLBACK_SERVER_URL: &str = "http://51.159.118.250:43840";
+pub const DEFAULT_SERVER_URL: &str = "https://hyperport-server.zetra.workers.dev";
+pub const FALLBACK_SERVER_URL: &str = "https://hyperport-server.zetra.workers.dev";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -47,13 +47,19 @@ pub fn normalize_server_env(_raw: &str) -> &'static str {
 
 pub fn resolve_server_bases(custom: &str) -> Vec<String> {
     let trimmed = custom.trim().trim_end_matches('/');
-    if !trimmed.is_empty() && (trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
+    if !trimmed.is_empty()
+        && (trimmed.starts_with("https://") || trimmed.starts_with("http://"))
+        && !trimmed.contains("plugged.host")
+        && !trimmed.contains("51.159.118.250")
+    {
         return vec![trimmed.to_owned()];
     }
-    vec![
-        DEFAULT_SERVER_URL.to_owned(),
-        FALLBACK_SERVER_URL.to_owned(),
-    ]
+    if let Some(env_url) = option_env!("HYPERPORT_SERVER_URL")
+        && !env_url.trim().is_empty()
+    {
+        return vec![env_url.trim().trim_end_matches('/').to_owned()];
+    }
+    vec![DEFAULT_SERVER_URL.to_owned()]
 }
 
 fn client_instance_id(base: &Path) -> String {
@@ -263,6 +269,11 @@ pub fn submit_bug_report(
     console_text: &str,
     crash_summary: Option<&str>,
     automatic: bool,
+    event_type: Option<&str>,
+    fps_avg: Option<f64>,
+    fps_1low: Option<f64>,
+    shader_count: Option<u64>,
+    error_count: Option<u32>,
 ) -> Result<ReportReceipt> {
     let title = title.trim();
     let description = description.trim();
@@ -285,6 +296,7 @@ pub fn submit_bug_report(
 
         let meta = serde_json::json!({
             "channel": channel,
+            "eventType": event_type,
             "appVersion": crate::updater::CURRENT_VERSION,
             "clientVersion": client_version.unwrap_or(crate::updater::CURRENT_VERSION),
             "os": hw.os,
@@ -297,6 +309,10 @@ pub fn submit_bug_report(
             "console": config.launch.console,
             "resolution": config.launch.resolution,
             "rt": config.launch.rt,
+            "fpsAvg": fps_avg,
+            "fps1Low": fps_1low,
+            "shaderCount": shader_count,
+            "errorCount": error_count,
             "crashSummary": crash_summary,
         });
         add_text("system-summary.json", &serde_json::to_string_pretty(&meta)?)?;
@@ -373,6 +389,11 @@ pub fn submit_bug_report(
         "logicalCores": hw.logical_cores,
         "crashSummary": crash_summary.map(redact_local_paths),
         "automatic": automatic,
+        "eventType": event_type,
+        "fpsAvg": fps_avg,
+        "fps1Low": fps_1low,
+        "shaderCount": shader_count,
+        "errorCount": error_count,
         "bundleZipBase64": encode_base64(&zip_buf),
     });
 

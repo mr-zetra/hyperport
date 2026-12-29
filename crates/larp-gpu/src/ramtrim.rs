@@ -171,10 +171,17 @@ fn worker() {
             }
             *pending = false;
         }
+        static START: OnceLock<Instant> = OnceLock::new();
+        let started_at = *START.get_or_init(Instant::now);
         let avail_mb = win::available_ram_mb();
         let low_threshold = if high_ram_system() { HIGH_RAM_LOW_MB } else { LOW_RAM_MB };
         let acute_pressure = avail_mb < PRESSURE_RAM_MB;
-        if pipelines_busy() || !walk.due(Instant::now(), || avail_mb < low_threshold) {
+        // Defer non-critical background trimming during the initial 15 s on <= 16 GiB
+        // RAM systems so shader/pipeline warmup avoids unnecessary page-fault churn.
+        let startup_defer = !high_ram_system()
+            && !acute_pressure
+            && started_at.elapsed() < PASS_INTERVAL;
+        if startup_defer || pipelines_busy() || !walk.due(Instant::now(), || avail_mb < low_threshold) {
             continue;
         }
         let budget = if acute_pressure { PRESSURE_BUDGET } else { BUDGET };
@@ -213,8 +220,8 @@ fn worker() {}
 mod win {
     use super::{MIN_VIEW_BYTES, Region, is_driver_cache_path};
     use windows_sys::Win32::System::Memory::{
-        MEM_COMMIT, MEM_MAPPED, MEMORY_BASIC_INFORMATION, PAGE_GUARD, PAGE_NOACCESS, PAGE_READONLY, VirtualQuery,
-        VirtualUnlock,
+        MEM_COMMIT, MEM_MAPPED, MEMORY_BASIC_INFORMATION, PAGE_GUARD, PAGE_NOACCESS, PAGE_READONLY,
+        PAGE_READWRITE, VirtualQuery, VirtualUnlock,
     };
     use windows_sys::Win32::System::ProcessStatus::K32GetMappedFileNameW;
     use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
@@ -259,7 +266,7 @@ mod win {
             && mbi.Type == MEM_MAPPED
             && mbi.RegionSize >= MIN_VIEW_BYTES
             && mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD) == 0
-            && mbi.Protect & 0xff == PAGE_READONLY;
+            && matches!(mbi.Protect & 0xff, PAGE_READONLY | PAGE_READWRITE);
         let trim = candidate
             && *names.0.entry(mbi.AllocationBase as usize).or_insert_with(|| {
                 let mut name = [0u16; 512];

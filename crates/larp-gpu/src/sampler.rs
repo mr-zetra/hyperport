@@ -179,6 +179,18 @@ impl UpscalerBias {
 }
 
 /// The mode for this run, logged once, when the first sampler is made.
+fn explicit_bias_requested() -> bool {
+    ASKED.load(std::sync::atomic::Ordering::Relaxed) != DEFAULT_UPSCALER_BIAS as u8
+        || std::env::var_os("LARP_SECONDARY_MIP_BIAS").is_some_and(|v| !v.is_empty())
+}
+
+fn tight_4k_vram_card() -> bool {
+    let packed = crate::host::swapchain_size_packed();
+    let (w, h) = (packed >> 32, packed & 0xFFFF_FFFF);
+    let output_4k = w.saturating_mul(h) >= 3840 * 2160;
+    output_4k && crate::cardmem::figures().is_some_and(|f| f.budget <= (9u64 << 30))
+}
+
 fn upscaler_bias() -> UpscalerBias {
     static MODE: std::sync::OnceLock<UpscalerBias> = std::sync::OnceLock::new();
     *MODE.get_or_init(|| {
@@ -300,7 +312,15 @@ fn level_bias(primary: f32, secondary: f32, mode: UpscalerBias) -> f32 {
 /// minimum and maximum LOD, LOD bias, secondary bias, anisotropy, its bias
 /// and threshold, comparison, border color, then tuning words.
 pub(crate) fn console(words: &[u32; 27]) -> D3D12_SAMPLER_DESC {
-    console_with(words, upscaler_bias())
+    let mut mode = upscaler_bias();
+    if mode == UpscalerBias::Sharp
+        && !explicit_bias_requested()
+        && !MANUAL_BIAS.load(std::sync::atomic::Ordering::Relaxed)
+        && tight_4k_vram_card()
+    {
+        mode = UpscalerBias::Soft;
+    }
+    console_with(words, mode)
 }
 
 /// [`console`] with the upscaler bias mode given, so tests don't depend on the

@@ -240,14 +240,11 @@ impl HostPolicy {
         };
         Self {
             translator: TranslatorPolicy::resolve(wine, amd && !wine, family, &read),
+            // Support all hardware D3D12 adapters that pass checked_device (NVIDIA GTX/RTX/TITAN/Quadro,
+            // AMD Polaris/Vega/RDNA discrete & APUs, Intel Arc/Xe/UHD), not a narrow name/discrete allowlist.
             translation_supported: match vendor {
-                Vendor::Nvidia => name.split_ascii_whitespace().any(|s| {
-                    s.eq_ignore_ascii_case("RTX")
-                        || s.eq_ignore_ascii_case("GTX")
-                        || s.eq_ignore_ascii_case("TITAN")
-                }),
-                Vendor::Amd => matches!(family, GpuFamily::Rdna2 | GpuFamily::Rdna3 | GpuFamily::Rdna4)
-                    || crate::amdgen::generation(device_id).is_some(),
+                Vendor::Nvidia => true,
+                Vendor::Amd => !wine || matches!(family, GpuFamily::Rdna2 | GpuFamily::Rdna3 | GpuFamily::Rdna4) || crate::amdgen::generation(device_id).is_some(),
                 Vendor::Intel => !wine,
                 _ => false,
             },
@@ -552,6 +549,21 @@ pub(crate) fn dynamic_graphics_user_rows() -> bool {
 #[allow(dead_code)]
 pub(crate) fn blackwell_gpu() -> bool {
     policy().family == GpuFamily::NvidiaBlackwell
+}
+
+/// Whether an NVIDIA adapter exposes RTX Tensor/Optical-Flow hardware (`RTX` or
+/// Ada/Blackwell/Ampere/Turing generation), so pre-Turing GTX/Maxwell cards do
+/// not initialize Streamline DLSS-G unless a third-party unlocker is active.
+pub(crate) fn nvidia_rtx_adapter(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    upper.contains("RTX")
+        || upper.contains("QUADRO T")
+        || upper.contains("T400")
+        || upper.contains("T600")
+        || upper.contains("T1000")
+        || upper.contains("T1200")
+        || upper.contains("T2000")
+        || !upper.contains("GTX")
 }
 
 /// Logs Hyperport's per-vendor runtime capabilities after host policy init.
@@ -1502,7 +1514,6 @@ mod tests {
             ),
             ("host.rs", "let wine = on_wine();"),
             ("host.rs", "let wine = on_wine();"),
-            ("nvprofile.rs", "if crate::host::on_wine() {"),
             ("pipeline/blobs.rs", "if !crate::host::on_wine() {"),
             (
                 "pipeline/blobs.rs",
@@ -1750,11 +1761,7 @@ mod tests {
             ),
             (
                 "arc.rs",
-                "const INTEL: u32 = 0x8086;",
-            ),
-            (
-                "arc.rs",
-                "Some((INTEL, device)) if native => Card { intel: true, alchemist: alchemist_device(device) },",
+                "Some((crate::vendor::INTEL, device)) if native => Card {",
             ),
             (
                 "copyheaps.rs",

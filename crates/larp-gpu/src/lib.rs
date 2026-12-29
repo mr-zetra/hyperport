@@ -47,7 +47,6 @@ mod cullfirst;
 mod copyheaps;
 mod heappass;
 mod memory_saver;
-pub mod nvprofile;
 mod pix;
 mod made;
 mod heaps;

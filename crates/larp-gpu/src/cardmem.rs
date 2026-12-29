@@ -485,9 +485,27 @@ pub fn texture_drop() -> u32 {
 /// stepped by the frame ([`pressure_tick`]), not here: the title chooses
 /// bands only when it looks at a texture again, which may be seldom.
 /// (LarpCity PR #5691.)
+/// Opt-in gate for automatic mip thinning under VRAM pressure.
+/// Default OFF so native texture fidelity is 100% preserved unless the user
+/// enables `HYPERPORT_ADAPTIVE_MIP_DROP=1` (or legacy `LARP_ADAPTIVE_MIP_DROP=1`).
+pub(crate) fn adaptive_mip_drop_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var("HYPERPORT_ADAPTIVE_MIP_DROP")
+            .or_else(|_| std::env::var("LARP_ADAPTIVE_MIP_DROP"))
+            .ok()
+            .is_some_and(|v| matches!(v.trim(), "1" | "true" | "yes" | "on"))
+    })
+}
+
 pub fn band_drop(band: u32) -> u32 {
     BAND_CALLS.fetch_add(1, Relaxed);
-    texture_drop().max(adaptive_drop(PRESSURE_LEVEL.load(Relaxed) as u32, band))
+    let fixed = texture_drop();
+    if adaptive_mip_drop_enabled() {
+        fixed.max(adaptive_drop(PRESSURE_LEVEL.load(Relaxed) as u32, band))
+    } else {
+        fixed
+    }
 }
 
 /// Bands chosen since the start, for the pressure's periodic line.

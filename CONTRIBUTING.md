@@ -4,7 +4,7 @@ Thank you for helping improve **Hyperport**!
 
 ## Ground Rules
 
-1. **Keep Game Directories Read-Only:** Never commit code or scripts that write saves, caches, `.ini` files, or logs into the user's GTA VI installation folder. All mutable runtime/launcher files belong under `%APPDATA%\Zetra\Launcher\` (or an explicit external cache folder / portable folder).
+1. **Keep Game Directories Read-Only:** Never commit code or scripts that write saves, caches, `.ini` files, or logs into the user's game installation folder. All mutable runtime/launcher files belong under `%APPDATA%\Zetra\Launcher\` (or an explicit external cache folder / portable folder).
 2. **Never Commit Personal Paths or Credentials:** Never include machine-specific paths, usernames, tokens, or copyrighted game assets in commits, docs, logs, or tests.
 3. **No Third-Party Proprietary Binaries in Git:** Proprietary runtime DLLs (DLSS / Streamline, FSR, XeSS, Agility SDK binaries, MFG unlocker) are verified and fetched externally via `scripts/get-runtimes.ps1` and must never be committed to source control.
 4. **Preserve Licensing Headers:** Hyperport is licensed under **GPL-3.0-or-later**. Keep existing copyright and license notices intact.

@@ -14,6 +14,7 @@ mod hooks;
 mod inspect;
 mod mips;
 mod mods;
+mod nvprofile;
 mod phase_room;
 mod pieces;
 mod rain;
@@ -22,10 +23,13 @@ mod run;
 mod safe_mode;
 mod shader;
 mod subrender;
+mod title_opt;
 mod translate;
 mod tree_keys;
 mod tree_quality;
 mod validate_game;
+mod vehfree;
+mod vehlock;
 mod vodka_import;
 mod weather;
 mod ziplogs;
@@ -221,7 +225,7 @@ enum Command {
     Cpu,
     /// Print selected NVIDIA GeForce GPU summary.
     Gpu,
-    /// Validate a user-selected GTA VI game directory strictly read-only.
+    /// Validate a user-selected console game directory strictly read-only.
     ValidateGame {
         path: PathBuf,
     },
@@ -429,7 +433,7 @@ fn main() -> Result<()> {
             Ok(())
         }
         Command::Nvprofile => {
-            let status = larp_hle::nvprofile::command();
+            let status = crate::nvprofile::command();
             larp_core::logging::flush();
             std::process::exit(status)
         }

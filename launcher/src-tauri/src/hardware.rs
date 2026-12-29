@@ -231,16 +231,9 @@ pub fn detect() -> Hardware {
                     .filter_map(|adapter| adapter.GetDesc1().ok().map(|desc| (adapter, desc)))
                     .filter(|(_, desc)| desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 == 0)
                     .collect();
-                if let Some(nv) = candidates
+                if let Some(gpu) = candidates
                     .iter()
-                    .filter(|(_, d)| d.VendorId == 0x10de)
-                    .max_by_key(|(_, d)| d.DedicatedVideoMemory)
-                    .cloned()
-                {
-                    Some(nv)
-                } else if let Some(gpu) = candidates
-                    .iter()
-                    .filter(|(_, d)| matches!(d.VendorId, 0x1002 | 0x8086))
+                    .filter(|(_, d)| matches!(d.VendorId, 0x10de | 0x1002 | 0x8086))
                     .max_by_key(|(_, d)| d.DedicatedVideoMemory)
                     .cloned()
                 {

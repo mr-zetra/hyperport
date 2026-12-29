@@ -9,7 +9,7 @@ use serde::Serialize;
 
 pub const DEFAULT_DISCORD_APP_ID: &str = "1359894210000000000";
 pub const HYPERPORT_GITHUB_URL: &str = "https://github.com/mr-zetra/hyperport";
-pub const LARGE_IMAGE_KEY: &str = "gta6logo";
+pub const LARGE_IMAGE_KEY: &str = "hyperportlogo";
 pub const SMALL_IMAGE_KEY: &str = "hyperport";
 
 const OP_HANDSHAKE: u32 = 0;
@@ -92,18 +92,18 @@ pub fn encode_frame(opcode: u32, json_payload: &str) -> Vec<u8> {
 }
 
 pub fn build_activity_payload(playing: bool, start_epoch: u64, pid: u32, nonce: u64) -> String {
-    let state_line = "Using Hyperport Launcher";
+    let state_line = "Using Hyperport Reborn Launcher";
     let large_text = if playing {
-        "Grand Theft Auto VI (Active)"
+        "Hyperport Reborn (In Game)"
     } else {
-        "Grand Theft Auto VI"
+        "Hyperport Reborn"
     };
     serde_json::json!({
         "cmd": "SET_ACTIVITY",
         "args": {
             "pid": pid,
             "activity": {
-                "details": "Playing Grand Theft Auto VI",
+                "details": if playing { "Playing via Hyperport Reborn" } else { "Hyperport Reborn Launcher" },
                 "state": state_line,
                 "timestamps": {
                     "start": start_epoch
@@ -176,7 +176,7 @@ pub fn status() -> DiscordStatus {
         format!(
             "Connected on {} ({})",
             guard.pipe_name.as_deref().unwrap_or("discord-ipc"),
-            if guard.playing { "Playing GTA VI" } else { "Launcher idle" }
+            if guard.playing { "Playing" } else { "Launcher idle" }
         )
     } else {
         guard
@@ -351,13 +351,13 @@ mod tests {
     }
 
     #[test]
-    fn builds_gta6_rich_presence_with_github_button() {
+    fn builds_hyperport_rich_presence_with_github_button() {
         let json_str = build_activity_payload(true, 1_700_000_000, 42, 7);
         let parsed: serde_json::Value = serde_json::from_str(&json_str).unwrap();
         let activity = &parsed["args"]["activity"];
-        assert_eq!(activity["details"], "Playing Grand Theft Auto VI");
-        assert_eq!(activity["state"], "Using Hyperport Launcher");
-        assert_eq!(activity["assets"]["large_image"], "gta6logo");
+        assert_eq!(activity["details"], "Playing via Hyperport Reborn");
+        assert_eq!(activity["state"], "Using Hyperport Reborn Launcher");
+        assert_eq!(activity["assets"]["large_image"], "hyperportlogo");
         assert_eq!(activity["buttons"][0]["url"], HYPERPORT_GITHUB_URL);
     }
 

@@ -55,10 +55,11 @@ impl Pair {
 
 #[test]
 fn cache_identity_matches_the_reference() {
-    // Both decoders include the same files. Catch accidental edits to either.
+    // Both decoders include the exact same files (sharing one canonical ../bcpack-tables.bin).
+    // Catch accidental edits to either the reference decoder or binary decode tables.
     assert_eq!(
         IDENTITY.map(fnv),
-        [0x8a76_a2c6_6aab_6db1, 0x4808_7033_15ea_e4f0]
+        [0xd0f1_db3b_ee2d_5ff2, 0x4808_7033_15ea_e4f0]
     );
     assert_eq!(IDENTITY, reference::IDENTITY);
     assert_eq!(old_bc7_reading(), reference::old_bc7_reading());

@@ -500,6 +500,21 @@ struct Op {
     heap: Option<(ID3D12Heap, u32)>,
 }
 
+/// Caps idle chunk unmaps per submission so large expiry waves cannot spike frame time.
+fn idle_unmap_cap() -> usize {
+    if let Some(raw) = std::env::var_os("HYPERPORT_SPARSE_UNMAP_CAP")
+        .or_else(|| std::env::var_os("LARP_SPARSE_UNMAP_CAP"))
+        && let Ok(n) = raw.to_string_lossy().trim().parse::<usize>()
+    {
+        return n;
+    }
+    if crate::cardmem::pressure_level() >= 3 {
+        return 0;
+    }
+    let tight = crate::cardmem::figures().is_some_and(|f| f.budget <= (10u64 << 30));
+    if tight { 8 } else { 24 }
+}
+
 /// The buffers' queue operations, ahead of the lists of the submission being prepared
 /// (`Host::submit`, under the submission lock): every taken chunk mapped; every chunk idle for
 /// [`idle_timeout_us`], and every mapped chunk of a buffer that ended, mapped to NULL, its piece going
@@ -544,8 +559,10 @@ pub(crate) fn send(host: &crate::host::Host) {
             MAPPED[e.class as usize].fetch_add(1, Ordering::Relaxed);
             MAPS[e.class as usize].fetch_add(1, Ordering::Relaxed);
         }
+        let idle_cap = idle_unmap_cap();
+        let mut idle_unmapped = 0usize;
         while let Some(&(at, id, c)) = idle.front() {
-            if cutoff.is_none_or(|last| at > last) {
+            if cutoff.is_none_or(|last| at > last) || (idle_cap != 0 && idle_unmapped >= idle_cap) {
                 break;
             }
             idle.pop_front();
@@ -554,6 +571,7 @@ pub(crate) fn send(host: &crate::host::Host) {
                 continue;
             }
             let Some(k) = e.chunks.remove(&c) else { continue };
+            idle_unmapped += 1;
             idle_geometry |= e.class == Class::Geometry;
             let tiles = (e.chunk / TILE) as u32;
             unmaps.push(Op { resource: e.resource.clone(), tile: c * tiles, tiles, heap: None });

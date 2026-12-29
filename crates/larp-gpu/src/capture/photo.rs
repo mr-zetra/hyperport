@@ -10,7 +10,7 @@ use anyhow::{Result, bail, ensure};
 use windows::Win32::Graphics::Direct3D12::{D3D12_PLACED_SUBRESOURCE_FOOTPRINT, ID3D12Resource};
 use windows::Win32::Graphics::Dxgi::Common::*;
 
-const PRESENT_TIMEOUT: Duration = Duration::from_secs(2);
+const PRESENT_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub(crate) struct PhotoFrame {
     pub(crate) buffer: ID3D12Resource,

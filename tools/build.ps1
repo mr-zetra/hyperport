@@ -17,7 +17,7 @@ try {
 
     if (-not $env:HYPERPORT_BUILD_ID) {
         $stamp = (Get-Date).ToUniversalTime().ToString('yyyyMMddHHmmss')
-        $env:HYPERPORT_BUILD_ID = "0.5.0-$stamp"
+        $env:HYPERPORT_BUILD_ID = "0.6.0-$stamp"
     }
 
     cargo +1.98.1 test $cargoSyncFlag --target x86_64-pc-windows-msvc -p larp-core -p larp-formats -p larp-gpu -p larp-hle -p larp-ultrawide -p hyperport-runtime
@@ -47,9 +47,6 @@ try {
         Copy-Item -LiteralPath (Join-Path $root 'target\x86_64-pc-windows-msvc\release\Hyperport.exe') -Destination (Join-Path $dest 'Hyperport.exe') -Force
         Copy-Item -LiteralPath (Join-Path $root 'launcher\src-tauri\target\x86_64-pc-windows-msvc\release\HyperportLauncher.exe') -Destination (Join-Path $dest 'HyperportLauncher.exe') -Force
         Copy-Item -Path (Join-Path $root 'target\shader-replace\*') -Destination (Join-Path $dest 'shader-replace\') -Recurse -Force
-        if (Test-Path -LiteralPath (Join-Path $root 'docs\upi_qr.jpeg')) {
-            Copy-Item -LiteralPath (Join-Path $root 'docs\upi_qr.jpeg') -Destination (Join-Path $dest 'docs\upi_qr.jpeg') -Force
-        }
         Copy-Item -LiteralPath (Join-Path $root 'LICENSE') -Destination (Join-Path $dest 'licenses\LICENSE-GPL-3.0.txt') -Force
         Copy-Item -LiteralPath (Join-Path $root 'NOTICE') -Destination (Join-Path $dest 'licenses\NOTICE.txt') -Force
         Copy-Item -LiteralPath (Join-Path $root 'THIRD_PARTY_NOTICES.md') -Destination (Join-Path $dest 'THIRD_PARTY_NOTICES.txt') -Force

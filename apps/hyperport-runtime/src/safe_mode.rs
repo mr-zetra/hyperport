@@ -303,7 +303,6 @@ pub fn apply(plan: &Plan) {
         unsafe { std::env::set_var(o.var, &o.value) };
     }
     for line in banner(plan).lines() {
-        println!("{line}");
         tracing::info!("{line}");
     }
 }

@@ -7,8 +7,8 @@
 //! where the dispatch stands.
 //!
 //! The runtime is Intel's `libxess.dll` (XeSS SDK, `xess.h`,
-//! `xess_d3d12.h`), loaded by path from `xess\` beside `vodka.exe`,
-//! `vodka.exe`'s own folder, or the folder `LARP_XESS_PATH` names. It runs
+//! `xess_d3d12.h`), loaded by path from `xess\` beside `Hyperport.exe`,
+//! `Hyperport.exe`'s own folder, or the folder `LARP_XESS_PATH` names. It runs
 //! on any D3D12 card with shader model 6.4 (the DP4a path off Intel cards).
 //!
 //! What the SDK's guide (`xess_sr_developer_guide_english.md`) asks, and
@@ -150,6 +150,81 @@ struct Api {
 
 static API: OnceLock<Api> = OnceLock::new();
 
+/// Shared D3D12 pipeline library holding pre-warmed XeSS PSOs for fast,
+/// non-stalling upscaler switches (`LARP_XESS_PREWARM`).
+static PIPELINE_LIB: OnceLock<Option<PipelineLib>> = OnceLock::new();
+
+struct PipelineLib(windows::Win32::Graphics::Direct3D12::ID3D12PipelineLibrary);
+// SAFETY: ID3D12PipelineLibrary is free-threaded on D3D12.
+unsafe impl Send for PipelineLib {}
+// SAFETY: ID3D12PipelineLibrary is free-threaded on D3D12.
+unsafe impl Sync for PipelineLib {}
+
+fn pipeline_library(device: &windows::Win32::Graphics::Direct3D12::ID3D12Device) -> *mut c_void {
+    PIPELINE_LIB
+        .get_or_init(|| {
+            use windows::Win32::Graphics::Direct3D12::ID3D12Device1;
+            let d1: ID3D12Device1 = device.cast().ok()?;
+            // SAFETY: empty slice creates a blank pipeline library for XeSS PSO population.
+            let lib = unsafe { d1.CreatePipelineLibrary(&[]) }.ok()?;
+            Some(PipelineLib(lib))
+        })
+        .as_ref()
+        .map_or(std::ptr::null_mut(), |l| l.0.as_raw())
+}
+
+/// Pre-warms `libxess.dll` and populates the shared `ID3D12PipelineLibrary`
+/// on a background thread after the gameplay host device is created so
+/// live FSR/DLSS/TAAU -> XeSS switches do not compile PSOs on the render thread.
+pub(crate) fn prewarm() {
+    if std::env::var("LARP_XESS_PREWARM")
+        .ok()
+        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+    {
+        return;
+    }
+    if library_path().is_err() {
+        return;
+    }
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        std::thread::Builder::new()
+            .name("hyperport-xess-prewarm".into())
+            .spawn(|| {
+                if prepare().is_err() {
+                    return;
+                }
+                let (Some(api), Some(host)) = (API.get(), crate::host::host()) else {
+                    return;
+                };
+                let lib = pipeline_library(&host.device);
+                if lib.is_null() {
+                    return;
+                }
+                let mut handle: Handle = std::ptr::null_mut();
+                // SAFETY: host device and valid out handle pointer.
+                let made = unsafe { (api.create)(host.device.as_raw(), &mut handle) };
+                if made < SUCCESS || handle.is_null() {
+                    return;
+                }
+                let started = std::time::Instant::now();
+                // Pre-build both common XeSS flag sets (with and without exposure scale texture).
+                let base_flags = INVERTED_DEPTH | JITTERED_MV;
+                let mut built = unsafe { (api.build)(handle, lib, true, base_flags | ENABLE_AUTOEXPOSURE) };
+                if built < SUCCESS {
+                    built = unsafe { (api.build)(handle, std::ptr::null_mut(), true, base_flags | ENABLE_AUTOEXPOSURE) };
+                }
+                unsafe { (api.destroy)(handle) };
+                tracing::info!(
+                    pipelines = %result_name(built),
+                    prewarm_ms = started.elapsed().as_millis() as u64,
+                    "XeSS: background pipeline library pre-warmed"
+                );
+            })
+            .ok();
+    });
+}
+
 /// The runtime's version, as `xessGetVersion` names it.
 static VERSION: OnceLock<String> = OnceLock::new();
 
@@ -171,7 +246,7 @@ static SKIPPED: AtomicU64 = AtomicU64::new(0);
 const LIBRARY: &str = "libxess.dll";
 
 /// The library to load: in the folder `LARP_XESS_PATH` names; without it,
-/// the first of `xess\` beside `vodka.exe` and `vodka.exe`'s own folder that
+/// the first of `xess\` beside `Hyperport.exe` and `Hyperport.exe`'s own folder that
 /// holds one.
 fn library_path() -> Result<String, String> {
     if let Some(folder) = std::env::var("LARP_XESS_PATH").ok().filter(|p| !p.trim().is_empty()) {
@@ -184,7 +259,7 @@ fn library_path() -> Result<String, String> {
         .map(|folder| folder.join(LIBRARY))
         .find(|file| file.is_file())
         .map(|file| file.display().to_string())
-        .ok_or_else(|| format!("Could not find {LIBRARY} beside vodka.exe or in its xess subfolder. Set LARP_XESS_PATH to the folder containing {LIBRARY}."))
+        .ok_or_else(|| format!("Could not find {LIBRARY} beside Hyperport.exe or in its xess subfolder. Set LARP_XESS_PATH to the folder containing {LIBRARY}."))
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -473,13 +548,16 @@ pub(crate) fn create(desc: *const u8) -> (Context, u32) {
     CREATED.fetch_add(1, Relaxed);
     // The pipelines for the flags the first dispatch most likely asks (no
     // exposure texture where the title asks for auto exposure), built
-    // before the title's first frame needs them.
+    // before the title's first frame needs them. Using our pre-warmed shared
+    // ID3D12PipelineLibrary avoids multi-second compile stalls on upscaler switches.
     let predicted = init_flags(flags, flags & FFX_AUTO_EXPOSURE == 0);
+    let lib = pipeline_library(&host.device);
     let started = std::time::Instant::now();
-    // Build XeSS pipelines synchronously during upscaler context creation so
-    // the first gameplay dispatch does not stall the render thread.
-    // SAFETY: a context the runtime made, no pipeline library.
-    let built = unsafe { (api.build)(handle, std::ptr::null_mut(), true, predicted) };
+    // SAFETY: a context the runtime made; retry without library if the driver rejects it.
+    let mut built = unsafe { (api.build)(handle, lib, true, predicted) };
+    if built < SUCCESS && !lib.is_null() {
+        built = unsafe { (api.build)(handle, std::ptr::null_mut(), true, predicted) };
+    }
     tracing::info!(
         flags = format_args!("{flags:#x}"),
         max_render = format_args!("{}x{}", max_render[0], max_render[1]),
@@ -587,6 +665,9 @@ pub(crate) fn dispatch(
         Some(flags) => flags,
         None => {
             let flags = init_flags(ctx.flags, exposure.is_some());
+            let lib = crate::host::host()
+                .map(|h| pipeline_library(&h.device))
+                .unwrap_or(std::ptr::null_mut());
             let params = InitParams {
                 output: ctx.output,
                 quality: ctx.quality,
@@ -597,7 +678,7 @@ pub(crate) fn dispatch(
                 buffer_heap_offset: 0,
                 temp_texture_heap: std::ptr::null_mut(),
                 texture_heap_offset: 0,
-                pipeline_library: std::ptr::null_mut(),
+                pipeline_library: lib,
             };
             let memory = |when| {
                 if let Some(host) = crate::host::host() {
@@ -607,8 +688,12 @@ pub(crate) fn dispatch(
             crate::cardmem::trim::wake();
             memory("right before the XeSS context is initialised");
             // SAFETY: a context the runtime made and parameters alive for
-            // the call.
-            let result = unsafe { (api.init)(runtime.handle, &params) };
+            // the call; retry with null library if XeSS rejects cached library.
+            let mut result = unsafe { (api.init)(runtime.handle, &params) };
+            if result < SUCCESS && !lib.is_null() {
+                let fallback = InitParams { pipeline_library: std::ptr::null_mut(), ..params };
+                result = unsafe { (api.init)(runtime.handle, &fallback) };
+            }
             memory("right after the XeSS context is initialised");
             if result < SUCCESS {
                 once_failed("initialising", result);

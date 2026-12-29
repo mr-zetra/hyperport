@@ -96,11 +96,12 @@ fn fit(next: u64, size: u64, capacity: u64) -> Option<(u64, u64)> {
 /// Whether one more heap may be made for a copy of `size` bytes, with
 /// `live` bytes of copies alive and `kept` bytes of heaps kept.
 fn may_grow(live: u64, kept: u64, size: u64, capacity: u64) -> bool {
+    let slack = if crate::cardmem::tight_budget() { 32 << 20 } else { SLACK };
     kept.saturating_add(capacity)
         <= live
             .saturating_add(size)
             .saturating_mul(2)
-            .saturating_add(SLACK)
+            .saturating_add(slack)
 }
 
 const CLASSES: usize = (LARGEST / ALIGN) as usize;
@@ -305,16 +306,17 @@ struct ReuseSlabs<H> {
 
 static REUSE_SLABS: ReuseSlabs<ID3D12Heap> = ReuseSlabs::new(&COUNTS, tight_over_budget);
 
-fn over_budget() -> bool {
-    crate::cardmem::figures().is_some_and(|f| f.over_budget())
-}
-
 fn tight_over_budget() -> bool {
-    crate::cardmem::tight_budget() && over_budget()
+    crate::cardmem::tight_budget()
+        && crate::cardmem::figures().is_some_and(|f| f.over_budget() || f.used >= f.target().saturating_mul(9) / 10)
 }
 
 fn reuse_capacity(tight: bool) -> u64 {
-    if tight { 4 << 20 } else { 8 << 20 }
+    if tight {
+        4 << 20
+    } else {
+        8 << 20
+    }
 }
 
 static SHARED_REUSE_SLABS: ReuseSlabs<ID3D12Heap> = ReuseSlabs::new(&SHARED_COUNTS, || crate::lowram::on());
@@ -664,7 +666,8 @@ fn place_owned<H: Clone>(
 
 fn reuse_buffer(size: u64, pool: PoolKind) -> Option<(ID3D12Resource, Placed)> {
     let host = crate::host::host()?;
-    let tight = crate::cardmem::tight_budget();
+    let tight = crate::cardmem::tight_budget()
+        || crate::cardmem::figures().is_some_and(|f| f.budget < (14 << 30));
     let slot = REUSE_SLABS.allocate(
         pool, size, reuse_capacity(tight), !matches!(ZERO_SOURCE.get(), Some(None)),
         |cap| growth_allowed(budget_gate_enabled(), cap, crate::cardmem::may_grow),

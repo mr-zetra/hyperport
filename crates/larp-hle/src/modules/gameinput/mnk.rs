@@ -1836,22 +1836,25 @@ pub(crate) fn native_actions_enabled() -> bool {
 /// Active virtual-key bindings for full-resolution PNG screenshots (`F3` by default).
 /// Works even when keyboard & mouse gameplay emulation (`Enabled = 0`) is off.
 pub(crate) fn screenshot_vks() -> Vec<u8> {
-    if let Some(b) = load_bindings() {
-        return b.screenshot.clone();
-    }
-    static FALLBACK: OnceLock<Vec<u8>> = OnceLock::new();
-    FALLBACK
-        .get_or_init(|| {
-            let (path, exists) = configured_path();
-            if exists
-                && let Ok(text) = std::fs::read_to_string(&path)
-                && let Ok(b) = parse(&text)
-            {
-                return b.screenshot;
-            }
-            vec![0x72]
-        })
-        .clone()
+    let keys = if let Some(b) = load_bindings() {
+        b.screenshot.clone()
+    } else {
+        static FALLBACK: OnceLock<Vec<u8>> = OnceLock::new();
+        FALLBACK
+            .get_or_init(|| {
+                let (path, exists) = configured_path();
+                if exists
+                    && let Ok(text) = std::fs::read_to_string(&path)
+                    && let Ok(b) = parse(&text)
+                {
+                    return b.screenshot;
+                }
+                vec![0x72]
+            })
+            .clone()
+    };
+    larp_gpu::capture::set_screenshot_vk(keys.first().copied().unwrap_or(0x72));
+    keys
 }
 
 pub(crate) fn set_native_actions_enabled(on: bool) -> Result<PathBuf, String> {

@@ -242,6 +242,8 @@ pub fn run(
         println!("not executing (pass --execute to start the title)");
         return Ok(());
     }
+    // Apply NVIDIA shader-heap driver profile setting cleanly before host D3D12 init.
+    crate::nvprofile::apply();
     // Host device creation (including upscaler setup) can map driver caches
     // before the title has a chance to reserve its 32-bit graphics heap.
     larp_hle::modules::xmem::reserve_low4g_cushion();
@@ -397,6 +399,9 @@ pub fn run(
     bvh_builder(&image, &hash)?;
     crate::hooks::constant_uploads(&hash, image.base());
     larp_loader::install_title_cpu_optimizations(&hash, image.base());
+    crate::title_opt::install(&hash, image.base(), image.info());
+    crate::vehfree::install(&hash, image.base(), image.info().size_of_image as usize);
+    crate::vehlock::install();
     crate::hooks::fence_wait(&hash, image.base());
     crate::hooks::capacities(&hash, image.base());
     // SAFETY: this is the mapped image for this hash, before the title runs.

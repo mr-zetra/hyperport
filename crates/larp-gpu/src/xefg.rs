@@ -554,6 +554,19 @@ pub(crate) fn needs_swapchain_rebuild() -> bool {
     )
 }
 
+/// Non-destructive check for status UI without clearing `REBUILD_SWAPCHAIN`.
+pub(crate) fn rebuild_pending() -> bool {
+    should_rebuild(
+        crate::streamline::active(),
+        REBUILD_SWAPCHAIN.load(Acquire),
+        presents(),
+        on(),
+        SWAPCHAIN_CREATE_FAILED.load(Relaxed),
+        api().is_some(),
+        crate::dlssfg::wants_fsr_after_xefg(),
+    )
+}
+
 /// Guard holding torn-down Intel XeSS FG & XeLL handles until `Host::present`
 /// drops the DXGI proxy swap chain (`*presenter = None`).
 ///

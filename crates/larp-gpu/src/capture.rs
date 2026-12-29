@@ -72,13 +72,33 @@ pub fn key() {
     tracing::debug!(frame, "capture key: this frame is captured with its targets");
 }
 
+static SCREENSHOT_VK: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0x72);
+
+/// Updates the active screenshot virtual-key code mirrored into Win32 `WM_KEYDOWN`.
+pub fn set_screenshot_vk(vk: u8) {
+    SCREENSHOT_VK.store(vk, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Returns `true` when `vk` matches the active screenshot hotkey (default `VK_F3`).
+pub fn is_screenshot_vk(vk: u8) -> bool {
+    let target = SCREENSHOT_VK.load(std::sync::atomic::Ordering::Relaxed);
+    target != 0 && vk == target
+}
+
 /// Captures a full-resolution PNG screenshot of the presented frame asynchronously
 /// into the `screenshots` folder (`LARP_SCREENSHOT_DIR` or beside the executable).
 pub fn request_screenshot() {
     static IN_FLIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    static LAST_SHOT_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let now_ms = crate::host::now_ms();
+    let prev = LAST_SHOT_MS.load(std::sync::atomic::Ordering::Relaxed);
+    if now_ms.saturating_sub(prev) < 400 {
+        return;
+    }
     if IN_FLIGHT.swap(true, std::sync::atomic::Ordering::Acquire) {
         return;
     }
+    LAST_SHOT_MS.store(now_ms, std::sync::atomic::Ordering::Relaxed);
     std::thread::Builder::new()
         .name("hyperport-screenshot".into())
         .spawn(|| {
