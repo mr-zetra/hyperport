@@ -4,7 +4,7 @@
   <img src="assets/logo-nobg.png" alt="Hyperport Reborn Emblem" width="168" height="168" />
 </p>
 
-# HYPERPORT REBORN — v0.6.31
+# HYPERPORT REBORN — v0.6.4
 
 **Universal Windows x64 DirectX 12 Compatibility Runtime, Desktop Command Workstation & $0 Serverless Cloud Telemetry**
 
@@ -35,47 +35,21 @@ Your original game installation remains **100% read-only** while translated DXIL
 
 <img src="assets/emerald-divider.svg" alt="" width="100%" />
 
-## What's New in v0.6.31 — Hyperport Reborn (`v0.6.3 → v0.6.31`)
+### What's New in v0.6.4 — Hyperport Reborn
 
-- **Quiet Known Descriptor-as-Data Compute Skips (`pipeline.rs`)**: Demoted the 5 known optional GFX10 compute shaders (`a descriptor read only as data is not supported` after measured-descriptor retry) from `WARN` to `DEBUG`, eliminating false `runtime-error` Discord alerts across RTX 3060, RTX 5090, RX 7600, and Arc B580 while keeping real translation failures at `WARN`.
-- **DMCA Hygiene Scrub (`shaders/disabled/foliage_mesh_common.hlsli`)**: Removed the remaining commercial title reference from shader comments (verified across all 1,317 tracked files; zero leaked webhooks or `portwatch` strings).
-- **Standalone `hyperport-server` Git Commit**: Initialized clean version control in `hyperport-server` excluding build outputs and secrets.
+- **Core Runtime, Memory & VRAM Recovery**: Lazy virtual-memory commit pressure handling (`Normal → Tight → Critical`), full-pool WDDM shared-VRAM recovery (`repromote_live_all()` with `15s → 30s → 60s → 120s` exponential backoff), `3 GiB+` spill protection covering 4–16+ GB GPUs, `16 MiB / 8 ms` low-RAM `ramtrim` slices, faster `8s` `drivercache` pressure retrims, and XeSS pre-switch cache trimming.
+- **Native Switching, Upscalers & Frame Generation (`2×–6×` MFG)**: Eliminated the native `TAAU` switch lockup when leaving `DLSS`/`FSR`/`XeSS`, freed idle FG buffers during transitions, unified **`MFG-Unlocker v1.8.2`** (SHA-256 verified), skipped redundant `slDLSSGSetOptions(Off)` calls on already-off states, rate-limited Streamline `0xbad00001` / `manageVRAM` bursts, validated `HUDLessColor` dimensions, and refined `PresentQueue` + smooth frame pacing & VRR (`vrr_mode`).
+- **100% Hardware Fidelity & Multi-Vendor GPU/CPU Support**: Full Series X visual fidelity with native mip LOD clarity, fair VRAM-based GPU ranking, DXR Tier 1.1 gating for GTX 10/16 & RX 5000 (`0x80070057` fix), multi-vendor tuning across NVIDIA (GTX 900–RTX 50), AMD Radeon (Polaris/Vega/RDNA 1–4 + `FSR 4`), and Intel (Arc/Iris Xe/UHD), plus Hybrid P/E CPU scheduling, `vehlock` + `vehfree`, WDDM batching, and submit-ahead.
+- **Quiet Diagnostics, Stability & Clean Telemetry**: Fixed the `inline_v2` legacy pipeline fingerprint test, demoted known optional GFX10 `a descriptor read only as data` compute skips to `DEBUG`, coalesced streaming `title memory by address` uncopied-page fault warnings (1st at `WARN`, repeats summarized at `DEBUG`), eliminated stale `shader-prepare` telemetry carry-over, and fixed Tauri `fps1Low` (`onePercentLow`) and true session-mean `fpsAvg` reporting.
+- **Official Reborn UI, Studio WebAudio & Branding**: Redesigned Launcher and web portal in **Royal Emerald & Obsidian** clay/glass styling using unified true-alpha **`logo-nobg.png`** & **`logo-bg.png`** assets, upgraded procedural WebAudio with **17 distinct SFX voices**, dual independent SFX/Music volume controls, and **Emerald / Obsidian / Pulse** ambient presets, plus actionable `os error 4551` & `0x887A0004` diagnostics.
+- **Zero-Drop Console, F3 Screenshots & Expanded Mods Manager**: Eliminated early log truncation with a smooth 500-row streaming Console (`Top (#1)` / `Earlier` / `Newer` / `Latest`), added `WM_KEYDOWN` `F3` overlay screenshots with 5 s readback timeout, fixed Alt-Tab / `DXGI_STATUS_OCCLUDED` behavior, and added `.zip` mod extraction, automatic proxy `dxgi.dll` → `MenyooDX12.dll` handling, `.hyperport-mod-order.json` load ordering, conflict detection, and drag-and-drop installs.
+- **Cloudflare Workers + D1 Backend & Mirror Reliability**: Global HTTPS Cloudflare Workers + D1 SQLite relay featuring `DB.batch()` queries, 10s edge stats caching, 5-minute D1-backed release caching with GitHub HTML `HEAD` rate-limit fallback (eliminating false `GitHub: DOWN` monitor status), HTTP `429 Retry-After` retries, automatic multipart Discord ZIP diagnostics, and clean source/DMCA hygiene.
 
-### Highlights Included from v0.6.3 (`v0.6.2 → v0.6.3`)
-
-- **Residency Recovery Backoff & XeSS Pre-Switch Relief (`poolheap`, `xess`)**: Added before/after `shared_used` measurement with **`15s → 30s → 60s → 120s`** exponential backoff to eliminate repeated queue-draining `Evict`/`MakeResident` stalls when 8 GB VRAM is physically saturated, and trimmed spare caches ahead of `XeSS` context allocation.
-- **Faster Low-RAM DXCache Trimming & Honest Spill Telemetry (`drivercache`, `cardmem`)**: Lowered low-RAM DXCache retrim cooldown (`12s → 8s`) and ensured `vram-observed.json` records active WDDM spill pressure (`>= 512 MiB` shared + `>= 85%` budget) instead of `maxPressureLevel: 0`.
-- **Clean Shader-Prepare Telemetry Isolation (`launcher/src/main.ts`)**: Prevented `shader-prepare` Discord reports from carrying stale `Avg FPS` / `1% Low` metrics or prior play-session `launcher.log` error lines.
-
-### Highlights Included from v0.6.2 (`v0.6.1 → v0.6.2`)
-
-- **Official Reborn Branding & Portal Redesign**: Unified launcher UI, executable icons (`logo-bg.png` → `icon.ico`), website portal (`logo-nobg.png` + `logo-banner.jpg`), and repository docs around the crisp true-alpha **`logo-nobg.png`** emblem with zero mixed legacy logos.
-- **Studio Procedural WebAudio & Presets (`launcher/src/audio.ts`)**: Upgraded to 17 distinct filtered WebAudio SFX voices (`hover`, `tab`, `toggleOn`/`Off`, `slider`, `save`, `copy`, `launch`, `ready`, `cancel`, `error`, `modalOpen`/`Close`, `update`, etc.), dual independent SFX/Music volume, and selectable **Emerald / Obsidian / Pulse** ambient presets.
-- **MFG-Unlocker v1.8.2 & Streamline Log Hygiene (`scripts`, `runtimes.rs`, `streamline.rs`, 12 locales)**: Unified all pins onto **`dashdogy/MFG-Unlocker v1.8.2`** (SHA-256 verified) and added atomic cooldown deduplication for repetitive Streamline `0xbad00001` / `manageVRAM` burst storms.
-- **Actionable Discord-Reported Diagnostics (`launcher/src/main.ts`)**: Added clear recovery guidance for Windows App Control (`os error 4551`) and GPUs lacking D3D12 Enhanced Barriers (`0x887A0004`, e.g. Polaris RX 570 / older Intel iGPUs).
-- **Load-Balanced Cloudflare Workers + D1 Backend**: Switched to single-roundtrip `DB.batch()` queries, 10s edge stats caching, 10-minute throttled session cleanup, automatic HTTP `429 Retry-After` webhook retries, and a private scheduled real-member Discord monitor (strictly secret-configured).
-
-### Highlights Included from v0.6.1 (`v0.6.0 → v0.6.1`)
-
-- **Fixed Native TAAU Switch 5 FPS Lockup (`dlssfg`, `dlss`)**: Stopped DLSS Frame Generation from holding Streamline VRAM (`no_inputs`) across `XeSS/DLSS/FSR → Game Default (TAAU)` transitions by checking `!dlss::on()` in `dlssfg::wanted()`, tightening `retain_when_off()` bounds, and calling `dlssfg::on_upscaler_switching()` + `cardmem::trim::trim_now_for_switch()` before native render target allocation.
-- **Active WDDM Shared-VRAM Recovery Across 4–16+ GB GPUs (`poolheap`, `host`, `residency_priority`, `cardmem`)**: Wired drained-queue `repromote_live_all()` (`Evict` + `MakeResident`) behind `Host::settle()`, reduced repromotion cooldown (`60s → 15s`), extended `WddmSpillGuard` to `>= 3 GiB` GPUs (covering 4–6 GB cards too), and lowered spill guard thresholds (`512 MiB` shared & `85%` budget).
-- **Accelerated DXCache / Low-RAM Relief (`drivercache`, `ramtrim`)**: Cut physical RAM pressure retrim cooldown from `25s` to `12s` and added `16 MiB` slices with `8 ms` step budgets under `< 2 GiB` free RAM (`acute_pressure`).
-- **Launcher Telemetry & UI Polish (`launcher`, `hyperport-server`, `larp-hle`)**: Fixed Tauri v2 `fps_1low` (`onePercentLow`) parameter binding (`null` bug), switched `fpsAvg` from tail-only to true session mean with 1-decimal rounding, added low-FPS detection on session exit, and fixed the stale F10 `"System page"` → `"Runtimes page"` hint.
-
-### Highlights Included from v0.6.0 — Hyperport Reborn
-
-- **New Visual Identity & Audio Workstation**: Integrated the new Hyperport Reborn emblem and crest across the Launcher UI, Windows taskbar icons, GitHub/GTAHub branding, and static portal, paired with **procedural Web Audio UI SFX** (ON by default) and toggleable **Ambient Synth Music** (OFF by default) with a live volume slider.
-- **100% Hardware Fidelity & External Driver Profile**: Defaulted first-run profiles to full **Series X** quality with native mip LOD clarity (`HYPERPORT_ADAPTIVE_MIP_DROP` opt-in only), ranked discrete NVIDIA/AMD/Intel GPUs fairly by VRAM (`Why::DiscreteHighPerformance`), and isolated NVIDIA driver profile updates into `apps/hyperport-runtime/src/nvprofile.rs`.
-- **Non-DXR Multi-GPU, Sparse & FG Stability**: Gated DXR ray-tracing shader replacements behind DXR Tier 1.1 hardware checks (`0x80070057` fix on GTX 10/16 & RX 5000), staggered sparse memory unmapping (`idle_unmap_cap`), validated Streamline `HUDLessColor` dimensions at 4K, and added automatic 8 GB 4K secondary LOD protection when manual bias is unset.
-- **F3 Screenshots, Alt-Tab & Capture Stability**: Added `WM_KEYDOWN` `F3` overlay capture alongside game-input polling, extended PNG readback timeout to 5 s, added `WM_ACTIVATEAPP` topmost release for Snipping Tool / OBS / Alt-Tab, and yielded on `DXGI_STATUS_OCCLUDED`.
-- **Unlimited Console & Expanded Mods Workstation**: Eliminated early-line truncation with a zero-drop streaming Console (500-row smooth DOM window + `Top (#1)` / `Earlier` / `Newer` / `Latest`), `.zip` mod archive extraction, automatic proxy `dxgi.dll` rename to `MenyooDX12.dll`, `.hyperport-mod-order.json` load-order controls, duplicate/ASI-host conflict detection, and drag-and-drop installs.
-- **$0 Serverless Cloud Telemetry**: Replaced retired hosting with Cloudflare Workers + D1 SQLite and automatic multipart Discord `.zip` diagnostics for `shader-prepare`, `session`, `low-perf`, `low-spec`, `runtime-error`, and `crash` events.
-
-<img src="assets/emerald-divider.svg" alt="" width="100%" />
+img src="assets/emerald-divider.svg" alt="" width="100%" />
 
 ## Supported Hardware & Features
 
-| Component | Support in Hyperport Reborn v0.6.31 |
+| Component | Support in Hyperport Reborn v0.6.4 |
 | --- | --- |
 | **CPUs** | **Intel** & **AMD** x64 (`SSE4.2`, `AVX`, `AVX2`, `FMA`, `BMI1`, `BMI2`, Hybrid P/E topology scheduling, `vehlock` + `vehfree`, WDDM batching & submit-ahead) |
 | **GPUs** | **NVIDIA** (GTX 900/10/16 & RTX 20/30/40/50 + NVAPI CVV), **AMD Radeon** (Polaris, Vega & RDNA 1–4 + `FSR 4` model select), & **Intel Arc / Iris Xe / UHD** (`Arc` atomic64 + DXR Tier 1.1 gating) |

@@ -4,6 +4,17 @@ All notable changes to **Hyperport** are documented below. Full per-version note
 
 ---
 
+## v0.6.4 — Hyperport Reborn Complete Release
+
+- **Memory, VRAM & WDDM Spill Recovery**: Added lazy commit pressure tiers (`Normal → Tight → Critical`), drained-queue `repromote_live_all()` with **`15s → 30s → 60s → 120s`** exponential backoff, `3 GiB+` spill protection across 4–16+ GB GPUs, `16 MiB / 8 ms` acute low-RAM `ramtrim` slices, **`8s`** low-RAM `drivercache` retrims, and `XeSS` pre-switch cache trimming.
+- **Frame Generation, Upscalers & Smooth Switching**: Eliminated the native `TAAU` switch lockup when leaving `DLSS`/`FSR`/`XeSS`, freed idle FG buffers on transitions, unified **`MFG-Unlocker v1.8.2`** (SHA-256 verified), skipped redundant `slDLSSGSetOptions(Off)` calls in `dlssg_rearm()`/`resizing()` when already off, deduplicated Streamline `0xbad00001`/`manageVRAM` spam, validated 4K `HUDLessColor` dimensions, and refined `PresentQueue` + VRR (`vrr_mode`).
+- **Full Fidelity & Multi-Vendor GPU/CPU Support**: Defaulted to full Series X fidelity with native mip LOD clarity, DXR Tier 1.1 shader-replacement gating (GTX 10/16 & RX 5000 fix), staggered sparse unmaps, fair VRAM-based GPU ranking, NVIDIA/AMD/Intel (`FSR 4`, Arc atomic64) parity, Hybrid P/E scheduling, `vehlock` + `vehfree`, WDDM batching, and submit-ahead.
+- **CI Fix & Log/Telemetry Hygiene**: Normalized `pipeline.rs` inside `inline_v2::legacy_pass()` so `legacy_v1_fingerprint` passes cleanly, demoted known optional GFX10 `a descriptor read only as data` skips from `WARN` to `DEBUG`, coalesced `title memory by address` uncopied-page fault warnings (1st `WARN`, repeats every 64th at `DEBUG`), isolated `shader-prepare` telemetry from stale play-session metrics, and fixed `fps1Low` (`onePercentLow`) + true session-mean `fpsAvg`.
+- **Reborn UI, Studio WebAudio, Console & Mods**: Unified **`logo-nobg.png`** & **`logo-bg.png`** branding in Royal Emerald & Obsidian clay/glass style, added 17 procedural WebAudio SFX voices with **Emerald / Obsidian / Pulse** ambient presets, zero-drop streaming Console (500-row window + `Top (#1)` / `Earlier` / `Newer` / `Latest`), `F3` overlay screenshots (5 s timeout), Alt-Tab/occlusion handling, `.zip` mod extraction, `MenyooDX12.dll` auto-rename, `.hyperport-mod-order.json` ordering, and `os error 4551` / `0x887A0004` diagnostics.
+- **Cloudflare Workers + D1 Serverless Backend**: Batched `DB.batch()` queries, 10s edge stats caching, **5-minute D1-backed release caching with GitHub HTML `HEAD` rate-limit fallback** (eliminating false `GitHub: DOWN` monitor status), HTTP `429 Retry-After` webhook retries, and automatic multipart Discord ZIP diagnostics.
+
+---
+
 ## v0.6.31 — False Shader-Warning Relief & DMCA Hygiene (`v0.6.3 → v0.6.31`)
 
 - **Eliminated False `runtime-error` Shader Noise (`crates/larp-gpu/src/pipeline.rs`)**: Demoted known untranslatable optional GFX10 compute shaders (`a descriptor read only as data is not supported` after `with_measured_descriptors` retry) from `WARN` to `DEBUG`, stopping bogus error alerts on healthy RTX 3060 (`40 Avg / 94.1 End FPS`), RTX 5090, RX 7600, and Arc B580 runs.

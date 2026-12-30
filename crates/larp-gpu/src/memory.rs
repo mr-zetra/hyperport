@@ -421,13 +421,22 @@ impl Memory {
             }
         }
         if !pages.is_empty() {
-            // Each is an access that read 0 or was dropped.
+            // Each is an access that read 0 or was dropped. Log the first fault
+            // at WARN and coalesce repeats at DEBUG so streaming bursts do not flood logs.
             static SAID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-            if SAID.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 50 {
+            let n = SAID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if n == 0 {
                 tracing::warn!(
                     pages = pages.len(),
                     first = format_args!("{:#x}", u64::from(pages[0]) * PAGE),
-                    "title memory by address: shaders touched pages that had no copy (those accesses read 0 or were dropped); the copies are made now"
+                    "title memory by address: shaders touched pages that had no copy (those accesses read 0 or were dropped); the copies are made now (further repeats coalesced at debug)"
+                );
+            } else if n % 64 == 0 {
+                tracing::debug!(
+                    total_fault_batches = n + 1,
+                    pages = pages.len(),
+                    first = format_args!("{:#x}", u64::from(pages[0]) * PAGE),
+                    "title memory by address: additional uncopied page faults mapped"
                 );
             }
         }

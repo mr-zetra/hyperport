@@ -5861,15 +5861,15 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
  * ============================================================================ */
 
 const BUILTIN_WHATS_NEW = {
-  version: '0.6.31',
+  version: '0.6.4',
   launcherNotes: [
-    'Hyperport Reborn v0.6.31 — False Shader-Warning Relief, DMCA Hygiene & Server Source Control: Eliminated false runtime-error Discord alerts from the 5 known optional GFX10 descriptor-as-data compute shaders across RTX 3060, RTX 5090, RX 7600, and Arc B580; completed a full 1,317-file DMCA/secret hygiene scan; and placed hyperport-server under clean local git version control.',
+    'Hyperport Reborn v0.6.4 — Complete Stability, Memory, Graphics, Audio & Cloud Release: Full Series X fidelity with multi-vendor NVIDIA/AMD/Intel support, WDDM spill recovery with exponential backoff, clean TAAU/DLSS/FSR/XeSS & 2x–6x MFG switching, MFG-Unlocker v1.8.2, Royal Emerald UI with unified logo-nobg/logo-bg branding, 17-voice procedural WebAudio, zero-drop streaming Console, F3 overlay screenshots, expanded Mods Manager, and Cloudflare Workers + D1 serverless telemetry with rate-limit-proof mirror checks.',
   ],
   clientNotes: [
-    'Pipeline Diagnostics Hygiene: `pipeline.rs` logs known `a descriptor read only as data` compute skips at `DEBUG` instead of `WARN` while keeping genuine shader translation failures at `WARN`.',
+    'Runtime & Pipeline Upgrades: Lazy commit pressure handling, drained-queue residency repromotion (15s → 30s → 60s → 120s backoff), XeSS pre-switch trimming, faster 8s DXCache/ramtrim relief, DXR Tier 1.1 gating, sparse unmap staggering, skipped redundant slDLSSGSetOptions(Off) calls, and coalesced uncopied-page / descriptor-as-data log noise.',
   ],
   fixes: [
-    'Fixed 24 false runtime-error extracts on healthy RTX 3060/5090/RX 7600 sessions and scrubbed the last commercial title comment from `shaders/disabled/foliage_mesh_common.hlsli`.',
+    'Eliminated native TAAU switch lockups, fixed legacy_v1_fingerprint CI regression, removed false runtime-error shader warnings and streaming WARN floods, isolated shader-prepare telemetry, fixed fps1Low & session-mean fpsAvg reporting, and stopped false GitHub DOWN mirror alerts on the Cloudflare Worker.',
   ],
   contributors: ['Zetra (mr-zetra) — Creator, Architecture, Integration, Build & Verification'],
 }
@@ -5893,10 +5893,22 @@ interface ReleaseTimelineItem {
 
 const RELEASE_TIMELINE: ReleaseTimelineItem[] = [
   {
+    id: 'v0.6.4',
+    version: '0.6.4',
+    group: '0.6',
+    latest: true,
+    entries: [
+      { area: 'Memory, VRAM & WDDM Spill Recovery', category: 'improved', text: 'Lazy commit pressure tiers, drained-queue **`repromote_live_all()`** with **`15s → 30s → 60s → 120s`** backoff, `3 GiB+` spill protection (4–16+ GB GPUs), `16 MiB / 8 ms` acute low-RAM `ramtrim`, **`8s`** DXCache retrims, and `XeSS` pre-switch trimming.' },
+      { area: 'Upscalers, 2x–6x MFG & Native Switching', category: 'fixed', text: 'Eliminated native **`TAAU`** switch lockups, freed idle FG buffers on transitions, unified **`MFG-Unlocker v1.8.2`**, skipped redundant **`slDLSSGSetOptions(Off)`** calls, throttled Streamline bursts, and validated 4K `HUDLessColor` dimensions.' },
+      { area: 'Full Fidelity & Multi-Vendor GPU/CPU Parity', category: 'improved', text: 'Series X visual fidelity with native mip LOD clarity, DXR Tier 1.1 gating (GTX 10/16 & RX 5000 fix), NVIDIA/AMD/Intel (`FSR 4`, Arc atomic64) support, Hybrid P/E scheduling, `vehlock` + `vehfree`, WDDM batching, and submit-ahead.' },
+      { area: 'Reborn UI, WebAudio, Console & Mods', category: 'new', text: 'Unified **`logo-nobg.png`** / **`logo-bg.png`** branding, Royal Emerald glass UI, 17 procedural WebAudio SFX voices + **Emerald / Obsidian / Pulse** presets, zero-drop streaming Console, **`F3`** overlay screenshots, and `.zip` / load-ordered Mods Manager.' },
+      { area: 'CI, Log Hygiene & Cloudflare Edge Relay', category: 'fixed', text: 'Fixed **`legacy_v1_fingerprint`** CI test, quieted GFX10 descriptor-as-data skips, coalesced uncopied-page fault warnings, isolated **`shader-prepare`** telemetry, fixed **`fps1Low`** / **`fpsAvg`**, and added 5-minute D1 release caching + GitHub `HEAD` rate-limit fallback.' },
+    ],
+  },
+  {
     id: 'v0.6.31',
     version: '0.6.31',
     group: '0.6',
-    latest: true,
     entries: [
       { area: 'Quiet Known Descriptor-as-Data Compute Skips', category: 'fixed', text: 'Demoted the 5 known optional GFX10 **`a descriptor read only as data`** compute skips from **`WARN`** to **`DEBUG`** in `pipeline.rs`, eliminating false `runtime-error` Discord alerts across RTX 3060, RTX 5090, RX 7600, and Arc B580.' },
       { area: 'DMCA Hygiene Audit & Server Git Repo', category: 'improved', text: 'Scrubbed the last commercial title comment in `shaders/disabled/foliage_mesh_common.hlsli` (1,317 files audited, zero webhook leaks) and placed `hyperport-server` under clean git version control.' },

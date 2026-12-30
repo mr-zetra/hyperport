@@ -1371,6 +1371,10 @@ pub(crate) fn dlssg(formats: Option<DlssgFormats>, count: u32, retain: bool) -> 
     }
 }
 
+fn dlssg_key_is_off(key: u32) -> bool {
+    key != 0 && (key & 8) == 0
+}
+
 /// Schedules a clean two-frame off -> on `slDLSSGSetOptions` cycle regardless
 /// of `GIVEN`, recovering DLSS-G after window focus loss (Alt-Tab) or stuck
 /// retries without calling `slDLSSGSetOptions` twice on the same frame (#227).
@@ -1380,10 +1384,13 @@ pub(crate) fn dlssg(formats: Option<DlssgFormats>, count: u32, retain: bool) -> 
 /// re-enables DLSS-G cleanly on frame N+1. Returns the count for that next
 /// request, or `None` if Streamline is unavailable or refused the off call.
 pub(crate) fn dlssg_rearm(count: u32) -> Option<u32> {
-    // A failed off call must also invalidate the cached on state so the
-    // next present retries instead of reporting a cache hit.
-    given().0 = 0;
-    dlssg(None, 1, true)?;
+    let was_off = dlssg_key_is_off(given().0);
+    if !was_off {
+        // A failed off call must also invalidate the cached on state so the
+        // next present retries instead of reporting a cache hit.
+        given().0 = 0;
+        dlssg(None, 1, true)?;
+    }
     let requested = count.clamp(1, 5);
     let cap = STEPPED_DOWN_MAX.load(Relaxed);
     Some(if cap > 0 { requested.min(cap) } else { requested })
@@ -1396,7 +1403,9 @@ pub(crate) fn resizing() {
     if !active() {
         return;
     }
-    let _ = dlssg(None, 1, true);
+    if !dlssg_key_is_off(given().0) {
+        let _ = dlssg(None, 1, true);
+    }
     given().0 = 0;
 }
 

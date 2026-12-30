@@ -339,6 +339,10 @@ pub(super) fn legacy_pass() -> blake3::Hash {
         .replace(
             "\n            .or_else(|| inline_v2::specialize(container, hash, host))",
             "",
+        )
+        .replace(
+            "                    Err(e) => {\n                        let msg = e.to_string();\n                        if msg.contains(\"a descriptor read only as data\") {\n                            // Known optional compute shaders that read descriptors as raw data\n                            // even after measured-descriptor retry; safely dropped without error noise.\n                            tracing::debug!(\n                                stage = self.stage,\n                                hash = %self.hash,\n                                error = %msg,\n                                \"shader: skipped optional descriptor-as-data program\"\n                            );\n                        } else {\n                            tracing::warn!(\n                                stage = self.stage,\n                                hash = %self.hash,\n                                error = %msg,\n                                \"shader: does not translate, its pipelines' draws are dropped\"\n                            );\n                        }\n                    }",
+            "                    Err(e) => tracing::warn!(\n                        stage = self.stage,\n                        hash = %self.hash,\n                        error = %e,\n                        \"shader: does not translate, its pipelines' draws are dropped\"\n                    ),",
         );
     blake3::hash(if crlf { s.replace('\n', "\r\n") } else { s }.as_bytes())
 }
