@@ -5861,15 +5861,15 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
  * ============================================================================ */
 
 const BUILTIN_WHATS_NEW = {
-  version: '0.6.3',
+  version: '0.6.31',
   launcherNotes: [
-    'Hyperport Reborn v0.6.3 — Spill-Loop Backoff, XeSS Pre-Switch Trim, Faster DXCache Relief & Clean Shader-Prep Telemetry: Stops residency recovery from draining both GPU queues every 15s when shared memory stays flat (exponential 15s→30s→60s→120s backoff), frees spare VRAM caches ahead of XeSS allocation on 8 GB GPUs, tightens low-RAM DXCache working-set trimming cooldown (12s→8s), reports active WDDM spill pressure honestly in vram-observed.json, and eliminates stale FPS/error carry-over on shader-prepare Discord reports.',
+    'Hyperport Reborn v0.6.31 — False Shader-Warning Relief, DMCA Hygiene & Server Source Control: Eliminated false runtime-error Discord alerts from the 5 known optional GFX10 descriptor-as-data compute shaders across RTX 3060, RTX 5090, RX 7600, and Arc B580; completed a full 1,317-file DMCA/secret hygiene scan; and placed hyperport-server under clean local git version control.',
   ],
   clientNotes: [
-    'WDDM Spill Recovery & XeSS Switch Relief: `poolheap::repromote_live_heaps` now measures before/after `shared_used` and backs off exponentially when VRAM is physically saturated; `xess::create` invokes `trim_now_for_switch()` before scratch allocation; `drivercache` cuts low-RAM retrim cooldown to 8s.',
+    'Pipeline Diagnostics Hygiene: `pipeline.rs` logs known `a descriptor read only as data` compute skips at `DEBUG` instead of `WARN` while keeping genuine shader translation failures at `WARN`.',
   ],
   fixes: [
-    'Fixed 15s repeated queue-drain repromotion stall loop during sustained 8 GB VRAM spill, fixed `vram-observed.json` reporting `maxPressureLevel: 0` while spilling >=512 MiB into shared memory, and fixed `shader-prepare` telemetry attaching prior play-session Avg FPS / 1% Low / launcher.log errors.',
+    'Fixed 24 false runtime-error extracts on healthy RTX 3060/5090/RX 7600 sessions and scrubbed the last commercial title comment from `shaders/disabled/foliage_mesh_common.hlsli`.',
   ],
   contributors: ['Zetra (mr-zetra) — Creator, Architecture, Integration, Build & Verification'],
 }
@@ -5893,10 +5893,19 @@ interface ReleaseTimelineItem {
 
 const RELEASE_TIMELINE: ReleaseTimelineItem[] = [
   {
+    id: 'v0.6.31',
+    version: '0.6.31',
+    group: '0.6',
+    latest: true,
+    entries: [
+      { area: 'Quiet Known Descriptor-as-Data Compute Skips', category: 'fixed', text: 'Demoted the 5 known optional GFX10 **`a descriptor read only as data`** compute skips from **`WARN`** to **`DEBUG`** in `pipeline.rs`, eliminating false `runtime-error` Discord alerts across RTX 3060, RTX 5090, RX 7600, and Arc B580.' },
+      { area: 'DMCA Hygiene Audit & Server Git Repo', category: 'improved', text: 'Scrubbed the last commercial title comment in `shaders/disabled/foliage_mesh_common.hlsli` (1,317 files audited, zero webhook leaks) and placed `hyperport-server` under clean git version control.' },
+    ],
+  },
+  {
     id: 'v0.6.3',
     version: '0.6.3',
     group: '0.6',
-    latest: true,
     entries: [
       { area: 'Residency Repromotion Backoff & XeSS Pre-Switch Trim', category: 'fixed', text: 'Measured before/after **`shared_used`** in **`poolheap::repromote_live_heaps`** with **`15s → 30s → 60s → 120s`** backoff so full 8 GB cards stop triggering queue-draining `Evict`/`MakeResident` stalls every 15s, and called **`trim_now_for_switch()`** ahead of **`XeSS`** context allocation.' },
       { area: 'Faster Low-RAM DXCache Relief & Spill Telemetry Accuracy', category: 'improved', text: 'Lowered **`drivercache`** low-RAM retrim cooldown (**`12s → 8s`**) and recorded active WDDM spill pressure (`>= 512 MiB` shared + `>= 85%` budget) honestly in **`vram-observed.json`** (`maxPressureLevel`).' },

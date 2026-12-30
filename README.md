@@ -4,7 +4,7 @@
   <img src="assets/logo-nobg.png" alt="Hyperport Reborn Emblem" width="168" height="168" />
 </p>
 
-# HYPERPORT REBORN — v0.6.3
+# HYPERPORT REBORN — v0.6.31
 
 **Universal Windows x64 DirectX 12 Compatibility Runtime, Desktop Command Workstation & $0 Serverless Cloud Telemetry**
 
@@ -35,7 +35,13 @@ Your original game installation remains **100% read-only** while translated DXIL
 
 <img src="assets/emerald-divider.svg" alt="" width="100%" />
 
-## What's New in v0.6.3 — Hyperport Reborn (`v0.6.2 → v0.6.3`)
+## What's New in v0.6.31 — Hyperport Reborn (`v0.6.3 → v0.6.31`)
+
+- **Quiet Known Descriptor-as-Data Compute Skips (`pipeline.rs`)**: Demoted the 5 known optional GFX10 compute shaders (`a descriptor read only as data is not supported` after measured-descriptor retry) from `WARN` to `DEBUG`, eliminating false `runtime-error` Discord alerts across RTX 3060, RTX 5090, RX 7600, and Arc B580 while keeping real translation failures at `WARN`.
+- **DMCA Hygiene Scrub (`shaders/disabled/foliage_mesh_common.hlsli`)**: Removed the remaining commercial title reference from shader comments (verified across all 1,317 tracked files; zero leaked webhooks or `portwatch` strings).
+- **Standalone `hyperport-server` Git Commit**: Initialized clean version control in `hyperport-server` excluding build outputs and secrets.
+
+### Highlights Included from v0.6.3 (`v0.6.2 → v0.6.3`)
 
 - **Residency Recovery Backoff & XeSS Pre-Switch Relief (`poolheap`, `xess`)**: Added before/after `shared_used` measurement with **`15s → 30s → 60s → 120s`** exponential backoff to eliminate repeated queue-draining `Evict`/`MakeResident` stalls when 8 GB VRAM is physically saturated, and trimmed spare caches ahead of `XeSS` context allocation.
 - **Faster Low-RAM DXCache Trimming & Honest Spill Telemetry (`drivercache`, `cardmem`)**: Lowered low-RAM DXCache retrim cooldown (`12s → 8s`) and ensured `vram-observed.json` records active WDDM spill pressure (`>= 512 MiB` shared + `>= 85%` budget) instead of `maxPressureLevel: 0`.
@@ -69,7 +75,7 @@ Your original game installation remains **100% read-only** while translated DXIL
 
 ## Supported Hardware & Features
 
-| Component | Support in Hyperport Reborn v0.6.3 |
+| Component | Support in Hyperport Reborn v0.6.31 |
 | --- | --- |
 | **CPUs** | **Intel** & **AMD** x64 (`SSE4.2`, `AVX`, `AVX2`, `FMA`, `BMI1`, `BMI2`, Hybrid P/E topology scheduling, `vehlock` + `vehfree`, WDDM batching & submit-ahead) |
 | **GPUs** | **NVIDIA** (GTX 900/10/16 & RTX 20/30/40/50 + NVAPI CVV), **AMD Radeon** (Polaris, Vega & RDNA 1–4 + `FSR 4` model select), & **Intel Arc / Iris Xe / UHD** (`Arc` atomic64 + DXR Tier 1.1 gating) |

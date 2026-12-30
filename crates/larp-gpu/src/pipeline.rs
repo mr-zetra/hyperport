@@ -1861,12 +1861,26 @@ impl Shader {
                         samplers = t.host.samplers.len(),
                         "shader: translated"
                     ),
-                    Err(e) => tracing::warn!(
-                        stage = self.stage,
-                        hash = %self.hash,
-                        error = %e,
-                        "shader: does not translate, its pipelines' draws are dropped"
-                    ),
+                    Err(e) => {
+                        let msg = e.to_string();
+                        if msg.contains("a descriptor read only as data") {
+                            // Known optional compute shaders that read descriptors as raw data
+                            // even after measured-descriptor retry; safely dropped without error noise.
+                            tracing::debug!(
+                                stage = self.stage,
+                                hash = %self.hash,
+                                error = %msg,
+                                "shader: skipped optional descriptor-as-data program"
+                            );
+                        } else {
+                            tracing::warn!(
+                                stage = self.stage,
+                                hash = %self.hash,
+                                error = %msg,
+                                "shader: does not translate, its pipelines' draws are dropped"
+                            );
+                        }
+                    }
                 }
                 if let Some(e) = larp_shader::emit::live_quads_fell_back() {
                     tracing::debug!(

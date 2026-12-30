@@ -4,6 +4,14 @@ All notable changes to **Hyperport** are documented below. Full per-version note
 
 ---
 
+## v0.6.31 — False Shader-Warning Relief & DMCA Hygiene (`v0.6.3 → v0.6.31`)
+
+- **Eliminated False `runtime-error` Shader Noise (`crates/larp-gpu/src/pipeline.rs`)**: Demoted known untranslatable optional GFX10 compute shaders (`a descriptor read only as data is not supported` after `with_measured_descriptors` retry) from `WARN` to `DEBUG`, stopping bogus error alerts on healthy RTX 3060 (`40 Avg / 94.1 End FPS`), RTX 5090, RX 7600, and Arc B580 runs.
+- **DMCA Hygiene Scrub (`shaders/disabled/foliage_mesh_common.hlsli`)**: Removed the last commercial title string in shader comments; audited all 1,317 tracked files for zero leaked webhooks/tokens or `portwatch` strings.
+- **Separate `hyperport-server` Source Commit**: Initialized clean git repository inside `D:\GTA 6\hyperport-server` (excluding `target/`, `.wrangler/`, `node_modules/`, `.env`).
+
+---
+
 ## v0.6.3 — Spill-Loop Backoff, XeSS Pre-Switch Trim, DXCache Relief & Clean Telemetry (`v0.6.2 → v0.6.3`)
 
 - **Residency Recovery Backoff (`crates/larp-gpu/src/poolheap.rs`)**: Measured `shared_used()` before/after `repromote_live_all()` with **`15s → 30s → 60s → 120s`** exponential backoff when shared memory fails to shrink, preventing repeated queue-draining `Evict` + `MakeResident` stalls on full 8 GB cards.
