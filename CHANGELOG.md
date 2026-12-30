@@ -4,6 +4,14 @@ All notable changes to **Hyperport** are documented below. Full per-version note
 
 ---
 
+## v0.6.6 — RDNA3 Flight Cap, REA-Verified Hardening (`/guard:cf` & PDB Strip) & `4551` Helper
+
+- **RDNA3 / `<= 9 GiB` AMD Submit-Queue Depth Cap (`vendor.rs`, `cardmem/trim.rs`, `submitahead.rs`)**: Added `vendor::submit_queue_cap()` capping queued `submitahead` batches at `4` whenever tight `<= 9 GiB` AMD GPUs reach `Tier::Warm` (`>= 80%` VRAM), preventing deep mesh/compute flight pileups into 8–9 s TDR hangs (`57c7a83f`).
+- **REA-Verified Release Hardening (`.cargo/config.toml`, `Cargo.toml`, `launcher/src-tauri/Cargo.toml`)**: Enabled **`/GUARD:CF`** linker flag and **`debug = false` / `strip = "symbols"`** on release profiles (keeping `[profile.diagnostics]` at `debug = 2`), clearing `native.pdb_path` exposure on both `Hyperport.exe` and `HyperportLauncher.exe`. Verified `d3dcompiler_47.dll` is intentionally used by `arc.rs`, `host.rs`, `indirect.rs`, `mesh_rest.rs`, and `rt.rs`.
+- **Smart App Control (`os error 4551`) 1-Click Recovery (`launcher/src/main.ts`)**: Added **Copy Exclusion Command** button copying the exact Administrator PowerShell `Add-MpPreference -ExclusionPath` command for the user's Hyperport folder.
+
+---
+
 ## v0.6.5 — Crash Hardening, Negative PSO Cache, FG Circuit Breaker & Clean Telemetry
 
 - **RX 7600 / `<= 9 GiB` AMD Early VRAM Relief (`cardmem/trim.rs`)**: Triggered cold-mip evacuation already at `Tier::Warm` (`>= 80%`) on tight `<= 9 GiB` AMD GPUs before WDDM shared spill escalates toward `103%` saturation (`0x887A0005/06` mitigation).

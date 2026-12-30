@@ -4,7 +4,7 @@
   <img src="assets/logo-nobg.png" alt="Hyperport Reborn Emblem" width="168" height="168" />
 </p>
 
-# HYPERPORT REBORN — v0.6.5
+# HYPERPORT REBORN — v0.6.6
 
 **Universal Windows x64 DirectX 12 Compatibility Runtime, Desktop Command Workstation & $0 Serverless Cloud Telemetry**
 
@@ -35,7 +35,13 @@ Your original game installation remains **100% read-only** while translated DXIL
 
 <img src="assets/emerald-divider.svg" alt="" width="100%" />
 
-### What's New in v0.6.5 — Hyperport Reborn
+### What's New in v0.6.6 — Hyperport Reborn
+
+- **RDNA3 / RX 7600 Queue-Depth Pressure Cap (`vendor.rs`, `submitahead.rs`)**: Caps queued `submitahead` flights at `4` when tight `<= 9 GiB` AMD GPUs reach `Tier::Warm` (`>= 80%` VRAM) so slow mesh/compute batches cannot pile up into TDR hangs.
+- **REA-Verified Binary Hardening (`.cargo/config.toml`, `Cargo.toml`)**: Enabled Windows Control Flow Guard (`/GUARD:CF`) and stripped public CodeView PDB paths (`debug = false`, `strip = "symbols"`) from both release executables (diagnostics profile retains full symbols).
+- **1-Click `os error 4551` Exclusion Recovery (`launcher/src/main.ts`)**: Added a **Copy Exclusion Command** button directly on Windows App Control notices to copy the exact `Add-MpPreference -ExclusionPath` PowerShell command.
+
+### Highlights Included from Recent Updates
 
 - **Early 8 GB AMD / RX 7600 VRAM Relief (`cardmem/trim.rs`)**: Evacuates cold mips at `Tier::Warm` (`>= 80%`) on `<= 9 GiB` AMD GPUs ahead of WDDM spillover to keep cards below `103%` saturation.
 - **Negative Compute PSO Cache (`pipeline/host.rs`)**: Caches permanently refused `0x80070057` (`E_INVALIDARG`) compute PSOs (up to 4,096 entries) so GTX 1660 Ti / Turing GPUs skip driver retries in `< 1 µs`.
@@ -57,7 +63,7 @@ img src="assets/emerald-divider.svg" alt="" width="100%" />
 
 ## Supported Hardware & Features
 
-| Component | Support in Hyperport Reborn v0.6.5 |
+| Component | Support in Hyperport Reborn v0.6.6 |
 | --- | --- |
 | **CPUs** | **Intel** & **AMD** x64 (`SSE4.2`, `AVX`, `AVX2`, `FMA`, `BMI1`, `BMI2`, Hybrid P/E topology scheduling, `vehlock` + `vehfree`, WDDM batching & submit-ahead) |
 | **GPUs** | **NVIDIA** (GTX 900/10/16 & RTX 20/30/40/50 + NVAPI CVV), **AMD Radeon** (Polaris, Vega & RDNA 1–4 + `FSR 4` model select), & **Intel Arc / Iris Xe / UHD** (`Arc` atomic64 + DXR Tier 1.1 gating) |

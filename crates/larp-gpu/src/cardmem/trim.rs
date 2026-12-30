@@ -87,6 +87,11 @@ pub(crate) fn step(state: &mut State, load: Option<Load>, sources: &mut impl Sou
 }
 
 static TIER: AtomicU8 = AtomicU8::new(Tier::Calm as u8);
+
+/// Current 5-tier VRAM pressure index (0 Calm .. 4 Over-budget).
+pub(crate) fn tier_level() -> u8 {
+    TIER.load(Ordering::Relaxed)
+}
 static STATE: Mutex<State> = Mutex::new(State::new());
 static AT_ONCE: AtomicBool = AtomicBool::new(false);
 static THREAD: OnceLock<std::thread::Thread> = OnceLock::new();

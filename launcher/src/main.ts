@@ -873,7 +873,8 @@ function refineFailureNotice(raw: string): { text: string; actions: NoticeAction
     return {
       text: t('Windows App Control / Smart App Control blocked Hyperport.exe (os error 4551). Add the Hyperport folder to Windows Security exclusions (or turn off Smart App Control) and launch again.'),
       actions: [
-        { label: 'Open PC Setup', action: 'notice-open-setup', primary: true },
+        { label: 'Copy Exclusion Command', action: 'copy-4551-exclusion', primary: true },
+        { label: 'Open PC Setup', action: 'notice-open-setup' },
         { label: 'Open Logs Folder', action: 'open-logs' },
       ],
     }
@@ -5221,6 +5222,19 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
     case 'play-safe':
       await launchProcess('play', true)
       break
+    case 'copy-4551-exclusion': {
+      const exePath = config?.paths?.larpExe || ''
+      const folder = exePath.replace(/[\\/][^\\/]+$/, '') || 'C:\\Hyperport'
+      const cmd = `Add-MpPreference -ExclusionPath "${folder.replace(/"/g, '""')}"`
+      try {
+        await navigator.clipboard.writeText(cmd)
+        launcherAudio.play('copy')
+        setNotice(t('Copied PowerShell exclusion command. Run it in Administrator PowerShell to unblock Hyperport.exe.'))
+      } catch {
+        setNotice(cmd)
+      }
+      break
+    }
     case 'notice-open-setup':
       selectTab('Setup')
       break
@@ -5862,15 +5876,15 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
  * ============================================================================ */
 
 const BUILTIN_WHATS_NEW = {
-  version: '0.6.5',
+  version: '0.6.6',
   launcherNotes: [
-    'Hyperport Reborn v0.6.5 — RDNA3 Tight-VRAM Relief, Negative Compute PSO Cache, DLSS-G Circuit Breaker, Clean Session Telemetry & Auto-Ducked Audio: Hardened 8 GB AMD RX 7600 VRAM trimming at 80% budget, cached refused 0x80070057 compute PSOs (GTX 1660 Ti 1% low relief), added a 5-failure 0xbad00001 DLSS-G circuit breaker, rotated crashes.log per play launch, preserved session-peak VRAM pressure across upscaler switches, scaled DXCache RAM margins by system RAM, added auto-ducking for Launcher ambient music during play, and added crash-signature clustering to the Cloudflare Worker monitor.',
+    'Hyperport Reborn v0.6.6 — RDNA3 Queue-Depth Cap, REA-Verified Hardening (/guard:cf + PDB Strip), 4551 Exclusion Copy & Cloud Sync: Hardened tight <= 9 GiB AMD RX 7000 GPUs by capping queued submit-ahead flights under VRAM pressure, enabled Windows Control Flow Guard (/guard:cf) and stripped public CodeView PDB paths (verified with REA audits), confirmed d3dcompiler_47.dll is actively required across 6 GPU helper modules, added 1-click PowerShell exclusion copying for Smart App Control (os error 4551), and updated the Cloudflare Worker to v0.6.6.',
   ],
   clientNotes: [
-    'Runtime Stability & Memory: Early cold-mip trimming on <= 9 GiB AMD GPUs (Tier::Warm), bounded 4,096-entry negative compute PSO cache for E_INVALIDARG (0x80070057), 5-in-15s DLSS-G 0xbad00001 circuit breaker with clean VRAM release, sessionPeakUsedMb / sessionMaxPressureLevel preservation, and 1/2/3 GiB RAM-scaled DXCache margins.',
+    'Binary Hardening & RDNA3 Stability: Added vendor::submit_queue_cap() (depth 4 at Tier::Warm+ on <= 9 GiB AMD GPUs), /guard:cf linker hardening (DllCharacteristics 0x4000), and release debug=false / strip="symbols" eliminating embedded PDB path strings.',
   ],
   fixes: [
-    'Prevented per-frame 0x80070057 compute PSO retry stalls on Turing (GTX 1660 Ti), stopped infinite DLSS-G 0xbad00001 evaluate loops on RTX 3060, eliminated stale historical crashes.log entries in clean session reports, and mitigated RX 7600 103% VRAM saturation before mesh/compute submission.',
+    'Prevented deep queued mesh/compute flight pileups during 8 GB RX 7600 TDR pressure spikes, cleared REA native.pdb_path exposure on both executables, and streamlined os error 4551 Windows Security exclusion recovery.',
   ],
   contributors: ['Zetra (mr-zetra) — Creator, Architecture, Integration, Build & Verification'],
 }
@@ -5894,10 +5908,20 @@ interface ReleaseTimelineItem {
 
 const RELEASE_TIMELINE: ReleaseTimelineItem[] = [
   {
+    id: 'v0.6.6',
+    version: '0.6.6',
+    group: '0.6',
+    latest: true,
+    entries: [
+      { area: 'RDNA3 / RX 7600 Queue-Depth Pressure Cap', category: 'fixed', text: 'Added **`vendor::submit_queue_cap()`** capping queued **`submitahead`** flights at **`4`** whenever a tight `<= 9 GiB` AMD GPU enters **`Tier::Warm`** (`>= 80%`), stopping deep mesh/compute pileups before TDR.' },
+      { area: 'REA-Verified Binary Hardening (`/guard:cf` & PDB Strip)', category: 'improved', text: 'Enabled **`/GUARD:CF`** and **`debug = false` / `strip = "symbols"`** on both `Hyperport.exe` and `HyperportLauncher.exe`, clearing `native.pdb_path` exposure while verifying zero leaked credentials.' },
+      { area: 'Smart App Control (`os error 4551`) 1-Click Recovery', category: 'new', text: 'Added a **Copy Exclusion Command** button on `os error 4551` notices that copies the exact Administrator PowerShell `Add-MpPreference` command for your Hyperport folder.' },
+    ],
+  },
+  {
     id: 'v0.6.5',
     version: '0.6.5',
     group: '0.6',
-    latest: true,
     entries: [
       { area: 'RX 7600 / 8 GB AMD Early VRAM Relief', category: 'fixed', text: 'Triggered cold-mip & idle-heap evacuation at **`Tier::Warm` (`>= 80%`)** on `<= 9 GiB` AMD GPUs before shared spill escalates toward `103%` saturation.' },
       { area: 'Negative Compute PSO Cache (GTX 1660 Ti)', category: 'fixed', text: 'Cached permanently refused **`0x80070057` (`E_INVALIDARG`)** compute PSOs (up to 4,096 entries) so future draws skip driver retries in `< 1 µs`.' },

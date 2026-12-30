@@ -147,16 +147,24 @@ fn started() -> bool {
     })
 }
 
+fn effective_queue_cap() -> usize {
+    let sys = crate::cardmem::figures().map_or(0, |f| f.system);
+    let tier = crate::cardmem::trim::tier_level();
+    crate::vendor::submit_queue_cap(crate::cardmem::observed_vendor(), sys, tier)
+        .unwrap_or(MOST_QUEUED)
+}
+
 fn push(work: Work) {
     if !started() {
         run(work);
         return;
     }
+    let cap = effective_queue_cap();
     let mut line = lock();
-    if line.queue.len() >= MOST_QUEUED {
+    if line.queue.len() >= cap {
         let began = Instant::now();
         line.blocked_producers += 1;
-        while line.queue.len() >= MOST_QUEUED {
+        while line.queue.len() >= effective_queue_cap() {
             line = ROOM.wait(line).unwrap_or_else(|e| e.into_inner());
         }
         line.blocked_producers -= 1;

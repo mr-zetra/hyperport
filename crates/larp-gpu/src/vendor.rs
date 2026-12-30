@@ -45,6 +45,17 @@ pub(crate) fn early_tight_trim(vendor_id: Option<u32>, system_bytes: u64) -> boo
     vendor_id == Some(AMD) && system_bytes != 0 && system_bytes <= (9 << 30)
 }
 
+/// Under VRAM pressure (`Tier::Warm` = 2 or higher), cap queued submit-ahead
+/// batches on tight <= 9 GiB AMD cards so slow mesh/compute work cannot pile
+/// up into an 8-9s TDR.
+pub(crate) fn submit_queue_cap(vendor_id: Option<u32>, system_bytes: u64, pressure_tier: u8) -> Option<usize> {
+    if early_tight_trim(vendor_id, system_bytes) && pressure_tier >= 2 {
+        Some(4)
+    } else {
+        None
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum GpuFamily {
     Rdna2,
@@ -1823,5 +1834,15 @@ mod tests {
         assert!(!super::early_tight_trim(Some(super::AMD), 16 * GIB));
         assert!(!super::early_tight_trim(Some(super::NVIDIA), 8 * GIB));
         assert!(!super::early_tight_trim(None, 8 * GIB));
+    }
+
+    #[test]
+    fn submit_queue_cap_limits_tight_8gb_amd_under_pressure() {
+        const GIB: u64 = 1 << 30;
+        assert_eq!(super::submit_queue_cap(Some(super::AMD), 8 * GIB, 0), None);
+        assert_eq!(super::submit_queue_cap(Some(super::AMD), 8 * GIB, 2), Some(4));
+        assert_eq!(super::submit_queue_cap(Some(super::AMD), 8 * GIB, 4), Some(4));
+        assert_eq!(super::submit_queue_cap(Some(super::AMD), 16 * GIB, 4), None);
+        assert_eq!(super::submit_queue_cap(Some(super::NVIDIA), 8 * GIB, 4), None);
     }
 }

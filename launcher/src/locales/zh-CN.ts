@@ -1638,4 +1638,6 @@ export default {
   "Your GPU or driver does not support DirectX 12 Enhanced Barriers (0x887A0004). This is common on older Polaris GPUs (e.g. RX 570) and older Intel integrated graphics. Update your GPU driver to the latest release or use a D3D12 Enhanced Barriers-capable GPU.": "Your GPU or driver does not support DirectX 12 Enhanced Barriers (0x887A0004). This is common on older Polaris GPUs (e.g. RX 570) and older Intel integrated graphics. Update your GPU driver to the latest release or use a D3D12 Enhanced Barriers-capable GPU.",
   "Ambient preset updated": "Ambient preset updated",
   "Ambient soundscape preset": "Ambient soundscape preset",
+  "Copy Exclusion Command": "复制排除命令",
+  "Copied PowerShell exclusion command. Run it in Administrator PowerShell to unblock Hyperport.exe.": "已复制 PowerShell 排除命令。请以管理员身份在 PowerShell 中运行以解除对 Hyperport.exe 的阻止。",
 }
