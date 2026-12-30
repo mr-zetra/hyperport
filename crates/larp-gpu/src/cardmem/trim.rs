@@ -256,8 +256,11 @@ fn cold_mips_due(f: super::Figures, tier: Tier, dedicated: impl FnOnce() -> u64)
 }
 
 fn cold_mips_due_with_shared(f: super::Figures, tier: Tier, dedicated: impl FnOnce() -> u64, shared: u64) -> bool {
+    let early = crate::vendor::early_tight_trim(super::observed::observed_vendor(), f.system);
     cold_mips_due(f, tier, dedicated)
-        || (f.budget != 0 && (tier >= Tier::Over || (tier >= Tier::Warm && shared >= (128 << 20))))
+        || (f.budget != 0
+            && (tier >= Tier::Over
+                || (tier >= Tier::Warm && (early || shared >= (128 << 20)))))
 }
 
 fn live_tick(at_once: bool, periodic: bool, tiered: bool, said: &mut Said) {

@@ -4,6 +4,17 @@ All notable changes to **Hyperport** are documented below. Full per-version note
 
 ---
 
+## v0.6.5 — Crash Hardening, Negative PSO Cache, FG Circuit Breaker & Clean Telemetry
+
+- **RX 7600 / `<= 9 GiB` AMD Early VRAM Relief (`cardmem/trim.rs`)**: Triggered cold-mip evacuation already at `Tier::Warm` (`>= 80%`) on tight `<= 9 GiB` AMD GPUs before WDDM shared spill escalates toward `103%` saturation (`0x887A0005/06` mitigation).
+- **Negative Compute PSO Cache (`pipeline/host.rs`)**: Added a bounded 4,096-entry cache for permanently refused `0x80070057` (`E_INVALIDARG`) compute PSOs so future draws skip driver retries in `< 1 µs` (eliminating GTX 1660 Ti `12.8 FPS` 1% low retry stalls).
+- **DLSS-G `0xbad00001` Circuit Breaker (`streamline.rs`, `dlssfg.rs`)**: Automatically trips after **5 evaluate failures within 15s**, cleanly disabling DLSS-G and freeing Streamline VRAM instead of stalling in evaluate loops (resets cleanly when switching generators).
+- **Clean Session Telemetry (`process.rs`, `vram.rs`, `cardmem/observed.rs`)**: Rotated `crashes.log` → `crashes-prev.log` before each `Kind::Play` launch (eliminating stale historical crash carry-over into clean reports) and preserved `sessionPeakUsedMb`, `sessionMaxPressureLevel`, and `sessionOverTargetSamples` across live upscaler switches.
+- **RAM-Scaled DXCache Headroom (`drivercache.rs`)**: Added `ram_scaled_margin()` (`1 GiB` on `>= 32 GiB`, `2 GiB` on `12–32 GiB`, `3 GiB` on `< 12 GiB` RAM) to reduce `Tight ↔ Critical` commit pressure oscillations on 16 GB RAM hosts.
+- **Launcher Audio Ducking & Worker Crash Clustering (`audio.ts`, `worker.js`)**: Smoothly ducks Launcher ambient music while `Hyperport.exe` runs (`setMusicDuck`), and adds `Top Crash Signatures (24h)` auto-grouping `(gpu_arch + error_code)` to the Cloudflare Worker private monitor embed.
+
+---
+
 ## v0.6.4 — Hyperport Reborn Complete Release
 
 - **Memory, VRAM & WDDM Spill Recovery**: Added lazy commit pressure tiers (`Normal → Tight → Critical`), drained-queue `repromote_live_all()` with **`15s → 30s → 60s → 120s`** exponential backoff, `3 GiB+` spill protection across 4–16+ GB GPUs, `16 MiB / 8 ms` acute low-RAM `ramtrim` slices, **`8s`** low-RAM `drivercache` retrims, and `XeSS` pre-switch cache trimming.

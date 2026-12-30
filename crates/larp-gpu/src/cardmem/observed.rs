@@ -119,6 +119,9 @@ struct Session {
     pressure: u32,
     samples: u64,
     over_target: u64,
+    session_peak: u32,
+    session_pressure: u32,
+    session_over_target: u64,
 }
 
 fn median(values: &mut [u32]) -> u32 {
@@ -136,8 +139,14 @@ impl Session {
         driver: &str,
     ) -> Option<VramObserved> {
         if self.settings != settings {
+            let session_peak = self.session_peak;
+            let session_pressure = self.session_pressure;
+            let session_over_target = self.session_over_target;
             *self = Self {
                 settings,
+                session_peak,
+                session_pressure,
+                session_over_target,
                 ..Self::default()
             };
         }
@@ -147,6 +156,9 @@ impl Session {
         self.pressure = self.pressure.max(window.pressure);
         self.samples += window.samples;
         self.over_target += window.over_target;
+        self.session_peak = self.session_peak.max(window.peak);
+        self.session_pressure = self.session_pressure.max(window.pressure);
+        self.session_over_target += window.over_target;
         if self.used.len() < 3 {
             return None;
         }
@@ -162,6 +174,9 @@ impl Session {
             max_pressure_level: self.pressure,
             over_target_samples: self.over_target,
             total_samples: self.samples,
+            session_peak_used_mb: self.session_peak,
+            session_max_pressure_level: self.session_pressure,
+            session_over_target_samples: self.session_over_target,
         })
     }
 }
@@ -257,17 +272,27 @@ mod tests {
         assert_eq!(r["maxPressureLevel"], 2);
         assert_eq!(r["overTargetSamples"], 3);
         assert_eq!(r["totalSamples"], 6);
-        assert!(
-            s.record(
-                w,
-                Settings {
-                    texture_detail: "full".into(),
-                    ..settings
-                },
-                "card",
-                "driver"
-            )
-            .is_none()
-        );
+        assert_eq!(r["sessionPeakUsedMb"], 6900);
+        assert_eq!(r["sessionMaxPressureLevel"], 2);
+        assert_eq!(r["sessionOverTargetSamples"], 3);
+        let calm = Window {
+            samples: 1,
+            over_target: 0,
+            peak: 5200,
+            pressure: 0,
+            used: 5100,
+            budget: 7200,
+        };
+        let switched = Settings {
+            texture_detail: "full".into(),
+            ..settings
+        };
+        assert!(s.record(calm, switched.clone(), "card", "driver").is_none());
+        assert!(s.record(calm, switched.clone(), "card", "driver").is_none());
+        let r2 = serde_json::to_value(s.record(calm, switched, "card", "driver").unwrap()).unwrap();
+        assert_eq!(r2["maxPressureLevel"], 0);
+        assert_eq!(r2["sessionPeakUsedMb"], 6900);
+        assert_eq!(r2["sessionMaxPressureLevel"], 2);
+        assert_eq!(r2["sessionOverTargetSamples"], 3);
     }
 }

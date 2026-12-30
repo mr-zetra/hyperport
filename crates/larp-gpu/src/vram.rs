@@ -139,6 +139,12 @@ pub(crate) struct VramObserved {
     pub max_pressure_level: u32,
     pub over_target_samples: u64,
     pub total_samples: u64,
+    #[serde(default)]
+    pub session_peak_used_mb: u32,
+    #[serde(default)]
+    pub session_max_pressure_level: u32,
+    #[serde(default)]
+    pub session_over_target_samples: u64,
 }
 
 #[derive(Clone, Copy, Default)]

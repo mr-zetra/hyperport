@@ -995,6 +995,15 @@ impl Runner {
                 crate::pcsetup::repair_bundled_promoted_sidecars(config, root);
                 warn_foreign_shaders(config, root, output);
                 ensure_nvprofile(&config.paths.larp_exe, root, output);
+                if let Ok(data_dir) = crate::config::data_dir(&config.paths.data_dir) {
+                    let crash_dir = data_dir.join("7952987A");
+                    let cur = crash_dir.join("crashes.log");
+                    if cur.is_file() {
+                        let prev = crash_dir.join("crashes-prev.log");
+                        let _ = fs::remove_file(&prev);
+                        let _ = fs::rename(&cur, &prev);
+                    }
+                }
             }
             Kind::Shaders => {
                 crate::pcsetup::repair_bundled_promoted_sidecars(config, root);

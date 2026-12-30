@@ -2193,6 +2193,9 @@ impl HostPipeline {
                 ..Default::default()
             };
             let name = super::blobs::name("compute", &root_blob, &[code_bytes(&code(0))], "");
+            if compute_pso_refused(&name) {
+                return None;
+            }
             // Before the host compiles it: a crash in the driver's compiler
             // leaves this line without the "made" line after it.
             tracing::trace!(?shaders, "host pipeline: creating");
@@ -2208,7 +2211,13 @@ impl HostPipeline {
             );
             let pso = match made {
                 Ok(pso) => pso,
-                Err(e) => return rejected("compute", e),
+                Err(e) => {
+                    let out = rejected("compute", e.clone());
+                    if out.is_none() && !can_fallback && !retry_lean(can_reduce, &e) && e.code().0 == 0x8007_0057u32 as i32 {
+                        remember_refused_compute_pso(name);
+                    }
+                    return out;
+                }
             };
             tracing::trace!(?shaders, "host pipeline: made");
             crate::host::name(&pso, || format!("{shaders:?}"));
@@ -3936,5 +3945,36 @@ pub(super) mod tests {
             vis: D3D12_SHADER_VISIBILITY_ALL.0,
         };
         assert_ne!(k1, k14);
+    }
+
+    #[test]
+    fn negative_compute_pso_cache_remembers_and_bounds_refusals() {
+        let key = "compute:test-neg-0x80070057".to_owned();
+        assert!(!compute_pso_refused(&key));
+        remember_refused_compute_pso(key.clone());
+        assert!(compute_pso_refused(&key));
+        REFUSED_COMPUTE_PSOS.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
+    }
+}
+
+const MAX_REFUSED_COMPUTE_PSOS: usize = 4096;
+
+static REFUSED_COMPUTE_PSOS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashSet::new()));
+
+fn compute_pso_refused(name: &str) -> bool {
+    REFUSED_COMPUTE_PSOS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains(name)
+}
+
+fn remember_refused_compute_pso(name: String) {
+    let mut set = REFUSED_COMPUTE_PSOS.lock().unwrap_or_else(|e| e.into_inner());
+    if set.len() < MAX_REFUSED_COMPUTE_PSOS && set.insert(name.clone()) {
+        tracing::warn!(
+            pipeline = %name,
+            "host pipeline: cached refused compute PSO (0x80070057); future draws skip driver retry"
+        );
     }
 }

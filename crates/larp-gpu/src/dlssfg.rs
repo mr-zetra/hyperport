@@ -2561,6 +2561,9 @@ pub(crate) fn on_upscaler_switching(to_native: bool) {
 /// Streamline's frame generation off, releasing its VRAM when switching away from DLSS-G.
 fn streamline_off(next: Option<Generator>) {
     crate::streamline::dlssg(None, 1, retain_when_off(next));
+    if next == Some(Generator::Fsr) {
+        crate::streamline::reset_dlssg_circuit();
+    }
     SL_WAS_ON.store(false, Relaxed);
     forget_streamline();
     SL_EACH.store(0, Relaxed);
@@ -2973,6 +2976,10 @@ fn streamline_frame(
         REARM_GRACE.store(if result.is_some() { grace } else { 0 }, Relaxed);
         result
     };
+    if crate::streamline::dlssg_circuit_tripped() {
+        streamline_off(None);
+        return false;
+    }
     let active_count = if focus_regained {
         let Some(rearmed) = rearm(count, POST_REARM_GRACE) else {
             FAILED[Generator::Dlss.index()].fetch_add(1, Relaxed);

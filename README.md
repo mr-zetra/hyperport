@@ -4,7 +4,7 @@
   <img src="assets/logo-nobg.png" alt="Hyperport Reborn Emblem" width="168" height="168" />
 </p>
 
-# HYPERPORT REBORN — v0.6.4
+# HYPERPORT REBORN — v0.6.5
 
 **Universal Windows x64 DirectX 12 Compatibility Runtime, Desktop Command Workstation & $0 Serverless Cloud Telemetry**
 
@@ -35,7 +35,15 @@ Your original game installation remains **100% read-only** while translated DXIL
 
 <img src="assets/emerald-divider.svg" alt="" width="100%" />
 
-### What's New in v0.6.4 — Hyperport Reborn
+### What's New in v0.6.5 — Hyperport Reborn
+
+- **Early 8 GB AMD / RX 7600 VRAM Relief (`cardmem/trim.rs`)**: Evacuates cold mips at `Tier::Warm` (`>= 80%`) on `<= 9 GiB` AMD GPUs ahead of WDDM spillover to keep cards below `103%` saturation.
+- **Negative Compute PSO Cache (`pipeline/host.rs`)**: Caches permanently refused `0x80070057` (`E_INVALIDARG`) compute PSOs (up to 4,096 entries) so GTX 1660 Ti / Turing GPUs skip driver retries in `< 1 µs`.
+- **DLSS-G `0xbad00001` Circuit Breaker (`streamline.rs`, `dlssfg.rs`)**: Trips after 5 evaluate failures within 15s, cleanly disabling DLSS-G and freeing VRAM instead of looping indefinitely.
+- **Clean Session Telemetry & RAM-Scaled DXCache (`process.rs`, `vram.rs`, `cardmem/observed.rs`, `drivercache.rs`)**: Rotates `crashes.log` per play launch, preserves `sessionPeakUsedMb` / `sessionMaxPressureLevel` across upscaler switches, and scales DXCache RAM margins (`1 / 2 / 3 GiB`) by system RAM.
+- **Auto-Ducked Ambient Music & Cloud Crash Grouping (`audio.ts`, `worker.js`)**: Smoothly ducks Launcher music during gameplay and adds `Top Crash Signatures (24h)` clustering to the Cloudflare Worker private monitor.
+
+### Included Hyperport Reborn Core Features
 
 - **Core Runtime, Memory & VRAM Recovery**: Lazy virtual-memory commit pressure handling (`Normal → Tight → Critical`), full-pool WDDM shared-VRAM recovery (`repromote_live_all()` with `15s → 30s → 60s → 120s` exponential backoff), `3 GiB+` spill protection covering 4–16+ GB GPUs, `16 MiB / 8 ms` low-RAM `ramtrim` slices, faster `8s` `drivercache` pressure retrims, and XeSS pre-switch cache trimming.
 - **Native Switching, Upscalers & Frame Generation (`2×–6×` MFG)**: Eliminated the native `TAAU` switch lockup when leaving `DLSS`/`FSR`/`XeSS`, freed idle FG buffers during transitions, unified **`MFG-Unlocker v1.8.2`** (SHA-256 verified), skipped redundant `slDLSSGSetOptions(Off)` calls on already-off states, rate-limited Streamline `0xbad00001` / `manageVRAM` bursts, validated `HUDLessColor` dimensions, and refined `PresentQueue` + smooth frame pacing & VRR (`vrr_mode`).
@@ -49,7 +57,7 @@ img src="assets/emerald-divider.svg" alt="" width="100%" />
 
 ## Supported Hardware & Features
 
-| Component | Support in Hyperport Reborn v0.6.4 |
+| Component | Support in Hyperport Reborn v0.6.5 |
 | --- | --- |
 | **CPUs** | **Intel** & **AMD** x64 (`SSE4.2`, `AVX`, `AVX2`, `FMA`, `BMI1`, `BMI2`, Hybrid P/E topology scheduling, `vehlock` + `vehfree`, WDDM batching & submit-ahead) |
 | **GPUs** | **NVIDIA** (GTX 900/10/16 & RTX 20/30/40/50 + NVAPI CVV), **AMD Radeon** (Polaris, Vega & RDNA 1–4 + `FSR 4` model select), & **Intel Arc / Iris Xe / UHD** (`Arc` atomic64 + DXR Tier 1.1 gating) |

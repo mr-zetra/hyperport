@@ -435,9 +435,22 @@ impl WarmMode {
 
 const RAM_MARGIN: u64 = 512 << 20;
 
-fn fits_in_ram(available: Option<u64>, cache: Option<u64>) -> bool {
-    let required = cache.and_then(|n| n.checked_add(RAM_MARGIN));
+fn ram_scaled_margin(total_ram_bytes: Option<u64>) -> u64 {
+    match total_ram_bytes {
+        Some(b) if b >= (32 << 30) => 1 << 30,
+        Some(b) if b >= (12 << 30) => 2 << 30,
+        Some(_) => 3 << 30,
+        None => RAM_MARGIN,
+    }
+}
+
+fn fits_in_ram_with_margin(available: Option<u64>, cache: Option<u64>, margin: u64) -> bool {
+    let required = cache.and_then(|n| n.checked_add(margin));
     matches!((available, required), (Some(avail), Some(needed)) if avail >= needed)
+}
+
+fn fits_in_ram(available: Option<u64>, cache: Option<u64>) -> bool {
+    fits_in_ram_with_margin(available, cache, RAM_MARGIN)
 }
 
 /// `\Device\HarddiskVolumeN\...\` (lowercase, trailing backslash) of the
@@ -753,14 +766,16 @@ pub(crate) fn warm_at_startup(warm_clamp: impl FnOnce() -> bool + Send + 'static
 fn startup_headroom(bytes_override: Option<u64>) -> bool {
     let cache = bytes_override.or_else(|| cache_dir().and_then(|dir| cache_bytes(&dir)));
     let available = crate::host::available_physical_ram();
-    if fits_in_ram(available, cache) {
+    let total_ram = crate::pipeline::total_ram_gib().map(|g| g << 30);
+    let margin = ram_scaled_margin(total_ram);
+    if fits_in_ram_with_margin(available, cache, margin) {
         return true;
     }
     let mb = |n: Option<u64>| n.map_or_else(|| "unknown".to_owned(), |n| (n >> 20).to_string());
     tracing::info!(
         status = if bytes_override.is_some() { "second_file_low_ram" } else { "skipped_low_ram" },
         avail_phys_mb = %mb(available), cache_mb = %mb(cache), unmapped_mb = bytes_override.map(|n| n >> 20),
-        margin_mb = RAM_MARGIN >> 20,
+        margin_mb = margin >> 20,
         "driver shader cache: insufficient or unknown RAM headroom, keeping compiles on workers"
     );
     false

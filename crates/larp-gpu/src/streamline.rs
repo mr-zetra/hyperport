@@ -651,8 +651,53 @@ fn streamline_now_ms() -> u64 {
     t0.elapsed().as_millis().max(1) as u64
 }
 
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+const DLSSG_CIRCUIT_MAX_FAILURES: u32 = 5;
+const DLSSG_CIRCUIT_WINDOW_MS: u64 = 15_000;
+
+static DLSSG_EVAL_FAIL_STREAK: AtomicU32 = AtomicU32::new(0);
+static DLSSG_EVAL_FAIL_WINDOW_MS: AtomicU64 = AtomicU64::new(0);
+static DLSSG_CIRCUIT_TRIPPED: AtomicBool = AtomicBool::new(false);
+
+fn record_dlssg_eval_failure(
+    now_ms: u64,
+    streak: &AtomicU32,
+    window_start: &AtomicU64,
+    tripped: &AtomicBool,
+) -> bool {
+    if tripped.load(Ordering::Relaxed) {
+        return false;
+    }
+    let start = window_start.load(Ordering::Relaxed);
+    let count = if start == 0 || now_ms.saturating_sub(start) > DLSSG_CIRCUIT_WINDOW_MS {
+        window_start.store(now_ms, Ordering::Relaxed);
+        streak.store(1, Ordering::Relaxed);
+        1
+    } else {
+        streak.fetch_add(1, Ordering::Relaxed) + 1
+    };
+    if count >= DLSSG_CIRCUIT_MAX_FAILURES && !tripped.swap(true, Ordering::AcqRel) {
+        return true;
+    }
+    false
+}
+
+/// True once repeated `0xbad00001` evaluate failures tripped the DLSS-G
+/// circuit breaker for the current generator session.
+pub(crate) fn dlssg_circuit_tripped() -> bool {
+    DLSSG_CIRCUIT_TRIPPED.load(Ordering::Relaxed)
+}
+
+/// Resets the DLSS-G circuit breaker (e.g. when the user switches generators
+/// or restarts frame generation cleanly).
+pub(crate) fn reset_dlssg_circuit() {
+    DLSSG_EVAL_FAIL_STREAK.store(0, Ordering::Relaxed);
+    DLSSG_EVAL_FAIL_WINDOW_MS.store(0, Ordering::Relaxed);
+    DLSSG_CIRCUIT_TRIPPED.store(false, Ordering::Relaxed);
+}
+
 unsafe extern "C" fn log_message(kind: u32, message: *const c_char) {
-    use std::sync::atomic::{AtomicU32, AtomicU64};
     static EVAL_FAIL_MS: AtomicU64 = AtomicU64::new(0);
     static EVAL_FAIL_SKIP: AtomicU32 = AtomicU32::new(0);
     static VRAM_SPAM_MS: AtomicU64 = AtomicU64::new(0);
@@ -678,8 +723,23 @@ unsafe extern "C" fn log_message(kind: u32, message: *const c_char) {
         return;
     }
     if text.contains("0xbad00001") && text.contains("evaluate") {
+        let now_ms = streamline_now_ms();
+        let just_tripped = record_dlssg_eval_failure(
+            now_ms,
+            &DLSSG_EVAL_FAIL_STREAK,
+            &DLSSG_EVAL_FAIL_WINDOW_MS,
+            &DLSSG_CIRCUIT_TRIPPED,
+        );
+        if just_tripped {
+            tracing::error!(
+                failures = DLSSG_CIRCUIT_MAX_FAILURES,
+                window_ms = DLSSG_CIRCUIT_WINDOW_MS,
+                "Streamline: DLSS-G circuit breaker tripped after repeated 0xbad00001 evaluate failures; disabling DLSS-G to release VRAM and prevent stalls (switch to FSR-FG / XeSS-FG or restart)"
+            );
+            return;
+        }
         let (emit, skipped) =
-            should_emit_streamline_spam(text, &EVAL_FAIL_MS, &EVAL_FAIL_SKIP, streamline_now_ms(), 2_500);
+            should_emit_streamline_spam(text, &EVAL_FAIL_MS, &EVAL_FAIL_SKIP, now_ms, 2_500);
         if !emit {
             return;
         }
@@ -1652,5 +1712,27 @@ mod tests {
     fn dlssg_rearm_fails_without_streamline() {
         assert!(super::api().is_none());
         assert_eq!(super::dlssg_rearm(2), None);
+    }
+
+    #[test]
+    fn dlssg_circuit_breaker_trips_after_five_failures_in_window() {
+        use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+        let streak = AtomicU32::new(0);
+        let window = AtomicU64::new(0);
+        let tripped = AtomicBool::new(false);
+        for t in [100u64, 500, 1000, 1500] {
+            assert!(!super::record_dlssg_eval_failure(t, &streak, &window, &tripped));
+            assert!(!tripped.load(Ordering::Relaxed));
+        }
+        // A gap beyond 15s resets the streak.
+        assert!(!super::record_dlssg_eval_failure(20_000, &streak, &window, &tripped));
+        assert!(!tripped.load(Ordering::Relaxed));
+        for t in [20_100u64, 20_200, 20_300] {
+            assert!(!super::record_dlssg_eval_failure(t, &streak, &window, &tripped));
+        }
+        assert!(super::record_dlssg_eval_failure(20_400, &streak, &window, &tripped));
+        assert!(tripped.load(Ordering::Relaxed));
+        // Further failures stay latched without re-triggering.
+        assert!(!super::record_dlssg_eval_failure(20_500, &streak, &window, &tripped));
     }
 }

@@ -854,6 +854,7 @@ function syncLauncherAudio(): void {
     musicVolume: config?.musicVolume ?? 0.65,
     musicPreset: preset === 'obsidian' || preset === 'pulse' ? preset : 'emerald',
   })
+  launcherAudio.setMusicDuck(Boolean(process?.active && process?.kind === 'play'))
   launcherAudio.bindUnlockOnce()
 }
 
@@ -5861,15 +5862,15 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
  * ============================================================================ */
 
 const BUILTIN_WHATS_NEW = {
-  version: '0.6.4',
+  version: '0.6.5',
   launcherNotes: [
-    'Hyperport Reborn v0.6.4 — Complete Stability, Memory, Graphics, Audio & Cloud Release: Full Series X fidelity with multi-vendor NVIDIA/AMD/Intel support, WDDM spill recovery with exponential backoff, clean TAAU/DLSS/FSR/XeSS & 2x–6x MFG switching, MFG-Unlocker v1.8.2, Royal Emerald UI with unified logo-nobg/logo-bg branding, 17-voice procedural WebAudio, zero-drop streaming Console, F3 overlay screenshots, expanded Mods Manager, and Cloudflare Workers + D1 serverless telemetry with rate-limit-proof mirror checks.',
+    'Hyperport Reborn v0.6.5 — RDNA3 Tight-VRAM Relief, Negative Compute PSO Cache, DLSS-G Circuit Breaker, Clean Session Telemetry & Auto-Ducked Audio: Hardened 8 GB AMD RX 7600 VRAM trimming at 80% budget, cached refused 0x80070057 compute PSOs (GTX 1660 Ti 1% low relief), added a 5-failure 0xbad00001 DLSS-G circuit breaker, rotated crashes.log per play launch, preserved session-peak VRAM pressure across upscaler switches, scaled DXCache RAM margins by system RAM, added auto-ducking for Launcher ambient music during play, and added crash-signature clustering to the Cloudflare Worker monitor.',
   ],
   clientNotes: [
-    'Runtime & Pipeline Upgrades: Lazy commit pressure handling, drained-queue residency repromotion (15s → 30s → 60s → 120s backoff), XeSS pre-switch trimming, faster 8s DXCache/ramtrim relief, DXR Tier 1.1 gating, sparse unmap staggering, skipped redundant slDLSSGSetOptions(Off) calls, and coalesced uncopied-page / descriptor-as-data log noise.',
+    'Runtime Stability & Memory: Early cold-mip trimming on <= 9 GiB AMD GPUs (Tier::Warm), bounded 4,096-entry negative compute PSO cache for E_INVALIDARG (0x80070057), 5-in-15s DLSS-G 0xbad00001 circuit breaker with clean VRAM release, sessionPeakUsedMb / sessionMaxPressureLevel preservation, and 1/2/3 GiB RAM-scaled DXCache margins.',
   ],
   fixes: [
-    'Eliminated native TAAU switch lockups, fixed legacy_v1_fingerprint CI regression, removed false runtime-error shader warnings and streaming WARN floods, isolated shader-prepare telemetry, fixed fps1Low & session-mean fpsAvg reporting, and stopped false GitHub DOWN mirror alerts on the Cloudflare Worker.',
+    'Prevented per-frame 0x80070057 compute PSO retry stalls on Turing (GTX 1660 Ti), stopped infinite DLSS-G 0xbad00001 evaluate loops on RTX 3060, eliminated stale historical crashes.log entries in clean session reports, and mitigated RX 7600 103% VRAM saturation before mesh/compute submission.',
   ],
   contributors: ['Zetra (mr-zetra) — Creator, Architecture, Integration, Build & Verification'],
 }
@@ -5893,10 +5894,22 @@ interface ReleaseTimelineItem {
 
 const RELEASE_TIMELINE: ReleaseTimelineItem[] = [
   {
+    id: 'v0.6.5',
+    version: '0.6.5',
+    group: '0.6',
+    latest: true,
+    entries: [
+      { area: 'RX 7600 / 8 GB AMD Early VRAM Relief', category: 'fixed', text: 'Triggered cold-mip & idle-heap evacuation at **`Tier::Warm` (`>= 80%`)** on `<= 9 GiB` AMD GPUs before shared spill escalates toward `103%` saturation.' },
+      { area: 'Negative Compute PSO Cache (GTX 1660 Ti)', category: 'fixed', text: 'Cached permanently refused **`0x80070057` (`E_INVALIDARG`)** compute PSOs (up to 4,096 entries) so future draws skip driver retries in `< 1 µs`.' },
+      { area: 'DLSS-G `0xbad00001` Circuit Breaker', category: 'fixed', text: 'Added a **5-failure / 15s** circuit breaker in `streamline.rs` & `dlssfg.rs` that cleanly disables DLSS-G and releases VRAM instead of stalling in evaluate loops.' },
+      { area: 'Clean Session Telemetry & RAM-Scaled DXCache', category: 'improved', text: 'Rotated **`crashes.log`** per play launch, preserved **`sessionPeakUsedMb`** / **`sessionMaxPressureLevel`** across upscaler switches, and scaled DXCache RAM margins (**`1 / 2 / 3 GiB`**).' },
+      { area: 'Auto-Ducked Ambient Music & Crash Grouping', category: 'new', text: 'Smoothly ducks Launcher ambient music during play and adds **Top Crash Signatures (24h)** auto-clustering to the Cloudflare Worker private monitor.' },
+    ],
+  },
+  {
     id: 'v0.6.4',
     version: '0.6.4',
     group: '0.6',
-    latest: true,
     entries: [
       { area: 'Memory, VRAM & WDDM Spill Recovery', category: 'improved', text: 'Lazy commit pressure tiers, drained-queue **`repromote_live_all()`** with **`15s → 30s → 60s → 120s`** backoff, `3 GiB+` spill protection (4–16+ GB GPUs), `16 MiB / 8 ms` acute low-RAM `ramtrim`, **`8s`** DXCache retrims, and `XeSS` pre-switch trimming.' },
       { area: 'Upscalers, 2x–6x MFG & Native Switching', category: 'fixed', text: 'Eliminated native **`TAAU`** switch lockups, freed idle FG buffers on transitions, unified **`MFG-Unlocker v1.8.2`**, skipped redundant **`slDLSSGSetOptions(Off)`** calls, throttled Streamline bursts, and validated 4K `HUDLessColor` dimensions.' },
@@ -7414,6 +7427,7 @@ async function main(): Promise<void> {
     listen<ProcessStatus>('process-status', ({ payload }) => {
       const wasActive = !!process?.active
       process = payload
+      launcherAudio.setMusicDuck(Boolean(process.active && process.kind === 'play'))
       if (process.active && !wasActive) resetLiveMetrics(process.kind)
       if (!process.active) {
         const finishedElapsed = telemetry.startedAt ? formatDuration(Date.now() - telemetry.startedAt) : '00:00'

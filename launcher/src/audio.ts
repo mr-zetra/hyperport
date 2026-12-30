@@ -26,6 +26,7 @@ class HyperportAudioEngine {
   private ctx: AudioContext | null = null
   private sfxEnabled = true
   private musicEnabled = false
+  private musicDucked = false
   private volume = 0.55
   private sfxVolume = 0.9
   private musicVolume = 0.65
@@ -71,7 +72,16 @@ class HyperportAudioEngine {
     }
 
     if (this.musicNodes) {
-      const target = this.musicEnabled ? this.targetMusicGain() : 0
+      const target = this.musicEnabled && !this.musicDucked ? this.targetMusicGain() : 0
+      this.musicNodes.setGain(target)
+    }
+  }
+
+  setMusicDuck(ducked: boolean): void {
+    if (this.musicDucked === ducked) return
+    this.musicDucked = ducked
+    if (this.musicNodes) {
+      const target = this.musicEnabled && !this.musicDucked ? this.targetMusicGain() : 0
       this.musicNodes.setGain(target)
     }
   }

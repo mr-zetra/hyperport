@@ -39,6 +39,12 @@ impl Vendor {
     }
 }
 
+/// Tight 8 GB AMD cards (e.g. RX 7600) start cold-mip evacuation at
+/// `Tier::Warm` (>= 80% budget) before WDDM shared spill escalates.
+pub(crate) fn early_tight_trim(vendor_id: Option<u32>, system_bytes: u64) -> bool {
+    vendor_id == Some(AMD) && system_bytes != 0 && system_bytes <= (9 << 30)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum GpuFamily {
     Rdna2,
@@ -1808,5 +1814,14 @@ mod tests {
             }
         }
         assert!(exceptions.is_empty(), "stale policy exceptions: {exceptions:?}");
+    }
+
+    #[test]
+    fn early_tight_trim_targets_8gb_amd_cards() {
+        const GIB: u64 = 1 << 30;
+        assert!(super::early_tight_trim(Some(super::AMD), 8 * GIB));
+        assert!(!super::early_tight_trim(Some(super::AMD), 16 * GIB));
+        assert!(!super::early_tight_trim(Some(super::NVIDIA), 8 * GIB));
+        assert!(!super::early_tight_trim(None, 8 * GIB));
     }
 }
