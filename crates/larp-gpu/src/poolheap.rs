@@ -577,6 +577,30 @@ pub(crate) fn replaced_looked(now: u64, heaps: &[usize], purged_slots: usize) ->
 static GPU_SPILL_STREAK: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 static REPROMOTE_NEEDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static LAST_REPROMOTE_MS: AtomicU64 = AtomicU64::new(0);
+const REPROMOTE_MIN_BACKOFF_MS: u64 = 15_000;
+const REPROMOTE_MAX_BACKOFF_MS: u64 = 120_000;
+static REPROMOTE_BACKOFF_MS: AtomicU64 = AtomicU64::new(REPROMOTE_MIN_BACKOFF_MS);
+
+fn next_repromote_backoff_ms(prev_ms: u64, shared_before: u64, shared_after: u64) -> u64 {
+    if shared_after.saturating_add(64 << 20) <= shared_before {
+        REPROMOTE_MIN_BACKOFF_MS
+    } else {
+        prev_ms
+            .max(REPROMOTE_MIN_BACKOFF_MS)
+            .saturating_mul(2)
+            .min(REPROMOTE_MAX_BACKOFF_MS)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn repromote_backoff_resets_on_progress_and_caps_at_two_minutes() {
+    assert_eq!(next_repromote_backoff_ms(15_000, 1_600 << 20, 1_600 << 20), 30_000);
+    assert_eq!(next_repromote_backoff_ms(30_000, 1_600 << 20, 1_550 << 20), 60_000);
+    assert_eq!(next_repromote_backoff_ms(60_000, 1_600 << 20, 1_620 << 20), 120_000);
+    assert_eq!(next_repromote_backoff_ms(120_000, 1_600 << 20, 1_600 << 20), 120_000);
+    assert_eq!(next_repromote_backoff_ms(120_000, 1_600 << 20, 1_500 << 20), 15_000);
+}
 
 /// Observes per-frame GPU wait time to detect WDDM shared-memory residency
 /// starvation after transient VRAM spikes.
@@ -593,7 +617,8 @@ pub(crate) fn note_gpu_wait(gpu_wait_us: u64) {
 
 fn repromote_headroom_ok(now_ms: u64) -> bool {
     let last = LAST_REPROMOTE_MS.load(Relaxed);
-    if last != 0 && now_ms.saturating_sub(last) < 15_000 {
+    let backoff = REPROMOTE_BACKOFF_MS.load(Relaxed).clamp(REPROMOTE_MIN_BACKOFF_MS, REPROMOTE_MAX_BACKOFF_MS);
+    if last != 0 && now_ms.saturating_sub(last) < backoff {
         return false;
     }
     let Some(f) = crate::cardmem::fresh_figures() else {
@@ -663,6 +688,7 @@ pub(crate) fn on_replaced_pool_freed(now_ms: u64) {
 /// VRAM on a drained queue when within budget, falling back to `HIGH` priority
 /// re-assertion if still over budget.
 pub(crate) fn repromote_live_heaps(why: &'static str) {
+    let shared_before = crate::cardmem::shared_used();
     crate::cardmem::trim::trim_now_for_spill_recovery();
     let heaps = live_alias_heaps();
     let Some(host) = crate::host::host_if_initialized() else {
@@ -675,6 +701,15 @@ pub(crate) fn repromote_live_heaps(why: &'static str) {
         crate::residency_priority::reassert_high_heaps(&host.device, &heaps)
     };
     if repromoted != 0 {
+        let _ = crate::cardmem::fresh_figures();
+        let shared_after = crate::cardmem::shared_used();
+        let prev_backoff = REPROMOTE_BACKOFF_MS.load(Relaxed);
+        let next_backoff = if can_migrate {
+            next_repromote_backoff_ms(prev_backoff, shared_before, shared_after)
+        } else {
+            REPROMOTE_MIN_BACKOFF_MS
+        };
+        REPROMOTE_BACKOFF_MS.store(next_backoff, Relaxed);
         GPU_SPILL_STREAK.store(0, Relaxed);
         REPROMOTE_NEEDED.store(false, Release);
         LAST_REPROMOTE_MS.store(crate::host::now_ms(), Relaxed);
@@ -685,6 +720,9 @@ pub(crate) fn repromote_live_heaps(why: &'static str) {
             objects = repromoted,
             alias_heaps = heaps.len(),
             total_mb = bytes >> 20,
+            shared_before_mb = shared_before >> 20,
+            shared_after_mb = shared_after >> 20,
+            next_backoff_s = next_backoff / 1000,
             "residency recovery: restored live alias heaps"
         );
     }

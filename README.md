@@ -4,7 +4,7 @@
   <img src="assets/logo-nobg.png" alt="Hyperport Reborn Emblem" width="168" height="168" />
 </p>
 
-# HYPERPORT REBORN — v0.6.2
+# HYPERPORT REBORN — v0.6.3
 
 **Universal Windows x64 DirectX 12 Compatibility Runtime, Desktop Command Workstation & $0 Serverless Cloud Telemetry**
 
@@ -35,7 +35,13 @@ Your original game installation remains **100% read-only** while translated DXIL
 
 <img src="assets/emerald-divider.svg" alt="" width="100%" />
 
-## What's New in v0.6.2 — Hyperport Reborn (`v0.6.1 → v0.6.2`)
+## What's New in v0.6.3 — Hyperport Reborn (`v0.6.2 → v0.6.3`)
+
+- **Residency Recovery Backoff & XeSS Pre-Switch Relief (`poolheap`, `xess`)**: Added before/after `shared_used` measurement with **`15s → 30s → 60s → 120s`** exponential backoff to eliminate repeated queue-draining `Evict`/`MakeResident` stalls when 8 GB VRAM is physically saturated, and trimmed spare caches ahead of `XeSS` context allocation.
+- **Faster Low-RAM DXCache Trimming & Honest Spill Telemetry (`drivercache`, `cardmem`)**: Lowered low-RAM DXCache retrim cooldown (`12s → 8s`) and ensured `vram-observed.json` records active WDDM spill pressure (`>= 512 MiB` shared + `>= 85%` budget) instead of `maxPressureLevel: 0`.
+- **Clean Shader-Prepare Telemetry Isolation (`launcher/src/main.ts`)**: Prevented `shader-prepare` Discord reports from carrying stale `Avg FPS` / `1% Low` metrics or prior play-session `launcher.log` error lines.
+
+### Highlights Included from v0.6.2 (`v0.6.1 → v0.6.2`)
 
 - **Official Reborn Branding & Portal Redesign**: Unified launcher UI, executable icons (`logo-bg.png` → `icon.ico`), website portal (`logo-nobg.png` + `logo-banner.jpg`), and repository docs around the crisp true-alpha **`logo-nobg.png`** emblem with zero mixed legacy logos.
 - **Studio Procedural WebAudio & Presets (`launcher/src/audio.ts`)**: Upgraded to 17 distinct filtered WebAudio SFX voices (`hover`, `tab`, `toggleOn`/`Off`, `slider`, `save`, `copy`, `launch`, `ready`, `cancel`, `error`, `modalOpen`/`Close`, `update`, etc.), dual independent SFX/Music volume, and selectable **Emerald / Obsidian / Pulse** ambient presets.
@@ -63,7 +69,7 @@ Your original game installation remains **100% read-only** while translated DXIL
 
 ## Supported Hardware & Features
 
-| Component | Support in Hyperport Reborn v0.6.2 |
+| Component | Support in Hyperport Reborn v0.6.3 |
 | --- | --- |
 | **CPUs** | **Intel** & **AMD** x64 (`SSE4.2`, `AVX`, `AVX2`, `FMA`, `BMI1`, `BMI2`, Hybrid P/E topology scheduling, `vehlock` + `vehfree`, WDDM batching & submit-ahead) |
 | **GPUs** | **NVIDIA** (GTX 900/10/16 & RTX 20/30/40/50 + NVAPI CVV), **AMD Radeon** (Polaris, Vega & RDNA 1–4 + `FSR 4` model select), & **Intel Arc / Iris Xe / UHD** (`Arc` atomic64 + DXR Tier 1.1 gating) |

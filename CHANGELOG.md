@@ -4,6 +4,15 @@ All notable changes to **Hyperport** are documented below. Full per-version note
 
 ---
 
+## v0.6.3 — Spill-Loop Backoff, XeSS Pre-Switch Trim, DXCache Relief & Clean Telemetry (`v0.6.2 → v0.6.3`)
+
+- **Residency Recovery Backoff (`crates/larp-gpu/src/poolheap.rs`)**: Measured `shared_used()` before/after `repromote_live_all()` with **`15s → 30s → 60s → 120s`** exponential backoff when shared memory fails to shrink, preventing repeated queue-draining `Evict` + `MakeResident` stalls on full 8 GB cards.
+- **XeSS Pre-Switch Trim (`crates/larp-gpu/src/xess.rs`)**: Invoked `cardmem::trim::trim_now_for_switch()` ahead of `xessCreateContext` / `xessBuildPipelines` to free spare caches before XeSS allocates scratch resources.
+- **Faster Low-RAM DXCache Retrim & Honest Spill Telemetry (`drivercache.rs`, `cardmem.rs`)**: Cut `PRESSURE_RETRIM_COOLDOWN_MS` from `12s` to `8s` and updated `vram-observed.json` sampling to record active WDDM spill pressure (`>= 512 MiB` shared + `>= 85%` budget).
+- **Shader-Prepare Telemetry Isolation (`launcher/src/main.ts`)**: Cleared `fpsAvg`/`onePercentLow`/`frameMs` and scoped error extraction strictly to the current run's log buffer on `shader-prepare` reports, eliminating stale prior-session carry-over (`HP-MAIN-58850DED`).
+
+---
+
 ## v0.6.2 — Official Reborn Branding, Studio WebAudio, MFG v1.8.2 & Edge Load Balancing (`v0.6.1 → v0.6.2`)
 
 - **Unified Official Branding & Redesigned Portal**: Replaced mixed legacy logos across Launcher, executable icons (`icon.ico` from `logo-bg.png`), website (`hyperport-server/static`), and `README.md` with crisp true-alpha **`logo-nobg.png`** and **`logo-banner.png`/`.jpg`**, plus refined Royal Emerald & Obsidian clay/glass styling.

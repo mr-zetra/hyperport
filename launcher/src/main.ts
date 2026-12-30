@@ -5861,16 +5861,15 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
  * ============================================================================ */
 
 const BUILTIN_WHATS_NEW = {
-  version: '0.6.2',
+  version: '0.6.3',
   launcherNotes: [
-    'Hyperport Reborn v0.6.2 — Official Branding Refresh, Studio WebAudio, MFG-Unlocker v1.8.2, Streamline Spam Relief & Serverless Load Balancing: Unified the entire launcher, executable icons, website, and repository around the crisp transparent logo-nobg emblem and logo-bg app icon (zero mixed legacy logos), upgraded the procedural WebAudio engine with 17 distinct interaction voices plus selectable Emerald / Obsidian / Pulse ambient presets, refreshed MFG-Unlocker to v1.8.2 across every runtime script and locale, and polished the Royal Emerald & Obsidian clay/glass interface.',
-    'Real-World Discord Diagnostics & Resilience: Added clear launcher diagnostics for Windows App Control (os error 4551) and GPUs lacking D3D12 Enhanced Barriers (0x887A0004), rate-limited Streamline 0xbad00001 and manageVRAM burst spam, and upgraded the Cloudflare Workers + D1 server with single-roundtrip batched queries, 10s edge stats caching, throttled cleanup, and HTTP 429 webhook retries.',
+    'Hyperport Reborn v0.6.3 — Spill-Loop Backoff, XeSS Pre-Switch Trim, Faster DXCache Relief & Clean Shader-Prep Telemetry: Stops residency recovery from draining both GPU queues every 15s when shared memory stays flat (exponential 15s→30s→60s→120s backoff), frees spare VRAM caches ahead of XeSS allocation on 8 GB GPUs, tightens low-RAM DXCache working-set trimming cooldown (12s→8s), reports active WDDM spill pressure honestly in vram-observed.json, and eliminates stale FPS/error carry-over on shader-prepare Discord reports.',
   ],
   clientNotes: [
-    'MFG-Unlocker v1.8.2 & Streamline Resilience: Synchronized get-runtimes.ps1, launcher pins, and all 12 locale packs onto dashdogy/MFG-Unlocker v1.8.2 with SHA-256 verification, and added atomic cooldown deduplication for repetitive Streamline evaluate/manageVRAM bursts.',
+    'WDDM Spill Recovery & XeSS Switch Relief: `poolheap::repromote_live_heaps` now measures before/after `shared_used` and backs off exponentially when VRAM is physically saturated; `xess::create` invokes `trim_now_for_switch()` before scratch allocation; `drivercache` cuts low-RAM retrim cooldown to 8s.',
   ],
   fixes: [
-    'Fixed MFG-Unlocker v1.7.3/v1.8.1 version mismatch across scripts and locales, suppressed 400+ line Streamline 0xbad00001 / manageVRAM log storms, added friendly recovery guidance for os error 4551 and 0x887A0004, removed legacy duplicate logos, and scrubbed residual comment/test names.',
+    'Fixed 15s repeated queue-drain repromotion stall loop during sustained 8 GB VRAM spill, fixed `vram-observed.json` reporting `maxPressureLevel: 0` while spilling >=512 MiB into shared memory, and fixed `shader-prepare` telemetry attaching prior play-session Avg FPS / 1% Low / launcher.log errors.',
   ],
   contributors: ['Zetra (mr-zetra) — Creator, Architecture, Integration, Build & Verification'],
 }
@@ -5894,10 +5893,20 @@ interface ReleaseTimelineItem {
 
 const RELEASE_TIMELINE: ReleaseTimelineItem[] = [
   {
+    id: 'v0.6.3',
+    version: '0.6.3',
+    group: '0.6',
+    latest: true,
+    entries: [
+      { area: 'Residency Repromotion Backoff & XeSS Pre-Switch Trim', category: 'fixed', text: 'Measured before/after **`shared_used`** in **`poolheap::repromote_live_heaps`** with **`15s → 30s → 60s → 120s`** backoff so full 8 GB cards stop triggering queue-draining `Evict`/`MakeResident` stalls every 15s, and called **`trim_now_for_switch()`** ahead of **`XeSS`** context allocation.' },
+      { area: 'Faster Low-RAM DXCache Relief & Spill Telemetry Accuracy', category: 'improved', text: 'Lowered **`drivercache`** low-RAM retrim cooldown (**`12s → 8s`**) and recorded active WDDM spill pressure (`>= 512 MiB` shared + `>= 85%` budget) honestly in **`vram-observed.json`** (`maxPressureLevel`).' },
+      { area: 'Clean Shader-Prepare Telemetry Isolation', category: 'fixed', text: 'Prevented **`shader-prepare`** Discord reports from inheriting stale **`Avg FPS` / `1% Low`** metrics or old play-session `launcher.log` error extracts.' },
+    ],
+  },
+  {
     id: 'v0.6.2',
     version: '0.6.2',
     group: '0.6',
-    latest: true,
     entries: [
       { area: 'Official Reborn Branding & Redesigned Launcher/Portal UI', category: 'new', text: 'Switched launcher, `.exe` icons, website, and repository docs to the crisp true-alpha **`logo-nobg.png`** & **`logo-bg.png`** assets with zero mixed legacy logos, plus refined Royal Emerald & Obsidian clay/glassmorphism styling.' },
       { area: 'Studio Procedural WebAudio & Ambient Presets', category: 'improved', text: 'Upgraded **`audio.ts`** with 17 distinct filtered WebAudio SFX voices (`hover`, `tab`, `toggleOn`/`Off`, `slider`, `save`, `copy`, `launch`, `ready`, `error`, etc.), independent SFX/Music volume control, and **Emerald / Obsidian / Pulse** ambient presets.' },
@@ -7387,10 +7396,11 @@ async function main(): Promise<void> {
       if (process.active && !wasActive) resetLiveMetrics(process.kind)
       if (!process.active) {
         const finishedElapsed = telemetry.startedAt ? formatDuration(Date.now() - telemetry.startedAt) : '00:00'
-        const snapLast = roundMetric1(telemetry.fps)
-        const snapFps = computeSessionAvgFps()
-        const snap1Low = computeOnePercentLow()
-        const snapFrameMs = telemetry.frameMs
+        const isShaderRun = process.kind === 'shaders'
+        const snapLast = isShaderRun ? null : roundMetric1(telemetry.fps)
+        const snapFps = isShaderRun ? null : computeSessionAvgFps()
+        const snap1Low = isShaderRun ? null : computeOnePercentLow()
+        const snapFrameMs = isShaderRun ? null : telemetry.frameMs
         stopping = false
         telemetry.startedAt = null
         if (process.failed && process.message) {
@@ -7431,9 +7441,17 @@ async function main(): Promise<void> {
             const shaderTotalCount = shaderStats.total ?? shaderStats.translated ?? null
             void (async () => {
               try {
-                const extracted = await invoke<ExtractedErrorsResult>('extract_error_logs', {
-                  extraLines: logLines.map(l => `[${l.source}] ${l.text}`),
-                })
+                const extracted = isShaderRun
+                  ? (() => {
+                      const runErrs = logLines
+                        .filter(l => /\b(ERROR|PANIC|FATAL)\b|os error \d+/i.test(l.text))
+                        .slice(-40)
+                        .map(l => `[${l.source}] ${l.text}`)
+                      return { lines: runErrs, errorCount: runErrs.length }
+                    })()
+                  : await invoke<ExtractedErrorsResult>('extract_error_logs', {
+                      extraLines: logLines.map(l => `[${l.source}] ${l.text}`),
+                    })
                 const crashSummary = extracted.lines.slice(-40).join('\n')
                 const vramGb = (hardware?.vramBytes ?? 0) / 1_073_741_824
                 const isLowSpec = (vramGb > 0 && vramGb < 6.5) || (hardware?.logicalCores ?? 8) < 8

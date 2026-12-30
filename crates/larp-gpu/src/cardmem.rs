@@ -805,7 +805,11 @@ pub(crate) fn pressure_tick(frame: u64) {
         );
     }
     if let Some(f) = card {
-        window.world.sample(f, p.level);
+        let spill_active = SHARED_USED.load(Relaxed) >= (512 << 20)
+            && f.system > 0
+            && f.used >= f.system / 100 * 85;
+        let observed_level = p.level.max(u32::from(spill_active));
+        window.world.sample(f, observed_level);
     }
     if let Some((f, interval)) = window.observe(frame, card, refused) {
         let level = p.level;

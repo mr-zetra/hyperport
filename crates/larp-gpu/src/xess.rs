@@ -535,6 +535,8 @@ pub(crate) fn create(desc: *const u8) -> (Context, u32) {
         refused("no XeSS runtime or host device".to_owned());
         return (ctx, FFX_ERROR);
     };
+    // Free spare caches/heaps ahead of XeSS scratch allocations on tight VRAM cards.
+    crate::cardmem::trim::trim_now_for_switch();
     let mut handle: Handle = std::ptr::null_mut();
     // SAFETY: the host device and an out pointer.
     let result = unsafe { (api.create)(host.device.as_raw(), &mut handle) };
