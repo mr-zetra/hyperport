@@ -4,6 +4,15 @@ All notable changes to **Hyperport** are documented below. Full per-version note
 
 ---
 
+## v0.6.2 — Official Reborn Branding, Studio WebAudio, MFG v1.8.2 & Edge Load Balancing (`v0.6.1 → v0.6.2`)
+
+- **Unified Official Branding & Redesigned Portal**: Replaced mixed legacy logos across Launcher, executable icons (`icon.ico` from `logo-bg.png`), website (`hyperport-server/static`), and `README.md` with crisp true-alpha **`logo-nobg.png`** and **`logo-banner.png`/`.jpg`**, plus refined Royal Emerald & Obsidian clay/glass styling.
+- **Studio Procedural WebAudio (`launcher/src/audio.ts`, `config.rs`, `main.ts`)**: Added 17 distinct filtered WebAudio SFX voices, consolidated `syncLauncherAudio()`, wired independent SFX/Music volume fields (`serde(default)`), and added selectable **Emerald / Obsidian / Pulse** ambient presets.
+- **MFG-Unlocker v1.8.2, Streamline Rate-Limiting & Crash Diagnostics**: Unified `get-runtimes.ps1`, `runtimes.rs`, `main.ts`, and 12 locale packs on **`dashdogy/MFG-Unlocker v1.8.2`**; added atomic cooldown deduplication for `0xbad00001` / `manageVRAM` bursts in `streamline.rs`; added friendly `os error 4551` & `0x887A0004` recovery notices; and scrubbed residual comment/test identifiers.
+- **Cloudflare Workers + D1 Load Balancing (`hyperport-server/cloudflare`)**: Added `worker_state` D1 migration (`0002_kv_state.sql`), batched `DB.batch()` queries, 10s edge stats caching, 10-min throttled session pruning, HTTP `429 Retry-After` retries, `*/5 * * * *` cron trigger, and private secret-only live real-member Discord embed updates (`POST ?wait=true` → `PATCH /messages/{id}`).
+
+---
+
 ## v0.6.1 — Native Switch Lockup Fix, WDDM Spill Recovery & Telemetry Accuracy (`v0.6.0 → v0.6.1`)
 
 - **Native TAAU Switch 5 FPS Lockup Fix (`dlssfg`, `dlss`)**: Fixed DLSS FG remaining active (`Generator::Dlss` with `no_inputs` VRAM retained) across `XeSS/DLSS/FSR → Game Default (TAAU)` transitions by checking `!dlss::on()` in `dlssfg::wanted()`, tightening `retain_when_off()` bounds (`384 MiB` / `over_target()`), and invoking `dlssfg::on_upscaler_switching()` + `cardmem::trim::trim_now_for_switch()` before native target reallocation.

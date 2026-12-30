@@ -318,7 +318,7 @@ const CREATED_TARGETS: [(u32, usize, &str); 2] = [
     (HASH_PREV_WEAPON, SLOT_WHEEL_PREV_FOOT, "INPUT_PREV_WEAPON"),
 ];
 
-/// Rockstar Jenkins one-at-a-time hash (ASCII-lowercased).
+/// Case-insensitive Jenkins one-at-a-time string hash.
 pub const fn joaat(name: &str) -> u32 {
     let bytes = name.as_bytes();
     let mut h: u32 = 0;

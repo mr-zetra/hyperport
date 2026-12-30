@@ -591,7 +591,7 @@ export default {
   "Lower values sharpen textures but may cause shimmer.": "Valori più bassi rendono le texture più nitide, ma possono causare sfarfallii.",
   "MB4": "MB4",
   "MB5": "MB5",
-  "MFG-Unlocker v1.7.3 verified — unlocks native DLSS Frame Gen (2×–4×) on RTX 20/30/40.": "MFG-Unlocker v1.7.3 verificato · Sblocca la generazione di fotogrammi DLSS nativa (2×–4×) su RTX 20/30/40.",
+  "MFG-Unlocker v1.8.2 verified — unlocks native DLSS Frame Gen (2×–4×) on RTX 20/30/40.": "MFG-Unlocker v1.8.2 verificato · Sblocca la generazione di fotogrammi DLSS nativa (2×–4×) su RTX 20/30/40.",
   "MFG-Unlocker: On": "MFG-Unlocker: attivo",
   "MMB": "MMB",
   "Magenta": "Magenta",
@@ -1381,4 +1381,8 @@ export default {
   "Launcher audio volume": "Launcher audio volume",
   "Installed {0} dropped mod item(s).": "Installed {0} dropped mod item(s).",
   "Shows your Hyperport Reborn session on Discord with the official logo and GitHub link.": "Shows your Hyperport Reborn session on Discord with the official logo and GitHub link.",
+  "Windows App Control / Smart App Control blocked Hyperport.exe (os error 4551). Add the Hyperport folder to Windows Security exclusions (or turn off Smart App Control) and launch again.": "Windows App Control / Smart App Control blocked Hyperport.exe (os error 4551). Add the Hyperport folder to Windows Security exclusions (or turn off Smart App Control) and launch again.",
+  "Your GPU or driver does not support DirectX 12 Enhanced Barriers (0x887A0004). This is common on older Polaris GPUs (e.g. RX 570) and older Intel integrated graphics. Update your GPU driver to the latest release or use a D3D12 Enhanced Barriers-capable GPU.": "Your GPU or driver does not support DirectX 12 Enhanced Barriers (0x887A0004). This is common on older Polaris GPUs (e.g. RX 570) and older Intel integrated graphics. Update your GPU driver to the latest release or use a D3D12 Enhanced Barriers-capable GPU.",
+  "Ambient preset updated": "Ambient preset updated",
+  "Ambient soundscape preset": "Ambient soundscape preset",
 }

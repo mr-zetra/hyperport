@@ -218,6 +218,18 @@ fn default_audio_volume() -> f32 {
     0.55
 }
 
+fn default_sfx_volume() -> f32 {
+    0.90
+}
+
+fn default_music_volume() -> f32 {
+    0.65
+}
+
+fn default_music_preset() -> String {
+    "emerald".into()
+}
+
 pub const SUPPORTED_LANGUAGES: &[&str] = &[
     "auto", "ar", "en", "zh-CN", "zh-TW", "es", "pt-BR", "fr", "de", "ru", "it", "pl", "tr", "ko",
 ];
@@ -259,6 +271,12 @@ pub struct Config {
     pub music_enabled: bool,
     #[serde(default = "default_audio_volume")]
     pub audio_volume: f32,
+    #[serde(default = "default_sfx_volume")]
+    pub sfx_volume: f32,
+    #[serde(default = "default_music_volume")]
+    pub music_volume: f32,
+    #[serde(default = "default_music_preset")]
+    pub music_preset: String,
 }
 
 impl Default for Config {
@@ -280,6 +298,9 @@ impl Default for Config {
             sfx_enabled: true,
             music_enabled: false,
             audio_volume: default_audio_volume(),
+            sfx_volume: default_sfx_volume(),
+            music_volume: default_music_volume(),
+            music_preset: default_music_preset(),
         }
     }
 }

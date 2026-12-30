@@ -96,8 +96,8 @@ import type {
   VramObserved,
 } from './types'
 import { backendText } from './backend-text'
-import { launcherAudio } from './audio'
-import hyperportLogo from './assets/hyperport-logo.png'
+import { launcherAudio, type MusicPreset } from './audio'
+import hyperportLogo from './assets/logo-nobg.png'
 import upiQrImage from './assets/upi_qr.jpeg'
 import './theme.css'
 import './style.css'
@@ -844,14 +844,47 @@ function setNotice(text?: unknown, error = false, actions?: NoticeAction[]): voi
   renderNotice()
 }
 
+function syncLauncherAudio(): void {
+  const preset = config?.musicPreset
+  launcherAudio.configure({
+    sfxEnabled: config?.sfxEnabled !== false,
+    musicEnabled: Boolean(config?.musicEnabled),
+    volume: config?.audioVolume ?? 0.55,
+    sfxVolume: config?.sfxVolume ?? 0.9,
+    musicVolume: config?.musicVolume ?? 0.65,
+    musicPreset: preset === 'obsidian' || preset === 'pulse' ? preset : 'emerald',
+  })
+  launcherAudio.bindUnlockOnce()
+}
+
 function refineFailureNotice(raw: string): { text: string; actions: NoticeAction[] } {
   // Refine the backend's diagnosis, never a code embedded in a panic or quoted game output.
   // In particular, 0xC0000409 alone says nothing about VRAM (#216).
   const isPagefileOom = /^Windows ran out of virtual memory \/ pagefile/i.test(raw)
+  const isAppControlBlock = /os error 4551|application control policy has blocked/i.test(raw)
+  const isNoEnhancedBarriers = /0x887a0004|enhanced barriers/i.test(raw)
   const gpuCode = /^GPU (?:failure|Driver Reset \/ Device Removed) \(0x(887a000[567])\)/i.exec(raw)?.[1]
   const isVramOom = /^Out of VRAM\b/i.test(raw)
   if (/internal (?:VODKA|HYPERPORT) error|0xc0000409/i.test(raw) && !isVramOom) {
     return { text: raw, actions: [{ label: 'Open Logs Folder', action: 'open-logs' }] }
+  }
+  if (isAppControlBlock) {
+    return {
+      text: t('Windows App Control / Smart App Control blocked Hyperport.exe (os error 4551). Add the Hyperport folder to Windows Security exclusions (or turn off Smart App Control) and launch again.'),
+      actions: [
+        { label: 'Open PC Setup', action: 'notice-open-setup', primary: true },
+        { label: 'Open Logs Folder', action: 'open-logs' },
+      ],
+    }
+  }
+  if (isNoEnhancedBarriers) {
+    return {
+      text: t('Your GPU or driver does not support DirectX 12 Enhanced Barriers (0x887A0004). This is common on older Polaris GPUs (e.g. RX 570) and older Intel integrated graphics. Update your GPU driver to the latest release or use a D3D12 Enhanced Barriers-capable GPU.'),
+      actions: [
+        { label: 'Open PC Setup', action: 'notice-open-setup', primary: true },
+        { label: 'Open Logs Folder', action: 'open-logs' },
+      ],
+    }
   }
   const missingFixes = setupChecks.filter(isBulkSetupFix)
   const warnings = setupChecks.filter(c => (c.status === 'bad' || c.status === 'warn') && !c.fix)
@@ -1664,7 +1697,7 @@ function renderMfgBannerOnPlay(): string {
         <div class="mfg-inline-info">
           <span class="dot ${enabled ? 'ok' : 'hollow'}"></span>
           <span>
-            <strong>MFG-Unlocker v1.8.1</strong>
+            <strong>MFG-Unlocker v1.8.2</strong>
             <span class="mfg-inline-sub">${
               enabled
                 ? usingDlssFg
@@ -3818,12 +3851,7 @@ function applyTokenColorChange(tokenKey: string, hexValue: string, fromCoreAccen
 
   config.serverEnv = 'main'
   config.updateChannel = 'stable'
-  launcherAudio.configure({
-    sfxEnabled: config.sfxEnabled !== false,
-    musicEnabled: Boolean(config.musicEnabled),
-    volume: config.audioVolume ?? 0.55,
-  })
-  document.addEventListener('pointerdown', () => launcherAudio.unlock(), { once: true })
+  syncLauncherAudio()
   applyThemeToDocument(config.theme)
   updatePaletteTrigger()
 
@@ -5236,22 +5264,19 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       const custom = hasCustomTokenOverrides(config.theme)
       config.theme = custom ? buildThemeForPreset(activePreset) : buildThemeForPreset('zetra-green')
       config.serverEnv = 'main'
-  config.updateChannel = 'stable'
-  launcherAudio.configure({
-    sfxEnabled: config.sfxEnabled !== false,
-    musicEnabled: Boolean(config.musicEnabled),
-    volume: config.audioVolume ?? 0.55,
-  })
-  document.addEventListener('pointerdown', () => launcherAudio.unlock(), { once: true })
-  applyThemeToDocument(config.theme)
+      config.updateChannel = 'stable'
+      syncLauncherAudio()
+      applyThemeToDocument(config.theme)
       drawPaletteDrawer()
       updatePaletteTrigger()
+      launcherAudio.play('save')
       await saveConfig()
       break
     }
     case 'palette-copy': {
       const css = formatCssTokensSnippet(config.theme)
       await navigator.clipboard.writeText(css)
+      launcherAudio.play('copy')
       if (triggerBtn) {
         const prev = triggerBtn.innerHTML
         triggerBtn.innerHTML = `${icons.check}<span>${tx('Copied')}</span>`
@@ -5382,7 +5407,7 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
     case 'toggle-sfx': {
       config.sfxEnabled = config.sfxEnabled === false
       launcherAudio.configure({ sfxEnabled: config.sfxEnabled })
-      if (config.sfxEnabled) launcherAudio.play('toggle')
+      if (config.sfxEnabled) launcherAudio.play('toggleOn')
       const sfxBtn = el('audio-sfx-btn')
       if (sfxBtn) sfxBtn.setAttribute('aria-pressed', String(config.sfxEnabled))
       void saveConfig(t(config.sfxEnabled ? 'UI SFX on' : 'UI SFX off')).catch(() => undefined)
@@ -5391,7 +5416,7 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
     case 'toggle-music': {
       config.musicEnabled = !config.musicEnabled
       launcherAudio.configure({ musicEnabled: config.musicEnabled })
-      launcherAudio.play('toggle')
+      launcherAudio.play(config.musicEnabled ? 'toggleOn' : 'toggleOff')
       const musicBtn = el('audio-music-btn')
       if (musicBtn) musicBtn.setAttribute('aria-pressed', String(config.musicEnabled))
       void saveConfig(t(config.musicEnabled ? 'Ambient music on' : 'Ambient music off')).catch(() => undefined)
@@ -5401,6 +5426,7 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       const visible = filteredLogs()
       if (!visible.length) break
       await navigator.clipboard.writeText(visible.map(formatPlainLog).join(''))
+      launcherAudio.play('copy')
       if (triggerBtn) {
         const prev = triggerBtn.innerHTML
         triggerBtn.innerHTML = `${icons.check}<span>${tx('Copied')}</span>`
@@ -5436,6 +5462,7 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
     case 'copy-extracted-errors': {
       if (extractedErrors?.lines.length) {
         await navigator.clipboard.writeText(extractedErrors.lines.join('\r\n'))
+        launcherAudio.play('copy')
         setNotice(t('Copied {0} extracted error line(s).', extractedErrors.lines.length))
       }
       break
@@ -5834,16 +5861,16 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
  * ============================================================================ */
 
 const BUILTIN_WHATS_NEW = {
-  version: '0.6.1',
+  version: '0.6.2',
   launcherNotes: [
-    'Hyperport Reborn v0.6.1 — Native Switch Lockup Fix, WDDM Shared-VRAM Recovery, Faster DXCache RAM Trimming & Accurate Session Telemetry: Eliminated the permanent 5 FPS lockup when switching from XeSS/DLSS/FSR to Game Default (TAAU) with DLSS Frame Generation active, restored WDDM dedicated-VRAM repromotion across 4–16 GB cards once memory pressure subsides, doubled emergency DXCache working-set trimming speed under < 2 GiB free RAM, and fixed session Avg FPS, 1% Low telemetry binding, and UI label accuracy.',
-    'DMCA Hygiene, 100% Hardware Fidelity Defaults & Serverless Telemetry: Full Series X fidelity defaults, pure Cloudflare Workers + D1 SQLite backend, Procedural WebAudio SFX/Music, and zero legacy external tracker dependencies remain active.',
+    'Hyperport Reborn v0.6.2 — Official Branding Refresh, Studio WebAudio, MFG-Unlocker v1.8.2, Streamline Spam Relief & Serverless Load Balancing: Unified the entire launcher, executable icons, website, and repository around the crisp transparent logo-nobg emblem and logo-bg app icon (zero mixed legacy logos), upgraded the procedural WebAudio engine with 17 distinct interaction voices plus selectable Emerald / Obsidian / Pulse ambient presets, refreshed MFG-Unlocker to v1.8.2 across every runtime script and locale, and polished the Royal Emerald & Obsidian clay/glass interface.',
+    'Real-World Discord Diagnostics & Resilience: Added clear launcher diagnostics for Windows App Control (os error 4551) and GPUs lacking D3D12 Enhanced Barriers (0x887A0004), rate-limited Streamline 0xbad00001 and manageVRAM burst spam, and upgraded the Cloudflare Workers + D1 server with single-roundtrip batched queries, 10s edge stats caching, throttled cleanup, and HTTP 429 webhook retries.',
   ],
   clientNotes: [
-    'Upscaler Switch & Shared-RAM Recovery Upgrades: `dlssfg::wanted()` now yields immediately when upscaler tracking is Native/OWN (`!dlss::on()`), `dlssfg::on_upscaler_switching()` drops idle Streamline resources before native TAAU render target allocation, `WddmSpillGuard` + `repromote_live_all()` migrate spilled heaps back into dedicated VRAM after settled command queues, and `ramtrim` + `drivercache` cut physical RAM/DXCache pressure response cooldown from 25s to 12s with 16 MiB / 8 ms emergency trim slices.',
+    'MFG-Unlocker v1.8.2 & Streamline Resilience: Synchronized get-runtimes.ps1, launcher pins, and all 12 locale packs onto dashdogy/MFG-Unlocker v1.8.2 with SHA-256 verification, and added atomic cooldown deduplication for repetitive Streamline evaluate/manageVRAM bursts.',
   ],
   fixes: [
-    'Fixed permanent 5 FPS / 1.4 GB shared-VRAM lockup after switching XeSS/DLSS/FSR -> Game Default (TAAU) with DLSS 2x FG enabled, extended WDDM spill guard to 4–6 GB GPUs, fixed launcher telemetry `fps1Low: null` Tauri parameter casing mismatch and tail-only `fpsAvg`, and fixed F10 Neural Rendering tooltip ("Runtimes page").',
+    'Fixed MFG-Unlocker v1.7.3/v1.8.1 version mismatch across scripts and locales, suppressed 400+ line Streamline 0xbad00001 / manageVRAM log storms, added friendly recovery guidance for os error 4551 and 0x887A0004, removed legacy duplicate logos, and scrubbed residual comment/test names.',
   ],
   contributors: ['Zetra (mr-zetra) — Creator, Architecture, Integration, Build & Verification'],
 }
@@ -5867,10 +5894,20 @@ interface ReleaseTimelineItem {
 
 const RELEASE_TIMELINE: ReleaseTimelineItem[] = [
   {
+    id: 'v0.6.2',
+    version: '0.6.2',
+    group: '0.6',
+    latest: true,
+    entries: [
+      { area: 'Official Reborn Branding & Redesigned Launcher/Portal UI', category: 'new', text: 'Switched launcher, `.exe` icons, website, and repository docs to the crisp true-alpha **`logo-nobg.png`** & **`logo-bg.png`** assets with zero mixed legacy logos, plus refined Royal Emerald & Obsidian clay/glassmorphism styling.' },
+      { area: 'Studio Procedural WebAudio & Ambient Presets', category: 'improved', text: 'Upgraded **`audio.ts`** with 17 distinct filtered WebAudio SFX voices (`hover`, `tab`, `toggleOn`/`Off`, `slider`, `save`, `copy`, `launch`, `ready`, `error`, etc.), independent SFX/Music volume control, and **Emerald / Obsidian / Pulse** ambient presets.' },
+      { area: 'MFG-Unlocker v1.8.2, Streamline Rate-Limiting & Crash Diagnostics', category: 'fixed', text: 'Unified **`MFG-Unlocker` `v1.8.2`** across scripts, Rust pins, and 12 locales; deduplicated Streamline **`0xbad00001`** / **`manageVRAM`** burst spam; added friendly diagnostics for **`os error 4551`** and **`0x887A0004`**; and batched Cloudflare Worker + D1 queries with 10s edge caching.' },
+    ],
+  },
+  {
     id: 'v0.6.1',
     version: '0.6.1',
     group: '0.6',
-    latest: true,
     entries: [
       { area: 'Native Switch 5 FPS Lockup & WDDM Spill Recovery', category: 'fixed', text: 'Fixed DLSS FG holding Streamline VRAM (`no_inputs`) across `XeSS/DLSS/FSR -> Game Default (TAAU)` transitions, freed idle FG buffers during upscaler switches, and wired drained-queue `repromote_live_all()` + lowered `WddmSpillGuard` (`512 MiB` / `85%`, 4–16 GB cards) so spilled memory returns to Dedicated VRAM.' },
       { area: 'Low-RAM DXCache Trimming & Telemetry Accuracy', category: 'improved', text: 'Reduced `drivercache` low-RAM cooldown (`25s -> 12s`), added 16 MiB / 8 ms `ramtrim` slices below 2 GiB free RAM, fixed Tauri `onePercentLow` (`fps1Low`) deserialization + true session-mean `fpsAvg` calculation + 1-decimal rounding, and fixed the F10 Neural Rendering hint ("Runtimes page").' },
@@ -6743,16 +6780,12 @@ function wireEvents(): void {
         const nextPreset = button.dataset.preset as PresetId
         config.theme = buildThemeForPreset(nextPreset)
         config.serverEnv = 'main'
-  config.updateChannel = 'stable'
-  launcherAudio.configure({
-    sfxEnabled: config.sfxEnabled !== false,
-    musicEnabled: Boolean(config.musicEnabled),
-    volume: config.audioVolume ?? 0.55,
-  })
-  document.addEventListener('pointerdown', () => launcherAudio.unlock(), { once: true })
-  applyThemeToDocument(config.theme)
+        config.updateChannel = 'stable'
+        syncLauncherAudio()
+        applyThemeToDocument(config.theme)
         drawPaletteDrawer()
         updatePaletteTrigger()
+        launcherAudio.play('save')
         await saveConfig()
       }
     } catch (error) {
@@ -6821,8 +6854,17 @@ function wireEvents(): void {
         const vol = Math.max(0, Math.min(1, pct / 100))
         config.audioVolume = vol
         launcherAudio.configure({ volume: vol })
+        launcherAudio.play('save')
         void saveConfig(t('Launcher volume updated')).catch(() => undefined)
       }
+    } else if (target.id === 'audio-preset-select') {
+      const preset = (target.value === 'obsidian' || target.value === 'pulse' ? target.value : 'emerald') as MusicPreset
+      config.musicPreset = preset
+      config.musicEnabled = true
+      const musicBtn = el('audio-music-btn')
+      if (musicBtn) musicBtn.setAttribute('aria-pressed', 'true')
+      launcherAudio.previewPreset(preset)
+      void saveConfig(t('Ambient preset updated')).catch(() => undefined)
     } else if (target.dataset.swatchHex) {
       const token = target.dataset.swatchHex
       if (!isValidHex(target.value)) {
@@ -6842,6 +6884,7 @@ function wireEvents(): void {
         const vol = Math.max(0, Math.min(1, pct / 100))
         config.audioVolume = vol
         launcherAudio.configure({ volume: vol })
+        launcherAudio.play('slider')
       }
     } else if (target.dataset.reportField === 'title') {
       reportDraftTitle = target.value
@@ -6923,13 +6966,7 @@ function wireEvents(): void {
         target.value = String(bindingsState[key])
       }
     } else if (target.id === 'audio-vol-slider') {
-      const pct = Number.parseFloat(target.value)
-      if (Number.isFinite(pct)) {
-        const vol = Math.max(0, Math.min(1, pct / 100))
-        config.audioVolume = vol
-        launcherAudio.configure({ volume: vol })
-        void saveConfig(t('Launcher volume updated')).catch(() => undefined)
-      }
+      // Handled on 'change' to avoid spamming disk writes while dragging
     } else if (target.dataset.swatchHex) {
       const key = target.dataset.swatchHex
       if (isValidHex(target.value)) {
@@ -7207,6 +7244,11 @@ function mountShell(): void {
           <div class="hp-audio-dock" aria-label="${tx('Launcher audio controls')}">
             <button type="button" class="hp-audio-btn" id="audio-sfx-btn" data-action="toggle-sfx" aria-pressed="${config?.sfxEnabled !== false}" title="${tx('Toggle UI sound effects')}">${tx('SFX')}</button>
             <button type="button" class="hp-audio-btn" id="audio-music-btn" data-action="toggle-music" aria-pressed="${Boolean(config?.musicEnabled)}" title="${tx('Toggle ambient background music')}">${tx('Music')}</button>
+            <select class="hp-audio-preset" id="audio-preset-select" title="${tx('Ambient soundscape preset')}" aria-label="${tx('Ambient soundscape preset')}">
+              <option value="emerald"${(config?.musicPreset ?? 'emerald') === 'emerald' ? ' selected' : ''}>Emerald</option>
+              <option value="obsidian"${config?.musicPreset === 'obsidian' ? ' selected' : ''}>Obsidian</option>
+              <option value="pulse"${config?.musicPreset === 'pulse' ? ' selected' : ''}>Pulse</option>
+            </select>
             <input type="range" class="hp-audio-vol" id="audio-vol-slider" min="0" max="100" value="${Math.round((config?.audioVolume ?? 0.55) * 100)}" title="${tx('Launcher audio volume')}" aria-label="${tx('Launcher audio volume')}">
           </div>
           <button type="button" class="hp-server-pill is-online" id="topbar-server-btn" data-action="sync-server" title="${tx('Unified Main Server — Click to sync')}">
@@ -7507,12 +7549,7 @@ async function main(): Promise<void> {
 
   config.serverEnv = 'main'
   config.updateChannel = 'stable'
-  launcherAudio.configure({
-    sfxEnabled: config.sfxEnabled !== false,
-    musicEnabled: Boolean(config.musicEnabled),
-    volume: config.audioVolume ?? 0.55,
-  })
-  document.addEventListener('pointerdown', () => launcherAudio.unlock(), { once: true })
+  syncLauncherAudio()
   applyThemeToDocument(config.theme)
   wireEvents()
   renderPane()

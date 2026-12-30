@@ -613,13 +613,83 @@ fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
     s.encode_wide().chain(Some(0)).collect()
 }
 
+/// Deduplicate repetitive Streamline evaluate/VRAM error bursts (e.g.
+/// `0xbad00001` or `manageVRAM` spamming 100+ identical lines in a single
+/// frame during upscaler/FG transitions). Returns `true` when the message
+/// should be emitted, plus the number of suppressed messages since the last log.
+fn should_emit_streamline_spam(
+    text: &str,
+    last_ms: &std::sync::atomic::AtomicU64,
+    suppressed: &std::sync::atomic::AtomicU32,
+    now_ms: u64,
+    cooldown_ms: u64,
+) -> (bool, u32) {
+    use std::sync::atomic::Ordering;
+    let _ = text;
+    let prev = last_ms.load(Ordering::Relaxed);
+    if prev != 0 && now_ms.saturating_sub(prev) < cooldown_ms {
+        suppressed.fetch_add(1, Ordering::Relaxed);
+        return (false, 0);
+    }
+    if last_ms
+        .compare_exchange(prev, now_ms, Ordering::Relaxed, Ordering::Relaxed)
+        .is_ok()
+    {
+        let skipped = suppressed.swap(0, Ordering::Relaxed);
+        (true, skipped)
+    } else {
+        suppressed.fetch_add(1, Ordering::Relaxed);
+        (false, 0)
+    }
+}
+
+fn streamline_now_ms() -> u64 {
+    use std::sync::OnceLock;
+    use std::time::Instant;
+    static START: OnceLock<Instant> = OnceLock::new();
+    let t0 = *START.get_or_init(Instant::now);
+    t0.elapsed().as_millis().max(1) as u64
+}
+
 unsafe extern "C" fn log_message(kind: u32, message: *const c_char) {
+    use std::sync::atomic::{AtomicU32, AtomicU64};
+    static EVAL_FAIL_MS: AtomicU64 = AtomicU64::new(0);
+    static EVAL_FAIL_SKIP: AtomicU32 = AtomicU32::new(0);
+    static VRAM_SPAM_MS: AtomicU64 = AtomicU64::new(0);
+    static VRAM_SPAM_SKIP: AtomicU32 = AtomicU32::new(0);
+
     if message.is_null() {
         return;
     }
     // SAFETY: Streamline's terminated message, for the call.
     let text = unsafe { CStr::from_ptr(message) }.to_string_lossy();
     let text = text.trim_end();
+    if text.contains("manageVRAM") {
+        let (emit, skipped) =
+            should_emit_streamline_spam(text, &VRAM_SPAM_MS, &VRAM_SPAM_SKIP, streamline_now_ms(), 2_000);
+        if !emit {
+            return;
+        }
+        if skipped > 0 {
+            tracing::warn!("Streamline: {text} (+{skipped} identical suppressed)");
+        } else {
+            tracing::warn!("Streamline: {text}");
+        }
+        return;
+    }
+    if text.contains("0xbad00001") && text.contains("evaluate") {
+        let (emit, skipped) =
+            should_emit_streamline_spam(text, &EVAL_FAIL_MS, &EVAL_FAIL_SKIP, streamline_now_ms(), 2_500);
+        if !emit {
+            return;
+        }
+        if skipped > 0 {
+            tracing::warn!("Streamline: {text} (+{skipped} identical suppressed)");
+        } else {
+            tracing::warn!("Streamline: {text}");
+        }
+        return;
+    }
     match kind {
         2 if text.contains("updateNGXFeature") && text.contains("0xbad00002") => {
             tracing::debug!("Streamline: {text}");

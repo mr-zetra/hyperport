@@ -686,7 +686,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_bindings_roundtrip_and_preserve_rockstar_pc_defaults() {
+    fn default_bindings_roundtrip_and_preserve_native_pc_defaults() {
         let def = Bindings::default();
         let text = format_ini(&def);
         assert!(text.contains("Prompts = auto"));

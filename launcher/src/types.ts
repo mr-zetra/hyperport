@@ -100,6 +100,9 @@ export interface Config {
   sfxEnabled?: boolean
   musicEnabled?: boolean
   audioVolume?: number
+  sfxVolume?: number
+  musicVolume?: number
+  musicPreset?: 'emerald' | 'obsidian' | 'pulse'
 }
 
 export interface Definition {

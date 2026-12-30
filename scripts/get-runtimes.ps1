@@ -114,12 +114,12 @@ $runtimes = @{
         )
     }
     MFG = @{
-        Label = 'Universal MFG-Unlocker 1.7.3 (dashdogy/MFG-Unlocker)'
+        Label = 'Universal MFG-Unlocker 1.8.2 (dashdogy/MFG-Unlocker)'
         Folder = 'mfg'
-        Archive = 'https://github.com/dashdogy/MFG-Unlocker/releases/download/v1.7.3/MFGUnlocker-v1.7.3.zip'
-        ArchiveSha256 = '004A22747FD00AA0EA906B5D9A6F2F7EF35578631B7F3849DA73CBA811CD1222'
+        Archive = 'https://github.com/dashdogy/MFG-Unlocker/releases/download/v1.8.2/MFGUnlocker-v1.8.2.zip'
+        ArchiveSha256 = 'B8CD74E4AED75478E0A93E81E66C26FCB3E4EE22EA4533E3D95DF4B2F16C1A35'
         Files = @(
-            (New-RuntimeFile 'MFGUnlocker.dll' 'AE31D1D40AD47C017E7A61C94B40EE828475EBC544BF4A84711C70B7FA46DB7C')
+            (New-RuntimeFile 'MFGUnlocker.dll' 'B61D7F8441A369B2B2C795B73ED4A17D2CA379ED26AB48F45BD31C50A442089A')
         )
     }
     FSR = @{

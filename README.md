@@ -1,14 +1,14 @@
 <div align="center">
 
-<img src="assets/hero-reborn.svg" alt="Hyperport Reborn v0.6.1 — Emerald Edition" width="100%" />
+<img src="assets/logo-banner.png" alt="Hyperport Reborn v0.6.2 Official Banner" width="100%" />
 
 <br />
 
 <p align="center">
-  <img src="assets/hyperport-nobg.png" alt="Hyperport Reborn Emblem" width="152" height="152" />
+  <img src="assets/logo-nobg.png" alt="Hyperport Reborn Emblem" width="152" height="152" />
 </p>
 
-# HYPERPORT REBORN — v0.6.1
+# HYPERPORT REBORN — v0.6.2
 
 **Universal Windows x64 DirectX 12 Compatibility Runtime, Desktop Command Workstation & $0 Serverless Cloud Telemetry**
 
@@ -39,7 +39,15 @@ Your original game installation remains **100% read-only** while translated DXIL
 
 <img src="assets/emerald-divider.svg" alt="" width="100%" />
 
-## What's New in v0.6.1 — Hyperport Reborn (`v0.6.0 → v0.6.1`)
+## What's New in v0.6.2 — Hyperport Reborn (`v0.6.1 → v0.6.2`)
+
+- **Official Reborn Branding & Portal Redesign**: Unified launcher UI, executable icons (`logo-bg.png` → `icon.ico`), website portal (`logo-nobg.png` + `logo-banner.jpg`), and repository docs around the crisp true-alpha **`logo-nobg.png`** emblem with zero mixed legacy logos.
+- **Studio Procedural WebAudio & Presets (`launcher/src/audio.ts`)**: Upgraded to 17 distinct filtered WebAudio SFX voices (`hover`, `tab`, `toggleOn`/`Off`, `slider`, `save`, `copy`, `launch`, `ready`, `cancel`, `error`, `modalOpen`/`Close`, `update`, etc.), dual independent SFX/Music volume, and selectable **Emerald / Obsidian / Pulse** ambient presets.
+- **MFG-Unlocker v1.8.2 & Streamline Log Hygiene (`scripts`, `runtimes.rs`, `streamline.rs`, 12 locales)**: Unified all pins onto **`dashdogy/MFG-Unlocker v1.8.2`** (SHA-256 verified) and added atomic cooldown deduplication for repetitive Streamline `0xbad00001` / `manageVRAM` burst storms.
+- **Actionable Discord-Reported Diagnostics (`launcher/src/main.ts`)**: Added clear recovery guidance for Windows App Control (`os error 4551`) and GPUs lacking D3D12 Enhanced Barriers (`0x887A0004`, e.g. Polaris RX 570 / older Intel iGPUs).
+- **Load-Balanced Cloudflare Workers + D1 Backend**: Switched to single-roundtrip `DB.batch()` queries, 10s edge stats caching, 10-minute throttled session cleanup, automatic HTTP `429 Retry-After` webhook retries, and a private scheduled real-member Discord monitor (strictly secret-configured).
+
+### Highlights Included from v0.6.1 (`v0.6.0 → v0.6.1`)
 
 - **Fixed Native TAAU Switch 5 FPS Lockup (`dlssfg`, `dlss`)**: Stopped DLSS Frame Generation from holding Streamline VRAM (`no_inputs`) across `XeSS/DLSS/FSR → Game Default (TAAU)` transitions by checking `!dlss::on()` in `dlssfg::wanted()`, tightening `retain_when_off()` bounds, and calling `dlssfg::on_upscaler_switching()` + `cardmem::trim::trim_now_for_switch()` before native render target allocation.
 - **Active WDDM Shared-VRAM Recovery Across 4–16+ GB GPUs (`poolheap`, `host`, `residency_priority`, `cardmem`)**: Wired drained-queue `repromote_live_all()` (`Evict` + `MakeResident`) behind `Host::settle()`, reduced repromotion cooldown (`60s → 15s`), extended `WddmSpillGuard` to `>= 3 GiB` GPUs (covering 4–6 GB cards too), and lowered spill guard thresholds (`512 MiB` shared & `85%` budget).
@@ -59,7 +67,7 @@ Your original game installation remains **100% read-only** while translated DXIL
 
 ## Supported Hardware & Features
 
-| Component | Support in Hyperport Reborn v0.6.1 |
+| Component | Support in Hyperport Reborn v0.6.2 |
 | --- | --- |
 | **CPUs** | **Intel** & **AMD** x64 (`SSE4.2`, `AVX`, `AVX2`, `FMA`, `BMI1`, `BMI2`, Hybrid P/E topology scheduling, `vehlock` + `vehfree`, WDDM batching & submit-ahead) |
 | **GPUs** | **NVIDIA** (GTX 900/10/16 & RTX 20/30/40/50 + NVAPI CVV), **AMD Radeon** (Polaris, Vega & RDNA 1–4 + `FSR 4` model select), & **Intel Arc / Iris Xe / UHD** (`Arc` atomic64 + DXR Tier 1.1 gating) |
