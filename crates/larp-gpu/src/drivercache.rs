@@ -35,6 +35,16 @@ const PRESSURE_RETRIM_COOLDOWN_MS: u64 = 8_000;
 static LAST_PRESSURE_RETRIM_MS: AtomicU64 = AtomicU64::new(0);
 static RESTED_MS: AtomicU64 = AtomicU64::new(0);
 
+/// Scales the DXCache low-RAM re-trim threshold to 20% of physical RAM
+/// (clamped to 2..=6 GiB) so 16 GB PCs reclaim mapped shader views well
+/// before free memory collapses toward 400 MB.
+fn low_ram_retrim_bytes(total_ram_bytes: Option<u64>) -> u64 {
+    match total_ram_bytes {
+        Some(total) if total > 0 => (total / 5).clamp(2 << 30, 6 << 30),
+        _ => LOW_RAM_RETRIM_BYTES,
+    }
+}
+
 pub(crate) fn adaptive() -> bool {
     WORKER.get().is_some()
 }
@@ -95,6 +105,7 @@ fn request_retrim(preloading: bool) -> bool {
 fn try_request_pressure_retrim(
     preloading: bool,
     headroom: Option<(u64, u64)>,
+    threshold_bytes: u64,
     now_ms: u64,
     last_ms: &AtomicU64,
 ) -> bool {
@@ -104,7 +115,7 @@ fn try_request_pressure_retrim(
     let Some((_, physical)) = headroom else {
         return false;
     };
-    if physical >= LOW_RAM_RETRIM_BYTES {
+    if physical >= threshold_bytes {
         return false;
     }
     let stamp = now_ms.max(1);
@@ -123,13 +134,15 @@ fn try_request_pressure_retrim(
 }
 
 /// Wakes the idle DXCache trimmer after startup when physical RAM drops
-/// under [`LOW_RAM_RETRIM_BYTES`], rate-limited to once per cooldown.
+/// under the RAM-scaled threshold, rate-limited to once per cooldown.
 pub(crate) fn on_low_ram(headroom: Option<(u64, u64)>) -> bool {
+    let threshold = low_ram_retrim_bytes(crate::pipeline::total_ram_gib().map(|g| g << 30));
     if let Some(worker) = WORKER.get()
         && last_mapped_mb() != 0
         && try_request_pressure_retrim(
             crate::pipeline::recovering_preloads(),
             headroom,
+            threshold,
             crate::host::now_ms(),
             &LAST_PRESSURE_RETRIM_MS,
         )

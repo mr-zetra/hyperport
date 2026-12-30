@@ -82,8 +82,15 @@ static ASKED_SCALE: AtomicU32 = AtomicU32::new(DEFAULT);
 /// What the title is answered with: the scale's bits, the upscaler above
 /// them ([`UPSCALER_SHIFT`]); nothing until the title first asks.
 static TAKEN: AtomicU64 = AtomicU64::new(NOT_TAKEN);
+static UPSCALER_EPOCH: AtomicU64 = AtomicU64::new(0);
 const NOT_TAKEN: u64 = u64::MAX;
 const UPSCALER_SHIFT: u32 = 32;
+
+/// Monotonic counter incremented whenever the active upscaler changes at a
+/// frame reset, so frame generation always resets history across switches.
+pub(crate) fn upscaler_epoch() -> u64 {
+    UPSCALER_EPOCH.load(Relaxed)
+}
 
 /// Why DLSS, FSR and XeSS, by their number less one, cannot answer in this run.
 static MISSING: [OnceLock<String>; 3] = [const { OnceLock::new() }; 3];
@@ -414,6 +421,9 @@ pub fn resetting() {
     }
     if was != asked {
         if was != NOT_TAKEN {
+            if upscaler_of(was) != upscaler_of(asked) {
+                UPSCALER_EPOCH.fetch_add(1, Relaxed);
+            }
             sanitize::clear();
             crate::dlssfg::on_upscaler_switching(upscaler_of(asked) == OWN);
             crate::cardmem::trim::trim_now_for_switch();

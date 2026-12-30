@@ -589,7 +589,10 @@ impl CopyBatch {
             copies.len(),
             |i| copies[i].upload(),
             behind_tiles,
-            || host.copy_list().unwrap_or_else(|| fail(format_args!("no list for the copy queue"))),
+            || host.copy_list().or_else(|| host.copy_list()).unwrap_or_else(|| {
+                let removed = unsafe { host.device.GetDeviceRemovedReason() }.err().map(|e| e.code().0 as u32);
+                fail(format_args!("no list for the copy queue (device_removed={removed:?})"))
+            }),
             |(_, list), i, at, offset, len| {
                 let copy = &copies[i];
                 // SAFETY: the caller keeps both buffers until this submission

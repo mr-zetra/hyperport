@@ -16,6 +16,7 @@ use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 use crate::{config::Config, hardware::Hardware};
 
 pub const DEFAULT_SERVER_URL: &str = "https://hyperport-server.zetrax472.workers.dev";
+#[allow(dead_code)]
 pub const FALLBACK_SERVER_URL: &str = "https://hyperport-server.zetrax472.workers.dev";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

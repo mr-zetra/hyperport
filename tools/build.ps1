@@ -17,14 +17,20 @@ try {
 
     if (-not $env:HYPERPORT_BUILD_ID) {
         $stamp = (Get-Date).ToUniversalTime().ToString('yyyyMMddHHmmss')
-        $env:HYPERPORT_BUILD_ID = "0.6.6-$stamp"
+        $env:HYPERPORT_BUILD_ID = "0.6.7-$stamp"
     }
 
     cargo +1.98.1 test $cargoSyncFlag --target x86_64-pc-windows-msvc -p larp-core -p larp-formats -p larp-gpu -p larp-hle -p larp-ultrawide -p hyperport-runtime
     if ($LASTEXITCODE -ne 0) { throw 'Runtime workspace tests failed' }
 
+    $prevRustFlags = $env:RUSTFLAGS
+    if ($BuildProfile -eq 'release') {
+        $env:RUSTFLAGS = '-C link-arg=/Brepro -C link-arg=/GUARD:CF -C link-arg=/DEBUG:NONE -C target-feature=+crt-static'
+    }
     cargo +1.98.1 build $cargoSyncFlag --target x86_64-pc-windows-msvc --profile $BuildProfile -p hyperport-runtime
-    if ($LASTEXITCODE -ne 0) { throw 'Hyperport.exe build failed' }
+    $buildExit = $LASTEXITCODE
+    $env:RUSTFLAGS = $prevRustFlags
+    if ($buildExit -ne 0) { throw 'Hyperport.exe build failed' }
 
     npm.cmd run build --prefix (Join-Path $root 'launcher')
     if ($LASTEXITCODE -ne 0) { throw 'Launcher frontend build failed' }
@@ -34,8 +40,12 @@ try {
     cargo +1.98.1 test $cargoSyncFlag --target x86_64-pc-windows-msvc --manifest-path (Join-Path $root 'launcher\src-tauri\Cargo.toml')
     if ($LASTEXITCODE -ne 0) { throw 'HyperportLauncher tests failed' }
 
+    $prevRustFlags = $env:RUSTFLAGS
+    $env:RUSTFLAGS = '-C link-arg=/Brepro -C link-arg=/GUARD:CF -C link-arg=/DEBUG:NONE -C target-feature=+crt-static'
     cargo +1.98.1 build $cargoSyncFlag --release --target x86_64-pc-windows-msvc --manifest-path (Join-Path $root 'launcher\src-tauri\Cargo.toml')
-    if ($LASTEXITCODE -ne 0) { throw 'HyperportLauncher.exe build failed' }
+    $launcherExit = $LASTEXITCODE
+    $env:RUSTFLAGS = $prevRustFlags
+    if ($launcherExit -ne 0) { throw 'HyperportLauncher.exe build failed' }
 
     if ($BuildProfile -eq 'release') {
         $dest = Join-Path $root 'dist\Hyperport'

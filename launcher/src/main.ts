@@ -5876,15 +5876,15 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
  * ============================================================================ */
 
 const BUILTIN_WHATS_NEW = {
-  version: '0.6.6',
+  version: '0.6.7',
   launcherNotes: [
-    'Hyperport Reborn v0.6.6 — RDNA3 Queue-Depth Cap, REA-Verified Hardening (/guard:cf + PDB Strip), 4551 Exclusion Copy & Cloud Sync: Hardened tight <= 9 GiB AMD RX 7000 GPUs by capping queued submit-ahead flights under VRAM pressure, enabled Windows Control Flow Guard (/guard:cf) and stripped public CodeView PDB paths (verified with REA audits), confirmed d3dcompiler_47.dll is actively required across 6 GPU helper modules, added 1-click PowerShell exclusion copying for Smart App Control (os error 4551), and updated the Cloudflare Worker to v0.6.6.',
+    'Hyperport Reborn v0.6.7 (New Year Special 2027) — FSR FG Driving Fix, 5-FPS Spill Protection, Arc B580 Copy-Queue Hardening, /DEBUG:NONE Release Hygiene & All Consolidated Reborn Updates: Fixed swapped [far, near] clip planes passed to AMD FidelityFX FSR FG under inverted depth, clamped frame_ms (1-150 ms) and reset history on hitches/upscaler switches, added pre-replace AliasPool VRAM trimming and RAM-scaled DXCache thresholds (20% of RAM, 2-6 GiB) to stop 5-FPS spill collapses, hardened Arc B580 copy-queue retries, and bundled all memory, multi-vendor GPU/CPU, 2x-6x MFG, WebAudio, Console, F3 capture, Mods Manager, and Cloudflare Worker upgrades under v0.6.7.',
   ],
   clientNotes: [
-    'Binary Hardening & RDNA3 Stability: Added vendor::submit_queue_cap() (depth 4 at Tier::Warm+ on <= 9 GiB AMD GPUs), /guard:cf linker hardening (DllCharacteristics 0x4000), and release debug=false / strip="symbols" eliminating embedded PDB path strings.',
+    'Consolidated v0.6.7 Engine & Hardening: Normalized FSR FG clip planes & upscaler_epoch resets, pre-replace AliasPool trimming, RAM-scaled DXCache re-trim thresholds, Arc B580 copy_list retry, RDNA3 early trim & queue cap (4), negative compute PSO cache, DLSS-G 0xbad00001 circuit breaker, /GUARD:CF + release-only /DEBUG:NONE, and quieted GFX10 descriptor skips.',
   ],
   fixes: [
-    'Prevented deep queued mesh/compute flight pileups during 8 GB RX 7600 TDR pressure spikes, cleared REA native.pdb_path exposure on both executables, and streamlined os error 4551 Windows Security exclusion recovery.',
+    'Fixed FSR FG driving disocclusion/ghosting halos across builds, prevented 8 GB/16 GB 5-FPS WDDM spill collapses during live upscaler switches, hardened Arc B580 copy-queue failures, cleared REA native.pdb_path exposure on release builds, and streamlined os error 4551 recovery.',
   ],
   contributors: ['Zetra (mr-zetra) — Creator, Architecture, Integration, Build & Verification'],
 }
@@ -5908,10 +5908,21 @@ interface ReleaseTimelineItem {
 
 const RELEASE_TIMELINE: ReleaseTimelineItem[] = [
   {
+    id: 'v0.6.7',
+    version: '0.6.7',
+    group: '0.6',
+    latest: true,
+    entries: [
+      { area: 'FSR FG Driving & Ghosting Fix', category: 'fixed', text: 'Normalized **`cameraNear < cameraFar`** clip planes for **`ffxDispatchDescFrameGenerationPrepareV2`** under `DEPTH_INVERTED`, clamped **`frame_ms`** (`1-150 ms`), guarded non-finite vectors/jitter/fov, and reset history on hitches and every **`DLSS <-> FSR <-> XeSS <-> TAAU`** switch via **`upscaler_epoch()`**.' },
+      { area: '8 GB / 16 GB 5-FPS Spill-Collapse Protection', category: 'fixed', text: 'Triggers **`trim_now_for_switch()`** before replacement **`AliasPool`** heap allocation when VRAM `>= 85%` or shared memory `>= 256 MiB`, and scales DXCache low-RAM retrims to **`20%` of RAM (`2-6 GiB`)**.' },
+      { area: 'Intel Arc B580 Copy-Queue & `/DEBUG:NONE` Hardening', category: 'improved', text: 'Retries **`copy_list()`** once with `GetDeviceRemovedReason` reporting and passes release-only **`/DEBUG:NONE`** alongside **`/GUARD:CF`** so public zips clear `native.pdb_path` exposure while keeping diagnostics symbols intact.' },
+      { area: 'All Consolidated Hyperport Reborn Features', category: 'new', text: 'Includes RDNA3 early trim & queue cap (`4`), negative compute PSO cache (`0x80070057`), DLSS-G `0xbad00001` circuit breaker, `os error 4551` exclusion copy, `repromote_live_all()` backoff, `MFG-Unlocker v1.8.2`, `2x-6x` MFG, VRR, DXR Tier 1.1 gating, Hybrid P/E scheduling, Royal Emerald UI, 17 WebAudio SFX + auto-ducked ambient music, zero-drop 500-row Console, `F3` overlay screenshots, `.zip` Mods Manager, and Cloudflare Workers + D1 relay.' },
+    ],
+  },
+  {
     id: 'v0.6.6',
     version: '0.6.6',
     group: '0.6',
-    latest: true,
     entries: [
       { area: 'RDNA3 / RX 7600 Queue-Depth Pressure Cap', category: 'fixed', text: 'Added **`vendor::submit_queue_cap()`** capping queued **`submitahead`** flights at **`4`** whenever a tight `<= 9 GiB` AMD GPU enters **`Tier::Warm`** (`>= 80%`), stopping deep mesh/compute pileups before TDR.' },
       { area: 'REA-Verified Binary Hardening (`/guard:cf` & PDB Strip)', category: 'improved', text: 'Enabled **`/GUARD:CF`** and **`debug = false` / `strip = "symbols"`** on both `Hyperport.exe` and `HyperportLauncher.exe`, clearing `native.pdb_path` exposure while verifying zero leaked credentials.' },

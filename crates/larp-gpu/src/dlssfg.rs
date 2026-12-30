@@ -1540,6 +1540,9 @@ struct Presenting {
     /// The next evaluation starts anew: the frame before it was not given
     /// to the feature.
     anew: bool,
+    /// Upscaler epoch last fed to FSR frame generation so switching between
+    /// DLSS, FSR, XeSS, and TAAU always resets optical-flow history.
+    upscaler_epoch: u64,
     failures: u32,
     kept_failures: u32,
 }
@@ -1575,6 +1578,7 @@ impl Presenting {
             cadence: Cadence::default(),
             earlier: None,
             anew: true,
+            upscaler_epoch: 0,
             failures: 0,
             kept_failures: 0,
         })
@@ -2220,6 +2224,7 @@ pub(crate) fn present(
     }
     let Some(step) = step else {
         tracing::trace!("FSR warm-up or discontinuity, presenting real frame");
+        p.anew = true;
         p.cut();
         return false;
     };
@@ -2269,13 +2274,18 @@ pub(crate) fn present(
         give_up(generator, format_args!("no textures for the generated frames"));
         return aside(p, failed);
     };
-    let reset = p.anew || inputs.reset || p.earlier.is_none_or(|b| camera_cut(&b, &view));
+    let upscaler_epoch = crate::dlss::upscaler_epoch();
+    let frame_ms = step.as_secs_f32() * 1000.0;
+    let reset = p.anew
+        || inputs.reset
+        || p.upscaler_epoch != upscaler_epoch
+        || frame_ms > 120.0
+        || p.earlier.is_none_or(|b| camera_cut(&b, &view));
     let mut feature = p.feature.clone().filter(|f| f.made_for == wanted);
     let mut made = None;
     // Why the generation failed, if it did.
     let mut failure: Option<String> = None;
     let swap_chain = p.swap_chain.as_raw();
-    let frame_ms = step.as_secs_f32() * 1000.0;
     let ran = p.run(host, |list| {
         if feature.is_none() {
             made = Some(make_feature(wanted).map(Arc::new));
@@ -2335,7 +2345,7 @@ pub(crate) fn present(
                     render: inputs.render,
                     jitter: inputs.jitter,
                     vectors_scale: inputs.vectors_scale,
-                    planes: inputs.planes,
+                    planes: [view.near, view.far],
                     fov: inputs.fov,
                     frame_ms,
                     reset,
@@ -2398,6 +2408,7 @@ pub(crate) fn present(
     RESERVED_EACH.store(each, Relaxed);
     p.failures = 0;
     p.anew = false;
+    p.upscaler_epoch = upscaler_epoch;
     p.earlier = Some(view);
     RESETS.fetch_add(u64::from(reset), Relaxed);
     GENERATED[generator.index()].fetch_add(u64::from(each), Relaxed);
@@ -2548,6 +2559,12 @@ pub(crate) fn on_upscaler_switching(to_native: bool) {
             clean_idle_inputs();
         }
         return;
+    }
+    if !to_native {
+        if let Some(p) = held(&PRESENTING).as_mut() {
+            p.anew = true;
+            p.earlier = None;
+        }
     }
     let tight = crate::cardmem::shared_used() >= (256 << 20)
         || crate::cardmem::figures().is_some_and(|f| f.over_target());

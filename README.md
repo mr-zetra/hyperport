@@ -4,7 +4,7 @@
   <img src="assets/logo-nobg.png" alt="Hyperport Reborn Emblem" width="168" height="168" />
 </p>
 
-# HYPERPORT REBORN — v0.6.6
+# HYPERPORT REBORN — v0.6.7
 
 **Universal Windows x64 DirectX 12 Compatibility Runtime, Desktop Command Workstation & $0 Serverless Cloud Telemetry**
 
@@ -35,35 +35,19 @@ Your original game installation remains **100% read-only** while translated DXIL
 
 <img src="assets/emerald-divider.svg" alt="" width="100%" />
 
-### What's New in v0.6.6 — Hyperport Reborn
+### What's New in v0.6.7 — Hyperport Reborn (New Year Special 2027)
 
-- **RDNA3 / RX 7600 Queue-Depth Pressure Cap (`vendor.rs`, `submitahead.rs`)**: Caps queued `submitahead` flights at `4` when tight `<= 9 GiB` AMD GPUs reach `Tier::Warm` (`>= 80%` VRAM) so slow mesh/compute batches cannot pile up into TDR hangs.
-- **REA-Verified Binary Hardening (`.cargo/config.toml`, `Cargo.toml`)**: Enabled Windows Control Flow Guard (`/GUARD:CF`) and stripped public CodeView PDB paths (`debug = false`, `strip = "symbols"`) from both release executables (diagnostics profile retains full symbols).
-- **1-Click `os error 4551` Exclusion Recovery (`launcher/src/main.ts`)**: Added a **Copy Exclusion Command** button directly on Windows App Control notices to copy the exact `Add-MpPreference -ExclusionPath` PowerShell command.
+- **FSR Frame Generation Driving & Ghosting Fix (`fsrfg.rs`, `dlssfg.rs`, `dlss.rs`)**: Normalized `cameraNear < cameraFar` clip planes passed to AMD FidelityFX `ffxDispatchDescFrameGenerationPrepareV2` (fixing the swapped `[far, near]` bug under `DEPTH_INVERTED` that caused checkerboard/ghosting artifacts while driving across builds), clamped & sanitized `frame_ms` (`1.0..=150.0` ms), guarded non-finite `vectors_scale` / `jitter` / `fov`, and reset optical-flow history after `> 100–120 ms` hitches and live `DLSS ↔ FSR ↔ XeSS ↔ TAAU` upscaler switches via `upscaler_epoch()`. Added `LARP_FSR_FG_SWAP_PLANES=1` diagnostic toggle.
+- **8 GB / 16 GB 5-FPS Spill-Collapse Protection (`poolheap.rs`, `drivercache.rs`)**: Triggered pre-allocation `trim_now_for_switch()` before `replacing = true` `AliasPool` rebuilds whenever VRAM exceeds `85%` of budget or WDDM shared memory exceeds `256 MiB`, and scaled DXCache low-RAM re-trim thresholds to `20%` of physical RAM (`2..=6 GiB`) so 16 GB PCs reclaim mapped shader views before free RAM drops below `500 MB`.
+- **Intel Arc B580 Copy-Queue Hardening (`host.rs`)**: Retries `copy_list()` once and reports exact `GetDeviceRemovedReason` status if allocation fails under heavy submissions.
+- **Release-Only `/DEBUG:NONE` Hardening (`tools/build.ps1`)**: Strips CodeView `native.pdb_path` strings from public release builds while preserving `/GUARD:CF`, `+crt-static`, and full `debug = 2` symbols in `[profile.diagnostics]`.
+- **All Consolidated Hyperport Reborn Features (v0.6.7)**: Early `Tier::Warm` (`>= 80%`) cold-mip evacuation & `submitahead` queue cap (`4`) on tight `<= 9 GiB` AMD GPUs; bounded 4,096-entry negative compute PSO cache (`0x80070057`); DLSS-G `0xbad00001` 5-failure / 15s circuit breaker; `os error 4551` 1-click PowerShell exclusion copy; per-launch `crashes.log` rotation & preserved `sessionPeakUsedMb`/`sessionMaxPressureLevel`; lazy commit pressure tiers (`Normal → Tight → Critical`); drained-queue `repromote_live_all()` with `15s → 30s → 60s → 120s` backoff; `3 GiB+` spill protection (4–16+ GB GPUs); `16 MiB / 8 ms` low-RAM `ramtrim`; `8s` DXCache retrims & RAM-scaled margins (`1/2/3 GiB`); native `TAAU` switch fix & unified **`MFG-Unlocker v1.8.2`**; `2×–6×` MFG (`DLSS-G`/`FSR`/`XeSS-FG`) & VRR (`vrr_mode`); DXR Tier 1.1 gating & multi-vendor NVIDIA/AMD/Intel parity (`FSR 4`, Arc atomic64); Hybrid P/E CPU scheduling, `vehlock` + `vehfree`, WDDM batching, and submit-ahead; quieted GFX10 descriptor-as-data skips; Royal Emerald & Obsidian Launcher/Portal UI (`logo-nobg.png` & `logo-bg.png`); 17 procedural WebAudio SFX voices + auto-ducked ambient music (`Emerald`/`Obsidian`/`Pulse`); zero-drop 500-row streaming Console; `F3` overlay screenshots; `.zip` / `MenyooDX12.dll` / load-ordered Mods Manager; and $0 Cloudflare Workers + D1 SQLite relay with crash-signature clustering & GitHub `HEAD` rate-limit fallback.
 
-### Highlights Included from Recent Updates
-
-- **Early 8 GB AMD / RX 7600 VRAM Relief (`cardmem/trim.rs`)**: Evacuates cold mips at `Tier::Warm` (`>= 80%`) on `<= 9 GiB` AMD GPUs ahead of WDDM spillover to keep cards below `103%` saturation.
-- **Negative Compute PSO Cache (`pipeline/host.rs`)**: Caches permanently refused `0x80070057` (`E_INVALIDARG`) compute PSOs (up to 4,096 entries) so GTX 1660 Ti / Turing GPUs skip driver retries in `< 1 µs`.
-- **DLSS-G `0xbad00001` Circuit Breaker (`streamline.rs`, `dlssfg.rs`)**: Trips after 5 evaluate failures within 15s, cleanly disabling DLSS-G and freeing VRAM instead of looping indefinitely.
-- **Clean Session Telemetry & RAM-Scaled DXCache (`process.rs`, `vram.rs`, `cardmem/observed.rs`, `drivercache.rs`)**: Rotates `crashes.log` per play launch, preserves `sessionPeakUsedMb` / `sessionMaxPressureLevel` across upscaler switches, and scales DXCache RAM margins (`1 / 2 / 3 GiB`) by system RAM.
-- **Auto-Ducked Ambient Music & Cloud Crash Grouping (`audio.ts`, `worker.js`)**: Smoothly ducks Launcher music during gameplay and adds `Top Crash Signatures (24h)` clustering to the Cloudflare Worker private monitor.
-
-### Included Hyperport Reborn Core Features
-
-- **Core Runtime, Memory & VRAM Recovery**: Lazy virtual-memory commit pressure handling (`Normal → Tight → Critical`), full-pool WDDM shared-VRAM recovery (`repromote_live_all()` with `15s → 30s → 60s → 120s` exponential backoff), `3 GiB+` spill protection covering 4–16+ GB GPUs, `16 MiB / 8 ms` low-RAM `ramtrim` slices, faster `8s` `drivercache` pressure retrims, and XeSS pre-switch cache trimming.
-- **Native Switching, Upscalers & Frame Generation (`2×–6×` MFG)**: Eliminated the native `TAAU` switch lockup when leaving `DLSS`/`FSR`/`XeSS`, freed idle FG buffers during transitions, unified **`MFG-Unlocker v1.8.2`** (SHA-256 verified), skipped redundant `slDLSSGSetOptions(Off)` calls on already-off states, rate-limited Streamline `0xbad00001` / `manageVRAM` bursts, validated `HUDLessColor` dimensions, and refined `PresentQueue` + smooth frame pacing & VRR (`vrr_mode`).
-- **100% Hardware Fidelity & Multi-Vendor GPU/CPU Support**: Full Series X visual fidelity with native mip LOD clarity, fair VRAM-based GPU ranking, DXR Tier 1.1 gating for GTX 10/16 & RX 5000 (`0x80070057` fix), multi-vendor tuning across NVIDIA (GTX 900–RTX 50), AMD Radeon (Polaris/Vega/RDNA 1–4 + `FSR 4`), and Intel (Arc/Iris Xe/UHD), plus Hybrid P/E CPU scheduling, `vehlock` + `vehfree`, WDDM batching, and submit-ahead.
-- **Quiet Diagnostics, Stability & Clean Telemetry**: Fixed the `inline_v2` legacy pipeline fingerprint test, demoted known optional GFX10 `a descriptor read only as data` compute skips to `DEBUG`, coalesced streaming `title memory by address` uncopied-page fault warnings (1st at `WARN`, repeats summarized at `DEBUG`), eliminated stale `shader-prepare` telemetry carry-over, and fixed Tauri `fps1Low` (`onePercentLow`) and true session-mean `fpsAvg` reporting.
-- **Official Reborn UI, Studio WebAudio & Branding**: Redesigned Launcher and web portal in **Royal Emerald & Obsidian** clay/glass styling using unified true-alpha **`logo-nobg.png`** & **`logo-bg.png`** assets, upgraded procedural WebAudio with **17 distinct SFX voices**, dual independent SFX/Music volume controls, and **Emerald / Obsidian / Pulse** ambient presets, plus actionable `os error 4551` & `0x887A0004` diagnostics.
-- **Zero-Drop Console, F3 Screenshots & Expanded Mods Manager**: Eliminated early log truncation with a smooth 500-row streaming Console (`Top (#1)` / `Earlier` / `Newer` / `Latest`), added `WM_KEYDOWN` `F3` overlay screenshots with 5 s readback timeout, fixed Alt-Tab / `DXGI_STATUS_OCCLUDED` behavior, and added `.zip` mod extraction, automatic proxy `dxgi.dll` → `MenyooDX12.dll` handling, `.hyperport-mod-order.json` load ordering, conflict detection, and drag-and-drop installs.
-- **Cloudflare Workers + D1 Backend & Mirror Reliability**: Global HTTPS Cloudflare Workers + D1 SQLite relay featuring `DB.batch()` queries, 10s edge stats caching, 5-minute D1-backed release caching with GitHub HTML `HEAD` rate-limit fallback (eliminating false `GitHub: DOWN` monitor status), HTTP `429 Retry-After` retries, automatic multipart Discord ZIP diagnostics, and clean source/DMCA hygiene.
-
-img src="assets/emerald-divider.svg" alt="" width="100%" />
+<img src="assets/emerald-divider.svg" alt="" width="100%" />
 
 ## Supported Hardware & Features
 
-| Component | Support in Hyperport Reborn v0.6.6 |
+| Component | Support in Hyperport Reborn v0.6.7 |
 | --- | --- |
 | **CPUs** | **Intel** & **AMD** x64 (`SSE4.2`, `AVX`, `AVX2`, `FMA`, `BMI1`, `BMI2`, Hybrid P/E topology scheduling, `vehlock` + `vehfree`, WDDM batching & submit-ahead) |
 | **GPUs** | **NVIDIA** (GTX 900/10/16 & RTX 20/30/40/50 + NVAPI CVV), **AMD Radeon** (Polaris, Vega & RDNA 1–4 + `FSR 4` model select), & **Intel Arc / Iris Xe / UHD** (`Arc` atomic64 + DXR Tier 1.1 gating) |

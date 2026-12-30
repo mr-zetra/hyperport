@@ -1467,6 +1467,15 @@ fn try_layout(
             return Err(Why::NoHeap);
         }
     }
+    if replacing {
+        let shared = crate::cardmem::shared_used();
+        let tight = shared >= (256 << 20)
+            || crate::cardmem::figures().is_some_and(|f| f.budget > 0 && f.used.saturating_mul(100) >= f.budget.saturating_mul(85));
+        if tight {
+            crate::cardmem::trim::trim_now_for_switch();
+            crate::cardmem::trim::wake();
+        }
+    }
     let mut heaps: Vec<ID3D12Heap> = Vec::new();
     let mut held = 0u64;
     for (n, there) in placed.iter().enumerate() {

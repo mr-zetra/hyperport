@@ -4,6 +4,16 @@ All notable changes to **Hyperport** are documented below. Full per-version note
 
 ---
 
+## v0.6.7 — New Year Special 2027 (All Consolidated Updates & Fixes)
+
+- **FSR Frame Generation Driving & Ghosting Fix (`fsrfg.rs`, `dlssfg.rs`, `dlss.rs`)**: Normalized `cameraNear < cameraFar` clip planes passed to `ffxDispatchDescFrameGenerationPrepareV2` (fixing the swapped `[far, near]` bug under `DEPTH_INVERTED`), clamped `frame_ms` (`1.0..=150.0` ms), guarded non-finite `vectors_scale` / `jitter` / `fov`, reset optical-flow history after `> 100–120 ms` hitches and across every live `DLSS ↔ FSR ↔ XeSS ↔ TAAU` upscaler switch via `upscaler_epoch()`, and added `LARP_FSR_FG_SWAP_PLANES=1`.
+- **8 GB / 16 GB 5-FPS Spill-Collapse Protection (`poolheap.rs`, `drivercache.rs`)**: Triggered `trim_now_for_switch()` before `replacing = true` `AliasPool` rebuilds whenever VRAM exceeds `85%` of budget or shared memory exceeds `256 MiB`, and scaled DXCache low-RAM re-trim thresholds to `20%` of physical RAM (`2..=6 GiB`) so 16 GB PCs reclaim mapped shader views before free memory collapses.
+- **Intel Arc B580 Copy-Queue Hardening (`host.rs`)**: Added one retry of `copy_list()` before fatal abort and logged `GetDeviceRemovedReason` status.
+- **Release-Only `/DEBUG:NONE` Hardening (`tools/build.ps1`)**: Passes `/DEBUG:NONE` alongside `/Brepro`, `/GUARD:CF`, and `+crt-static` exclusively for release builds to clear bare CodeView PDB paths in REA audits while preserving `debug = 2` in `[profile.diagnostics]`.
+- **Consolidated `v0.6.7` Highlights (Everything Shipped & Hardened Together)**: RDNA3 `<= 9 GiB` AMD early `Tier::Warm` VRAM trim & `submitahead` queue cap (`4`), bounded 4,096-entry negative compute PSO cache (`0x80070057`), DLSS-G `0xbad00001` 5-failure / 15s circuit breaker, per-launch `crashes.log` rotation, preserved `sessionPeakUsedMb`/`sessionMaxPressureLevel`, RAM-scaled DXCache margins (`1/2/3 GiB`), `os error 4551` 1-click PowerShell exclusion copy, lazy commit pressure tiers, `repromote_live_all()` exponential backoff, `16 MiB / 8 ms` `ramtrim`, `MFG-Unlocker v1.8.2`, `2×–6×` MFG & VRR, DXR Tier 1.1 gating, Hybrid P/E scheduling, `vehlock`+`vehfree`, quieted GFX10 descriptor-as-data skips, Royal Emerald & Obsidian Launcher/Portal UI, 17 procedural WebAudio SFX voices + auto-ducked ambient music, zero-drop 500-row streaming Console, `F3` overlay screenshots, `.zip`/load-ordered Mods Manager, and Cloudflare Workers + D1 SQLite relay with crash-signature clustering and GitHub `HEAD` rate-limit fallback.
+
+---
+
 ## v0.6.6 — RDNA3 Flight Cap, REA-Verified Hardening (`/guard:cf` & PDB Strip) & `4551` Helper
 
 - **RDNA3 / `<= 9 GiB` AMD Submit-Queue Depth Cap (`vendor.rs`, `cardmem/trim.rs`, `submitahead.rs`)**: Added `vendor::submit_queue_cap()` capping queued `submitahead` batches at `4` whenever tight `<= 9 GiB` AMD GPUs reach `Tier::Warm` (`>= 80%` VRAM), preventing deep mesh/compute flight pileups into 8–9 s TDR hangs (`57c7a83f`).

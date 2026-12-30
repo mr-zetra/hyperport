@@ -247,6 +247,46 @@ fn unfit_frame(
     None
 }
 
+fn swap_planes_override() -> bool {
+    static SWAP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *SWAP.get_or_init(|| {
+        std::env::var("LARP_FSR_FG_SWAP_PLANES")
+            .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"))
+    })
+}
+
+/// Ensures `cameraNear < cameraFar` and both planes are finite positives for
+/// AMD FidelityFX `ffxDispatchDescFrameGenerationPrepareV2`. The title swaps
+/// these two values when inverted depth is active, which otherwise flips
+/// FSR optical-flow depth reconstruction and creates driving ghosting halos.
+fn normalize_planes(planes: [f32; 2], swap_override: bool) -> [f32; 2] {
+    let [a, b] = planes;
+    if !(a.is_finite() && b.is_finite() && a > 0.0 && b > 0.0) {
+        return [0.1, 10_000.0];
+    }
+    let (near, far) = (a.min(b), a.max(b));
+    let far = if far > near { far } else { near + 1.0 };
+    if swap_override { [far, near] } else { [near, far] }
+}
+
+/// Clamps frame delta milliseconds to a safe range so hitches or NaN values
+/// never blow up FSR optical-flow displacement estimation.
+fn sanitize_frame_ms(frame_ms: f32) -> f32 {
+    if !frame_ms.is_finite() || frame_ms <= 0.0 {
+        33.3
+    } else {
+        frame_ms.clamp(1.0, 150.0)
+    }
+}
+
+fn sanitize_vectors_scale(scale: [f32; 2]) -> [f32; 2] {
+    scale.map(|v| if !v.is_finite() || v == 0.0 { 1.0 } else { v })
+}
+
+fn sanitize_jitter(jitter: [f32; 2]) -> [f32; 2] {
+    jitter.map(|v| if v.is_finite() { v } else { 0.0 })
+}
+
 /// The width and height of a texture.
 fn dims(texture: &ID3D12Resource) -> [u32; 2] {
     // SAFETY: a live resource.
@@ -399,19 +439,20 @@ impl Context {
         if result != OK {
             return Err(format!("configuring returned FidelityFX {result}"));
         }
+        let [near, far] = normalize_planes(f.planes, swap_planes_override());
         let prepare = Prepare {
             header: Header::new(ffx::DISPATCH_FRAMEGENERATION_PREPARE_V2),
             frame,
             flags: NO_SWAP_CHAIN,
             list: list.as_raw(),
             render: f.render,
-            jitter: f.jitter,
-            vectors_scale: f.vectors_scale.map(|v| if v == 0.0 { 1.0 } else { v }),
-            frame_ms: f.frame_ms,
+            jitter: sanitize_jitter(f.jitter),
+            vectors_scale: sanitize_vectors_scale(f.vectors_scale),
+            frame_ms: sanitize_frame_ms(f.frame_ms),
             reset: f.reset,
-            near: f.planes[0],
-            far: f.planes[1],
-            fov: f.fov,
+            near,
+            far,
+            fov: if f.fov.is_finite() && f.fov > 0.01 && f.fov < 3.1 { f.fov } else { 1.0 },
             // As AMD's sample: the runtime's own unit.
             meters: 0.0,
             depth: ffx::resource(f.depth, ffx::STATE_COMPUTE_READ),
@@ -452,7 +493,28 @@ impl Context {
 
 #[cfg(test)]
 mod tests {
-    use super::{unfit_context, unfit_frame};
+    use super::{normalize_planes, sanitize_frame_ms, sanitize_jitter, sanitize_vectors_scale, unfit_context, unfit_frame};
+
+    #[test]
+    fn normalizes_inverted_depth_planes_for_fsr() {
+        assert_eq!(normalize_planes([10_000.0, 0.1], false), [0.1, 10_000.0]);
+        assert_eq!(normalize_planes([0.1, 10_000.0], false), [0.1, 10_000.0]);
+        assert_eq!(normalize_planes([0.1, 10_000.0], true), [10_000.0, 0.1]);
+        assert_eq!(normalize_planes([f32::NAN, -1.0], false), [0.1, 10_000.0]);
+        assert_eq!(normalize_planes([5.0, 5.0], false), [5.0, 6.0]);
+    }
+
+    #[test]
+    fn clamps_frame_ms_and_guards_non_finite_inputs() {
+        assert_eq!(sanitize_frame_ms(f32::NAN), 33.3);
+        assert_eq!(sanitize_frame_ms(0.0), 33.3);
+        assert_eq!(sanitize_frame_ms(0.25), 1.0);
+        assert_eq!(sanitize_frame_ms(536.1), 150.0);
+        assert_eq!(sanitize_frame_ms(33.3), 33.3);
+        assert_eq!(sanitize_vectors_scale([0.0, f32::INFINITY]), [1.0, 1.0]);
+        assert_eq!(sanitize_vectors_scale([1280.0, -720.0]), [1280.0, -720.0]);
+        assert_eq!(sanitize_jitter([f32::NAN, 0.25]), [0.0, 0.25]);
+    }
 
     #[test]
     fn a_context_is_asked_only_for_sizes_and_a_format_it_can_take() {
