@@ -1,11 +1,7 @@
 <div align="center">
 
-<img src="assets/logo-banner.png" alt="Hyperport Reborn v0.6.2 Official Banner" width="100%" />
-
-<br />
-
 <p align="center">
-  <img src="assets/logo-nobg.png" alt="Hyperport Reborn Emblem" width="152" height="152" />
+  <img src="assets/logo-nobg.png" alt="Hyperport Reborn Emblem" width="168" height="168" />
 </p>
 
 # HYPERPORT REBORN — v0.6.2
