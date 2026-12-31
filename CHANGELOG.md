@@ -4,6 +4,16 @@ All notable changes to **Hyperport** are documented below. Full per-version note
 
 ---
 
+## [v0.7.3](docs/releases/v0.7.3.md) — New Year Special 2027 (DXCache Backoff, 8 GB NR Guard, 3-Engine MV Sanitizer & `v0.1.0`–`v0.7.3` History)
+
+- **DXCache Adaptive Retrim Backoff (`crates/larp-gpu/src/drivercache.rs`)**: Fixed the `493–1,212 ms` every-8 s zero-new-view retrim storm seen on `10,240 MB` mapped caches in the `17:16` `v0.7.2` RTX 5060 playtest (`8 s → 20 s → 45 s → 90 s → 120 s` exponential backoff, `≥ 60 s` immediately after slow empty passes `≥ 150 ms`, resets on new views or RAM recovery).
+- **8 GB Neural Rendering Admission Guard (`crates/larp-gpu/src/dlss/nr.rs`)**: Added `fits_live_feature_budget()` + deterministic `memory_blocked_for()` reserving estimated NGX feature memory (`~420 MB` at `1080p`) alongside `base_bytes` and blocking activation at `≥ 512 MiB` shared spill on `≤ 10 GiB` GPUs.
+- **Compact Tight-Switch Layout & Verified Spill Recovery (`poolheap.rs`, `residency_priority.rs`)**: Lowered `skip_whole_isolation_on_tight_switch` from `92%` / `512 MiB` shared to `82%` / `256 MiB` shared (stops `7,221 / 6,906 MB` double-buffer spikes during `DLSS ↔ FSR ↔ XeSS` switches) and verified `fence.GetCompletedValue() >= 1` after `EnqueueMakeResident`.
+- **3-Engine GPU Anti-Ghosting Parity (`dlssfg.rs`, `xefg.rs`)**: Wired the shared GPU `NaN`/`Inf`/velocity-spike/letterbox motion-vector sanitizer into Intel **`XeSS-FG`** (`xefg::tag`) ahead of `RES_MOTION_VECTOR` tagging matching **DLSS-G** and **FSR-FG**.
+- **Overlay VRAM Clarity, Theme Sync & Launcher Architecture Badge (`larp-overlay`, `hardware.rs`, `main.ts`)**: Unified F9/F10 VRAM bars against DXGI budget with explicit `(target X.X)` labels, synced `Theme::ZETRA_GREEN` exactly to `launcher/src/style.css` (`#040706` / `#18b064` / `#26c473`), surfaced **`Windows x64` / `ARM64 (Experimental)` / `Linux / Proton (Experimental)`** in the Play hardware strip, expanded `RELEASE_TIMELINE` to **42 unique entries (`v0.1.0` → `v0.7.3`)** with **11 mojibake lines repaired**, scrubbed legacy `plugged.host` placeholders from `hyperport-server/.env.example`, and deployed live Cloudflare Worker **`v0.7.3`**.
+
+---
+
 ## v0.7.2 — New Year Special 2027 (Anti-Ghosting, Experimental Matrix & Full History)
 
 - **Universal Anti-Ghosting & FSR-FG Driving Fix (`dlssfg.rs`, `fsrfg.rs`, `xefg.rs`)**: Upgraded the existing GPU compute pass inside `dlssfg.rs` (zero extra barriers or passes) with full-frame `NaN` / `Inf` / `> 4096` velocity-spike motion-vector sanitization across **DLSS-G & FSR-FG**, sanitized DLSS-G `jitter`/`mvec_scale` and XeSS-FG `jitter`/`vectors_scale`/`frame_render_time` (`1.0..=150.0` ms) with `upscaler_epoch()` history resets, and wired the opt-in 3-part-synced Experimental **`fg_artifact_guards`** setting (`balanced` default / `off` / `strict`, `LARP_FG_ARTIFACT_GUARDS`) tightening hitch resets (`80 ms` balanced / `55 ms` strict), driving `camera_cut` bounds, and automatic letterbox MV zeroing under `strict`.

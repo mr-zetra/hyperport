@@ -4,7 +4,7 @@
   <img src="assets/logo-nobg.png" alt="Hyperport Reborn Emblem" width="168" height="168" />
 </p>
 
-# HYPERPORT REBORN — v0.7.2
+# HYPERPORT REBORN — v0.7.3
 
 **Universal Windows x64 DirectX 12 Compatibility Runtime, Desktop Command Workstation & $0 Serverless Cloud Telemetry**
 
@@ -35,18 +35,19 @@ Your original game installation remains **100% read-only** while translated DXIL
 
 <img src="assets/emerald-divider.svg" alt="" width="100%" />
 
-### What's New in v0.7.2 — Hyperport Reborn (New Year Special 2027)
+### What's New in v0.7.3 — Hyperport Reborn (New Year Special 2027)
 
-- **Universal Anti-Ghosting & FSR-FG Driving Fix (`dlssfg.rs`, `xefg.rs`, `fg_artifact_guards`)**: Full-frame `NaN`/`Inf`/`> 4096` velocity-spike MV sanitization inside the existing GPU compute pass (zero extra barriers), DLSS-G & XeSS-FG finite/epoch/hitch parity, and 3-part-synced Experimental **`fg_artifact_guards`** (`balanced` default / `off` / `strict` + 12 locales).
-- **Grand Experimental Platform Matrix (`docs/PLATFORM_SUPPORT.md`)**: Tier-1 **Windows `x64`** hardened builds, **EXPERIMENTAL** **Linux (Proton/Wine/VKD3D-Proton)** launcher (`scripts/launch-linux-experimental.sh`), **EXPERIMENTAL** **Windows `ARM64` (WoA/Prism)** guidance, and honest `x86` 32-bit `4 GiB` VA explanation.
-- **Full Historical What's New Timeline Preserved**: Keeps **every release entry from `v0.4.8` through `v0.7.2`** browsable inside the Launcher alongside the consolidated `v0.7.2` overview.
-- **All `v0.7.1` Memory, Safety & `15×` Leaner Cloudflare D1 Upgrades**: Early `Tier::Warm` cold-mip trimming across **all `<= 9 GiB` GPUs**, `1.5 GiB` RAM hysteresis, Anti-Lag 2 `GetModuleHandleExW` ownership guard, `fp8_wmma_allowed` spoof guard, opt-in **`rt_safe_opaque`**, per-session `launcher.log` rotation, stale `vram-observed.json` cleanup, accurate `Avg FPS` Frame Time, diff-gated `saveConfig()`, single canonical logo cleanup, and migration `0003` + `120 s` upsert coalescing + `90 s` heartbeats + per-instance crash dedup.
+- **DXCache Adaptive Retrim Backoff (`drivercache.rs`)**: Eliminated the `493–1,212 ms` every-8 s zero-new-view retrim storm seen on `10,240 MB` mapped caches in the `17:16` `v0.7.2` RTX 5060 playtest (`8 s → 20 s → 45 s → 90 s → 120 s` exponential backoff, `≥ 60 s` immediately after slow empty passes, resets on new views or RAM recovery).
+- **8 GB Neural Rendering Admission Guard (`dlss/nr.rs`)**: Added `fits_live_feature_budget()` reserving estimated NGX feature memory (`~420 MB` at `1080p`) alongside `base_bytes` and blocking activation at `≥ 512 MiB` shared spill on `≤ 10 GiB` GPUs so NR `100%` cannot drop 8 GB cards to `2.9–5.8 FPS`.
+- **Compact Tight-Switch Layout & Verified Spill Recovery (`poolheap.rs`, `residency_priority.rs`)**: Lowered `skip_whole_isolation_on_tight_switch` from `92%` / `512 MiB` shared to `82%` / `256 MiB` shared (stops `7,221 / 6,906 MB` double-buffer spikes during `DLSS ↔ FSR ↔ XeSS` switches) and verified `fence.GetCompletedValue() >= 1` after `EnqueueMakeResident`.
+- **3-Engine GPU Anti-Ghosting Parity (`dlssfg.rs`, `xefg.rs`)**: Wired the shared GPU `NaN`/`Inf`/velocity-spike/letterbox motion-vector sanitizer into Intel **`XeSS-FG`** (`xefg::tag`) matching **DLSS-G** and **FSR-FG**, unified F9/F10 VRAM bars against DXGI budget with explicit `(target X.X)` labels, and synced `Theme::ZETRA_GREEN` exactly with `launcher/src/style.css`.
+- **Launcher Architecture Badge, Full `v0.1.0` → `v0.7.3` History & Consolidated Foundation**: Surfaces **`Windows x64` / `ARM64 (Experimental)` / `Linux / Proton (Experimental)`** in the Play hardware strip, preserves **42 unique release entries (`v0.1.0` → `v0.7.3`)** inside the Launcher **What's New** workstation alongside [`docs/PLATFORM_SUPPORT.md`](docs/PLATFORM_SUPPORT.md) and [`scripts/launch-linux-experimental.sh`](scripts/launch-linux-experimental.sh), and carries forward all `v0.1.0`–`v0.7.2` engine, memory, hardening, WebAudio, and `15×` leaner Cloudflare D1 upgrades.
 
 <img src="assets/emerald-divider.svg" alt="" width="100%" />
 
 ## Supported Hardware & Features
 
-| Component | Support in Hyperport Reborn v0.7.2 |
+| Component | Support in Hyperport Reborn v0.7.3 |
 | --- | --- |
 | **CPUs** | **Intel** & **AMD** x64 (`SSE4.2`, `AVX`, `AVX2`, `FMA`, `BMI1`, `BMI2`, Hybrid P/E topology scheduling, `vehlock` + `vehfree`, WDDM batching & submit-ahead) |
 | **GPUs** | **NVIDIA** (GTX 900/10/16 & RTX 20/30/40/50 + NVAPI CVV), **AMD Radeon** (Polaris, Vega & RDNA 1–4 + `FSR 4` model select), & **Intel Arc / Iris Xe / UHD** (`Arc` atomic64 + DXR Tier 1.1 gating) |
