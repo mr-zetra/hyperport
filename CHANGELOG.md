@@ -4,6 +4,15 @@ All notable changes to **Hyperport** are documented below. Full per-version note
 
 ---
 
+## v0.6.8 — New Year Special 2027 (All Consolidated Updates & Fixes)
+
+- **Widened DLSS-G `0xbad00001` Circuit Breaker (`streamline.rs`)**: Expanded the 5-failure trip window from **`15 s` → `30 s`** to catch real `16.5 s`-spaced RTX 3060 / driver `621.47` evaluate failure bursts seen in report `1279bfa3` (`167` errors on `4x` DLSS-G MFG).
+- **Clean `shader-prepare` Telemetry (`launcher/src-tauri/src/server_sync.rs`)**: Stopped attaching stale prior-play `vram-observed.json` files to `shader-prepare` diagnostic ZIPs (eliminating `91,800`-sample carry-over seen in `b019d373`).
+- **Cloudflare Worker D1 Quota & `500` Error-Shield (`hyperport-server`)**: Fixed the `580` HTTP `500` uncaught-exception spike (`02:00–05:30 AM IST` → `0%` at `00:00 UTC` D1 quota reset) with shared Edge Cache (`caches.default`: 5 min releases / 60 s stats), release-fingerprint change detection skipping redundant `main_releases` D1 writes, `4 s` upstream fetch timeouts, `3 min` admin-embed throttling, `60 min` pruning, and graceful D1/top-level `try/catch` fallback (Discord ZIP delivery preserved during D1 errors).
+- **All Consolidated `v0.6.8` Highlights**: FSR FG normalized `cameraNear < cameraFar` clip planes + `frame_ms` clamp (`1.0..=150.0` ms) + hitch/`upscaler_epoch` resets + non-finite guards (`LARP_FSR_FG_SWAP_PLANES=1`); pre-replace `AliasPool` `trim_now_for_switch()` (`>= 85%` VRAM or `>= 256 MiB` shared) & RAM-scaled DXCache low-RAM re-trim (`20%` RAM, `2..=6 GiB`); Arc B580 `copy_list()` retry + `GetDeviceRemovedReason` reporting; release-only `/DEBUG:NONE` + `/GUARD:CF` hardening (`0` REA exposures); RDNA3 `<= 9 GiB` AMD early `Tier::Warm` trim & `submitahead` queue cap (`4`); bounded 4,096-entry negative compute PSO cache (`0x80070057`); `os error 4551` 1-click PowerShell exclusion copy; per-launch `crashes.log` rotation & preserved `sessionPeakUsedMb`/`sessionMaxPressureLevel`; lazy commit pressure tiers, `repromote_live_all()` exponential backoff, `16 MiB / 8 ms` `ramtrim`, `MFG-Unlocker v1.8.2`, `2×–6×` MFG & VRR, DXR Tier 1.1 gating, Hybrid P/E scheduling, `vehlock`+`vehfree`, quieted GFX10 descriptor-as-data skips, Royal Emerald & Obsidian Launcher/Portal UI, 17 procedural WebAudio SFX voices + auto-ducked ambient music, zero-drop 500-row streaming Console, `F3` overlay screenshots, `.zip`/load-ordered Mods Manager, and Cloudflare Workers + D1 SQLite relay with crash-signature clustering and GitHub `HEAD` rate-limit fallback.
+
+---
+
 ## v0.6.7 — New Year Special 2027 (All Consolidated Updates & Fixes)
 
 - **FSR Frame Generation Driving & Ghosting Fix (`fsrfg.rs`, `dlssfg.rs`, `dlss.rs`)**: Normalized `cameraNear < cameraFar` clip planes passed to `ffxDispatchDescFrameGenerationPrepareV2` (fixing the swapped `[far, near]` bug under `DEPTH_INVERTED`), clamped `frame_ms` (`1.0..=150.0` ms), guarded non-finite `vectors_scale` / `jitter` / `fov`, reset optical-flow history after `> 100–120 ms` hitches and across every live `DLSS ↔ FSR ↔ XeSS ↔ TAAU` upscaler switch via `upscaler_epoch()`, and added `LARP_FSR_FG_SWAP_PLANES=1`.

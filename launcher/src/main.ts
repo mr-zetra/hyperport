@@ -5876,15 +5876,15 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
  * ============================================================================ */
 
 const BUILTIN_WHATS_NEW = {
-  version: '0.6.7',
+  version: '0.6.8',
   launcherNotes: [
-    'Hyperport Reborn v0.6.7 (New Year Special 2027) — FSR FG Driving Fix, 5-FPS Spill Protection, Arc B580 Copy-Queue Hardening, /DEBUG:NONE Release Hygiene & All Consolidated Reborn Updates: Fixed swapped [far, near] clip planes passed to AMD FidelityFX FSR FG under inverted depth, clamped frame_ms (1-150 ms) and reset history on hitches/upscaler switches, added pre-replace AliasPool VRAM trimming and RAM-scaled DXCache thresholds (20% of RAM, 2-6 GiB) to stop 5-FPS spill collapses, hardened Arc B580 copy-queue retries, and bundled all memory, multi-vendor GPU/CPU, 2x-6x MFG, WebAudio, Console, F3 capture, Mods Manager, and Cloudflare Worker upgrades under v0.6.7.',
+    'Hyperport Reborn v0.6.8 (New Year Special 2027) — Widened DLSS-G 0xbad00001 Circuit Breaker, Clean shader-prepare Telemetry & All Consolidated Reborn Updates: Expanded the DLSS-G 5-failure circuit-breaker window from 15s to 30s to catch 16.5s-spaced RTX 3060 / 621.47 evaluate bursts (1279bfa3), stopped attaching stale play-session vram-observed.json snapshots to shader-prepare bundles (b019d373), and bundled all FSR FG driving fixes, 5-FPS spill protection, Arc B580 retry, /GUARD:CF + /DEBUG:NONE hardening, RDNA3 controls, negative PSO cache, WebAudio, Console, F3 capture, Mods Manager, and Cloudflare Worker upgrades under v0.6.8.',
   ],
   clientNotes: [
-    'Consolidated v0.6.7 Engine & Hardening: Normalized FSR FG clip planes & upscaler_epoch resets, pre-replace AliasPool trimming, RAM-scaled DXCache re-trim thresholds, Arc B580 copy_list retry, RDNA3 early trim & queue cap (4), negative compute PSO cache, DLSS-G 0xbad00001 circuit breaker, /GUARD:CF + release-only /DEBUG:NONE, and quieted GFX10 descriptor skips.',
+    'Consolidated v0.6.8 Engine & Hardening: 30s DLSS-G 0xbad00001 circuit-breaker window, clean shader-prepare telemetry, normalized FSR FG clip planes & upscaler_epoch resets, pre-replace AliasPool trimming, RAM-scaled DXCache re-trim thresholds, Arc B580 copy_list retry, RDNA3 early trim & queue cap (4), negative compute PSO cache, /GUARD:CF + release-only /DEBUG:NONE, and quieted GFX10 descriptor skips.',
   ],
   fixes: [
-    'Fixed FSR FG driving disocclusion/ghosting halos across builds, prevented 8 GB/16 GB 5-FPS WDDM spill collapses during live upscaler switches, hardened Arc B580 copy-queue failures, cleared REA native.pdb_path exposure on release builds, and streamlined os error 4551 recovery.',
+    'Caught 16.5s-spaced DLSS-G 0xbad00001 evaluate loops on RTX 3060 / 621.47, removed stale VRAM carry-over from shader-prepare reports, fixed FSR FG driving disocclusion/ghosting halos, prevented 8 GB/16 GB 5-FPS WDDM spill collapses, hardened Arc B580 copy-queue failures, and cleared REA native.pdb_path exposure on release builds.',
   ],
   contributors: ['Zetra (mr-zetra) — Creator, Architecture, Integration, Build & Verification'],
 }
@@ -5908,10 +5908,20 @@ interface ReleaseTimelineItem {
 
 const RELEASE_TIMELINE: ReleaseTimelineItem[] = [
   {
+    id: 'v0.6.8',
+    version: '0.6.8',
+    group: '0.6',
+    latest: true,
+    entries: [
+      { area: 'Widened DLSS-G `0xbad00001` Circuit Breaker', category: 'fixed', text: 'Expanded the 5-failure circuit-breaker window from **`15 s` -> `30 s`** in `streamline.rs` to catch `16.5 s`-spaced RTX 3060 / driver `621.47` bursts seen in report `1279bfa3`.' },
+      { area: 'Clean `shader-prepare` Telemetry Bundles', category: 'fixed', text: 'Skipped attaching stale prior-play **`vram-observed.json`** snapshots to `shader-prepare` diagnostic ZIPs (`b019d373`).' },
+      { area: 'All Consolidated Hyperport Reborn v0.6.8 Upgrades', category: 'new', text: 'Includes FSR FG normalized clip planes + `frame_ms` clamp + `upscaler_epoch` resets, pre-replace `AliasPool` trimming, RAM-scaled DXCache retrims (`20%` RAM), Arc B580 `copy_list` retry, `/GUARD:CF` + release-only `/DEBUG:NONE`, RDNA3 early trim & queue cap (`4`), negative compute PSO cache, `os error 4551` helper, `MFG-Unlocker v1.8.2`, `2x-6x` MFG, VRR, Royal Emerald UI, 17 WebAudio SFX + auto-ducked ambient music, zero-drop 500-row Console, `F3` overlay screenshots, `.zip` Mods Manager, and Cloudflare Workers + D1 relay.' },
+    ],
+  },
+  {
     id: 'v0.6.7',
     version: '0.6.7',
     group: '0.6',
-    latest: true,
     entries: [
       { area: 'FSR FG Driving & Ghosting Fix', category: 'fixed', text: 'Normalized **`cameraNear < cameraFar`** clip planes for **`ffxDispatchDescFrameGenerationPrepareV2`** under `DEPTH_INVERTED`, clamped **`frame_ms`** (`1-150 ms`), guarded non-finite vectors/jitter/fov, and reset history on hitches and every **`DLSS <-> FSR <-> XeSS <-> TAAU`** switch via **`upscaler_epoch()`**.' },
       { area: '8 GB / 16 GB 5-FPS Spill-Collapse Protection', category: 'fixed', text: 'Triggers **`trim_now_for_switch()`** before replacement **`AliasPool`** heap allocation when VRAM `>= 85%` or shared memory `>= 256 MiB`, and scales DXCache low-RAM retrims to **`20%` of RAM (`2-6 GiB`)**.' },

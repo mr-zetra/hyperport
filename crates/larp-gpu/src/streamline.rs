@@ -654,7 +654,7 @@ fn streamline_now_ms() -> u64 {
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 const DLSSG_CIRCUIT_MAX_FAILURES: u32 = 5;
-const DLSSG_CIRCUIT_WINDOW_MS: u64 = 15_000;
+const DLSSG_CIRCUIT_WINDOW_MS: u64 = 30_000;
 
 static DLSSG_EVAL_FAIL_STREAK: AtomicU32 = AtomicU32::new(0);
 static DLSSG_EVAL_FAIL_WINDOW_MS: AtomicU64 = AtomicU64::new(0);
@@ -1720,19 +1720,27 @@ mod tests {
         let streak = AtomicU32::new(0);
         let window = AtomicU64::new(0);
         let tripped = AtomicBool::new(false);
-        for t in [100u64, 500, 1000, 1500] {
+        // Matches real RTX 3060 / 621.47 bursts (16.5s apart) seen in report 1279bfa3.
+        for t in [100u64, 101, 16_600, 16_601] {
             assert!(!super::record_dlssg_eval_failure(t, &streak, &window, &tripped));
             assert!(!tripped.load(Ordering::Relaxed));
         }
-        // A gap beyond 15s resets the streak.
-        assert!(!super::record_dlssg_eval_failure(20_000, &streak, &window, &tripped));
-        assert!(!tripped.load(Ordering::Relaxed));
-        for t in [20_100u64, 20_200, 20_300] {
-            assert!(!super::record_dlssg_eval_failure(t, &streak, &window, &tripped));
-        }
-        assert!(super::record_dlssg_eval_failure(20_400, &streak, &window, &tripped));
+        assert!(super::record_dlssg_eval_failure(16_700, &streak, &window, &tripped));
         assert!(tripped.load(Ordering::Relaxed));
         // Further failures stay latched without re-triggering.
-        assert!(!super::record_dlssg_eval_failure(20_500, &streak, &window, &tripped));
+        assert!(!super::record_dlssg_eval_failure(16_800, &streak, &window, &tripped));
+
+        // A gap beyond 30s resets the streak.
+        let streak = AtomicU32::new(0);
+        let window = AtomicU64::new(0);
+        let tripped = AtomicBool::new(false);
+        for t in [100u64, 500, 1000, 1500] {
+            assert!(!super::record_dlssg_eval_failure(t, &streak, &window, &tripped));
+        }
+        assert!(!super::record_dlssg_eval_failure(35_000, &streak, &window, &tripped));
+        for t in [35_100u64, 35_200, 35_300] {
+            assert!(!super::record_dlssg_eval_failure(t, &streak, &window, &tripped));
+        }
+        assert!(super::record_dlssg_eval_failure(35_400, &streak, &window, &tripped));
     }
 }

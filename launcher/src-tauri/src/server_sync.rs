@@ -365,9 +365,11 @@ pub fn submit_bug_report(
             if let Ok(text) = fs::read_to_string(&ini).or_else(|_| fs::read_to_string(&ini_fallback)) {
                 add_text("settings.ini", &text)?;
             }
-            let observed = data_dir.join("7952987A").join("vram-observed.json");
-            if let Ok(text) = fs::read_to_string(&observed) {
-                add_text("vram-observed.json", &text)?;
+            if event_type != Some("shader-prepare") {
+                let observed = data_dir.join("7952987A").join("vram-observed.json");
+                if let Ok(text) = fs::read_to_string(&observed) {
+                    add_text("vram-observed.json", &text)?;
+                }
             }
         }
         writer.finish()?;
