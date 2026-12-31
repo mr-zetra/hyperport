@@ -903,6 +903,30 @@ fn fits_budget(memory: Option<Figures>, size: [u32; 2], work: [u32; 2]) -> bool 
     memory.is_some_and(|f| f.budget > f.used && f.budget - f.used >= base_bytes(size, work))
 }
 
+/// Admission check for live NR feature creation and recovery. On <= 10 GiB
+/// cards (4-8 GB VRAM class), reserve the estimated model/feature memory too
+/// and block activation while >= 512 MiB is already spilled to shared PC RAM.
+fn fits_live_feature_budget(
+    memory: Option<Figures>,
+    dedicated_bytes: u64,
+    shared_used: u64,
+    size: [u32; 2],
+    work: [u32; 2],
+) -> bool {
+    let Some(f) = memory else { return false };
+    let base = base_bytes(size, work);
+    if f.budget <= f.used {
+        return false;
+    }
+    if dedicated_bytes != 0 && dedicated_bytes <= (10 << 30) {
+        if shared_used >= (512 << 20) {
+            return false;
+        }
+        return f.budget - f.used >= base.saturating_add(feature_bytes(work));
+    }
+    fits_budget(memory, size, work)
+}
+
 /// Keep the working prefix and add as many passes as the current budget
 /// permits. Only optional passes need the streaming margin (at least 256
 /// MiB). Passes two and three share one ping texture.
@@ -1469,6 +1493,20 @@ impl Presenter {
         size: [u32; 2],
         work: [u32; 2],
     ) -> bool {
+        self.memory_blocked_for(frame, finished, level, memory, 0, 0, size, work)
+    }
+
+    fn memory_blocked_for(
+        &mut self,
+        frame: u64,
+        finished: u64,
+        level: u32,
+        memory: Option<crate::cardmem::Figures>,
+        dedicated_bytes: u64,
+        shared_used: u64,
+        size: [u32; 2],
+        work: [u32; 2],
+    ) -> bool {
         if self.pass_budget.settling(frame, finished) {
             return false;
         }
@@ -1479,7 +1517,9 @@ impl Presenter {
         let Some(recovery) = &mut self.recovery else {
             return false;
         };
-        let good = !bad && self.state.is_none() && fits_budget(memory, size, work);
+        let good = !bad
+            && self.state.is_none()
+            && fits_live_feature_budget(memory, dedicated_bytes, shared_used, size, work);
         if recovery.observe(frame, good) {
             self.last_retry = Some((frame, recovery.required));
             self.recovery = None;
@@ -1926,11 +1966,13 @@ pub(crate) fn present(
         let requested = s.pass_count.applied;
         let sent = s.sent;
         presenter.pass_budget.shed(requested, sent);
-    } else if presenter.memory_blocked(
+    } else if presenter.memory_blocked_for(
         frame,
         finished,
         level,
         memory,
+        crate::cardmem::dedicated_bytes(),
+        crate::cardmem::shared_used(),
         size,
         work_size(size, scale()),
     ) {
@@ -2112,7 +2154,21 @@ fn evaluate(
         if mem.is_some_and(|f| f.budget != 0 && f.budget.saturating_sub(f.used) < (512 << 20)) {
             crate::cardmem::trim::trim_now_for_switch();
         }
-        if !fits_budget(fresh_figures(), size, work) {
+        let mem_now = fresh_figures();
+        let dedicated = crate::cardmem::dedicated_bytes();
+        let shared = crate::cardmem::shared_used();
+        if !fits_live_feature_budget(mem_now, dedicated, shared, size, work) {
+            let need_mb = base_bytes(size, work)
+                .saturating_add(if dedicated != 0 && dedicated <= (10 << 30) { feature_bytes(work) } else { 0 })
+                >> 20;
+            let free_mb = mem_now.map_or(0, |f| f.budget.saturating_sub(f.used) >> 20);
+            tracing::warn!(
+                free_mb,
+                need_mb,
+                shared_mb = shared >> 20,
+                dedicated_mb = dedicated >> 20,
+                "DLSS neural rendering: insufficient VRAM headroom (try 50% or 75% NR resolution)"
+            );
             return pause(MEMORY);
         }
         let uav = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
@@ -3277,5 +3333,20 @@ mod tests {
         ask(None);
         assert!(!asked());
         assert_eq!(epoch(), 0);
+    }
+
+    #[test]
+    fn live_feature_budget_protects_eight_gib_gpus_from_spill_thrash() {
+        let size = [1920, 1080];
+        let budget = 7 << 30;
+        let base = base_bytes(size, size);
+        let feature = feature_bytes(size);
+        let tight = figures(budget, budget - base);
+        assert!(!fits_live_feature_budget(tight, 8 << 30, 0, size, size));
+        let room = figures(budget, budget - base - feature);
+        assert!(fits_live_feature_budget(room, 8 << 30, 0, size, size));
+        assert!(!fits_live_feature_budget(room, 8 << 30, 512 << 20, size, size));
+        // >10 GiB GPUs retain base-only admission semantics.
+        assert!(fits_live_feature_budget(tight, 16 << 30, 600 << 20, size, size));
     }
 }

@@ -14,6 +14,42 @@ pub struct Hardware {
     pub logical_cores: usize,
     pub os: String,
     pub driver: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform_label: Option<String>,
+}
+
+fn detect_platform_label() -> String {
+    let arch = std::env::consts::ARCH;
+    let wine = {
+        #[cfg(windows)]
+        {
+            #[link(name = "kernel32")]
+            unsafe extern "system" {
+                fn GetModuleHandleA(lp_module_name: *const u8) -> *mut core::ffi::c_void;
+                fn GetProcAddress(h_module: *mut core::ffi::c_void, lp_proc_name: *const u8) -> *mut core::ffi::c_void;
+            }
+            // SAFETY: null-terminated ASCII static literals.
+            unsafe {
+                let ntdll = GetModuleHandleA(c"ntdll.dll".as_ptr().cast());
+                !ntdll.is_null() && !GetProcAddress(ntdll, c"wine_get_version".as_ptr().cast()).is_null()
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    };
+    if wine {
+        "Linux / Proton (Experimental)".to_owned()
+    } else if cfg!(target_os = "windows") && arch == "aarch64" {
+        "Windows ARM64 (Experimental)".to_owned()
+    } else if cfg!(target_os = "windows") && arch == "x86_64" {
+        "Windows x64".to_owned()
+    } else if cfg!(target_os = "linux") {
+        format!("Linux {arch} (Experimental)")
+    } else {
+        format!("{} {arch} (Experimental)", std::env::consts::OS)
+    }
 }
 
 pub(crate) fn ultrawide_display(ultrawide: bool, display: Option<(u32, u32)>) -> Option<(u32, u32)> {
@@ -284,6 +320,7 @@ pub fn detect() -> Hardware {
         logical_cores: std::thread::available_parallelism().map_or(1, usize::from),
         os,
         driver,
+        platform_label: Some(detect_platform_label()),
     }
 }
 
@@ -299,6 +336,7 @@ pub fn detect() -> Hardware {
         logical_cores: std::thread::available_parallelism().map_or(1, usize::from),
         os: std::env::consts::OS.to_owned(),
         driver: None,
+        platform_label: Some(detect_platform_label()),
     }
 }
 

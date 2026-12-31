@@ -3838,6 +3838,22 @@ fn letterbox_sanitizer_enabled() -> bool {
 /// shader-resource-readable state) and zeroes motion vectors inside those bars
 /// so optical-flow generators (DLSS-G, FSR-FG) do not smear edge pixels across
 /// letterbox borders. Leaves `vectors` in `vectors_state`.
+/// Exposes the finite/spike/letterbox motion-vector compute sanitizer to
+/// sibling frame-generation backends (e.g. Intel XeSS-FG) so all three
+/// engines share identical anti-ghosting guarantees.
+pub(crate) fn sanitize_letterbox_vectors_for_fg(
+    list: &ID3D12GraphicsCommandList,
+    src: &ID3D12Resource,
+    src_size: [u32; 2],
+    src_format: DXGI_FORMAT,
+    vectors: &ID3D12Resource,
+    vectors_state: D3D12_RESOURCE_STATES,
+    vectors_size: [u32; 2],
+) {
+    let Some(host) = crate::host::host_if_initialized() else { return };
+    sanitize_letterbox_vectors(&host, list, src, src_size, src_format, vectors, vectors_state, vectors_size);
+}
+
 fn sanitize_letterbox_vectors(
     host: &Host,
     list: &ID3D12GraphicsCommandList,

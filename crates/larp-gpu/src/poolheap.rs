@@ -1161,8 +1161,8 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
 /// because the larger heap would worsen WDDM eviction pressure.
 fn skip_whole_isolation_on_tight_switch(replacing: bool, memory: Option<crate::cardmem::Figures>, shared_used: u64) -> bool {
     replacing
-        && (shared_used >= (512 << 20)
-            || memory.is_some_and(|f| f.budget > 0 && f.used.saturating_mul(100) >= f.budget.saturating_mul(92)))
+        && (shared_used >= (256 << 20)
+            || memory.is_some_and(|f| f.budget > 0 && f.used.saturating_mul(100) >= f.budget.saturating_mul(82)))
 }
 
 fn lay_out_with(
@@ -2966,9 +2966,15 @@ mod packing_tests {
             system: 6821 * MIB,
             used: 6350 * MIB,
         };
+        let calm_figs = crate::cardmem::Figures {
+            budget: 6821 * MIB,
+            system: 6821 * MIB,
+            used: 5100 * MIB,
+        };
         assert!(!policy.fits_with_switch(Some(full_figs), 137 * MIB, true, 1200 * MIB));
         assert!(skip_whole_isolation_on_tight_switch(true, Some(full_figs), 1200 * MIB));
+        assert!(skip_whole_isolation_on_tight_switch(true, Some(figs), 128 * MIB));
         assert!(!skip_whole_isolation_on_tight_switch(false, Some(full_figs), 1200 * MIB));
-        assert!(!skip_whole_isolation_on_tight_switch(true, Some(figs), 128 * MIB));
+        assert!(!skip_whole_isolation_on_tight_switch(true, Some(calm_figs), 128 * MIB));
     }
 }

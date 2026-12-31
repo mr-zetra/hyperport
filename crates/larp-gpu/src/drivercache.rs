@@ -32,8 +32,30 @@ static CRITICAL: AtomicBool = AtomicBool::new(false);
 static RUNNING: AtomicBool = AtomicBool::new(false);
 const LOW_RAM_RETRIM_BYTES: u64 = 3 << 30;
 const PRESSURE_RETRIM_COOLDOWN_MS: u64 = 8_000;
+const PRESSURE_RETRIM_NOOP_SLOW_MS: u64 = 60_000;
+const PRESSURE_RETRIM_MAX_COOLDOWN_MS: u64 = 120_000;
+const PRESSURE_RETRIM_SLOW_PASS_MS: u64 = 150;
 static LAST_PRESSURE_RETRIM_MS: AtomicU64 = AtomicU64::new(0);
+static PRESSURE_RETRIM_COOLDOWN_NOW_MS: AtomicU64 = AtomicU64::new(PRESSURE_RETRIM_COOLDOWN_MS);
 static RESTED_MS: AtomicU64 = AtomicU64::new(0);
+
+/// Computes the next cooldown after a pressure-driven DXCache re-trim pass.
+/// Empty slow passes (e.g. re-scanning a 10 GB cache with zero new views)
+/// back off aggressively up to 2 minutes to prevent every-8s stutter storms.
+fn next_pressure_retrim_cooldown_ms(prev_ms: u64, new_views: usize, elapsed_ms: u64, retrim: bool) -> u64 {
+    if new_views > 0 {
+        return PRESSURE_RETRIM_COOLDOWN_MS;
+    }
+    if retrim {
+        let base = if elapsed_ms >= PRESSURE_RETRIM_SLOW_PASS_MS {
+            prev_ms.max(PRESSURE_RETRIM_NOOP_SLOW_MS / 2)
+        } else {
+            prev_ms.max(PRESSURE_RETRIM_COOLDOWN_MS)
+        };
+        return base.saturating_mul(2).clamp(PRESSURE_RETRIM_COOLDOWN_MS, PRESSURE_RETRIM_MAX_COOLDOWN_MS);
+    }
+    prev_ms.clamp(PRESSURE_RETRIM_COOLDOWN_MS, PRESSURE_RETRIM_MAX_COOLDOWN_MS)
+}
 
 /// Scales the DXCache low-RAM re-trim threshold to 20% of physical RAM
 /// (clamped to 2..=6 GiB) so 16 GB PCs reclaim mapped shader views well
@@ -108,6 +130,7 @@ fn try_request_pressure_retrim(
     threshold_bytes: u64,
     now_ms: u64,
     last_ms: &AtomicU64,
+    cooldown_ms: u64,
 ) -> bool {
     if preloading {
         return false;
@@ -121,7 +144,7 @@ fn try_request_pressure_retrim(
     let stamp = now_ms.max(1);
     loop {
         let prev = last_ms.load(Ordering::Acquire);
-        if prev != 0 && now_ms.saturating_sub(prev) < PRESSURE_RETRIM_COOLDOWN_MS {
+        if prev != 0 && now_ms.saturating_sub(prev) < cooldown_ms {
             return false;
         }
         if last_ms
@@ -134,9 +157,17 @@ fn try_request_pressure_retrim(
 }
 
 /// Wakes the idle DXCache trimmer after startup when physical RAM drops
-/// under the RAM-scaled threshold, rate-limited to once per cooldown.
+/// under the RAM-scaled threshold, using adaptive backoff so repeated
+/// zero-new-view scans over multi-GB DXCache mappings never stutter every 8 s.
 pub(crate) fn on_low_ram(headroom: Option<(u64, u64)>) -> bool {
     let threshold = low_ram_retrim_bytes(crate::pipeline::total_ram_gib().map(|g| g << 30));
+    if headroom.is_some_and(|(_, physical)| physical >= threshold.saturating_add(512 << 20)) {
+        PRESSURE_RETRIM_COOLDOWN_NOW_MS.store(PRESSURE_RETRIM_COOLDOWN_MS, Ordering::Release);
+        return false;
+    }
+    let cooldown = PRESSURE_RETRIM_COOLDOWN_NOW_MS
+        .load(Ordering::Acquire)
+        .clamp(PRESSURE_RETRIM_COOLDOWN_MS, PRESSURE_RETRIM_MAX_COOLDOWN_MS);
     if let Some(worker) = WORKER.get()
         && last_mapped_mb() != 0
         && try_request_pressure_retrim(
@@ -145,6 +176,7 @@ pub(crate) fn on_low_ram(headroom: Option<(u64, u64)>) -> bool {
             threshold,
             crate::host::now_ms(),
             &LAST_PRESSURE_RETRIM_MS,
+            cooldown,
         )
         && request_retrim(false)
     {
@@ -961,9 +993,14 @@ fn run(schedule: Schedule, mut adaptive: bool) {
         }
         let mb = |b: u64| b >> 20;
         let Some(look) = look else {
+            let elapsed_ms = t0.elapsed().as_millis() as u64;
             if retrim || !fresh.is_empty() {
+                let prev_cd = PRESSURE_RETRIM_COOLDOWN_NOW_MS.load(Ordering::Acquire);
+                let next_cd = next_pressure_retrim_cooldown_ms(prev_cd, fresh.len(), elapsed_ms, retrim);
+                PRESSURE_RETRIM_COOLDOWN_NOW_MS.store(next_cd, Ordering::Release);
                 tracing::info!(
-                    mapped_mb, new_views = fresh.len(), retrim, skipped, elapsed_ms = t0.elapsed().as_millis(),
+                    mapped_mb, new_views = fresh.len(), retrim, skipped, elapsed_ms,
+                    next_cooldown_s = next_cd / 1000,
                     "driver shader cache: checked views during pipeline creation"
                 );
             }
@@ -2108,5 +2145,18 @@ mod tests {
         assert_eq!(via_link, final_nt_path(&target).unwrap());
         assert!(via_link.ends_with("\\target\\dxcache\\"), "{via_link}");
         assert_eq!(final_nt_path(&base.join("missing")), None);
+    }
+
+    #[test]
+    fn pressure_retrim_backs_off_on_slow_empty_passes_and_resets_on_new_views() {
+        assert_eq!(next_pressure_retrim_cooldown_ms(8_000, 0, 500, true), 60_000);
+        assert_eq!(next_pressure_retrim_cooldown_ms(60_000, 0, 500, true), 120_000);
+        assert_eq!(next_pressure_retrim_cooldown_ms(120_000, 0, 500, true), 120_000);
+        assert_eq!(next_pressure_retrim_cooldown_ms(8_000, 0, 40, true), 16_000);
+        assert_eq!(next_pressure_retrim_cooldown_ms(120_000, 1, 500, true), 8_000);
+        let last = AtomicU64::new(0);
+        assert!(try_request_pressure_retrim(false, Some((10 << 30, 1 << 30)), 3 << 30, 10_000, &last, 60_000));
+        assert!(!try_request_pressure_retrim(false, Some((10 << 30, 1 << 30)), 3 << 30, 30_000, &last, 60_000));
+        assert!(try_request_pressure_retrim(false, Some((10 << 30, 1 << 30)), 3 << 30, 70_001, &last, 60_000));
     }
 }

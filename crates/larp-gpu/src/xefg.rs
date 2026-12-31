@@ -22,8 +22,8 @@ use std::time::{Duration, Instant};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct3D12::{
     D3D12_COMMAND_LIST_TYPE_COMPUTE, D3D12_COMMAND_QUEUE_DESC, D3D12_COMMAND_QUEUE_PRIORITY_HIGH,
-    D3D12_FENCE_FLAG_NONE, D3D12_RESOURCE_STATES, ID3D12CommandQueue, ID3D12Device, ID3D12Fence,
-    ID3D12GraphicsCommandList, ID3D12Resource,
+    D3D12_FENCE_FLAG_NONE, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATES,
+    ID3D12CommandQueue, ID3D12Device, ID3D12Fence, ID3D12GraphicsCommandList, ID3D12Resource,
 };
 use windows::Win32::Graphics::Dxgi::{DXGI_SWAP_CHAIN_DESC1, IDXGIFactory2, IDXGISwapChain3, IDXGISwapChain4};
 use windows::core::{GUID, Interface};
@@ -954,6 +954,37 @@ pub(crate) fn tag(
         frame_render_time,
     };
     crate::xepacing::note_fed_frame_time(f64::from(constants.frame_render_time));
+    // Run the shared GPU NaN/Inf/spike/letterbox motion-vector sanitizer before
+    // tagging XeSS-FG so all three FG backends share anti-ghosting parity.
+    if hudless_state != D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE {
+        // SAFETY: live D3D12 resource and open graphics command list.
+        let src_desc = unsafe { hudless.GetDesc() };
+        let to_srv = crate::host::transition(hudless, hudless_state, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        let back = crate::host::transition(hudless, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, hudless_state);
+        unsafe { list.ResourceBarrier(&[to_srv]) };
+        crate::dlssfg::sanitize_letterbox_vectors_for_fg(
+            list,
+            hudless,
+            size,
+            src_desc.Format,
+            &input.vectors,
+            rest,
+            input.vectors_size,
+        );
+        unsafe { list.ResourceBarrier(&[back]) };
+    } else {
+        // SAFETY: live D3D12 resource.
+        let src_desc = unsafe { hudless.GetDesc() };
+        crate::dlssfg::sanitize_letterbox_vectors_for_fg(
+            list,
+            hudless,
+            size,
+            src_desc.Format,
+            &input.vectors,
+            rest,
+            input.vectors_size,
+        );
+    }
     let raw = list.as_raw();
     // SAFETY: a live context and an open list; the resources live until the list has run (the frame's copies are
     // kept by the next frame's dispatch only after this present).

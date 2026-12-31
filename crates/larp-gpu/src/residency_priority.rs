@@ -296,12 +296,20 @@ pub(crate) fn repromote_live_all(device: &ID3D12Device, alias_heaps: &[ID3D12Hea
                     }
                 };
                 if enq.is_ok() {
-                    if let Ok(event) = windows::Win32::System::Threading::CreateEventW(None, false, false, None) {
+                    let completed = if let Ok(event) = windows::Win32::System::Threading::CreateEventW(None, false, false, None) {
                         let _ = fence.SetEventOnCompletion(1, event);
                         let _ = windows::Win32::System::Threading::WaitForSingleObject(event, 500);
                         let _ = windows::Win32::Foundation::CloseHandle(event);
+                        fence.GetCompletedValue() >= 1
+                    } else {
+                        fence.GetCompletedValue() >= 1
+                    };
+                    if completed {
+                        Ok(())
+                    } else {
+                        used_fallback = true;
+                        device.MakeResident(&batch)
                     }
-                    Ok(())
                 } else {
                     used_fallback = true;
                     device.MakeResident(&batch)

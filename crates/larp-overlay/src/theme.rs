@@ -90,21 +90,21 @@ impl Theme {
     }
 
     pub const ZETRA_GREEN: Self = Self {
-        bg: Rgb::hex(0x050807),
-        panel: Rgb::hex(0x0a100d),
-        surface: Rgb::hex(0x101914),
-        hover: Rgb::hex(0x17241d),
-        line: Rgb::hex(0x1c3024),
-        line_strong: Rgb::hex(0x294736),
-        fg: Rgb::hex(0xedf3ef),
-        muted: Rgb::hex(0x9eb0a5),
-        subtle: Rgb::hex(0x687d70),
-        accent: Rgb::hex(0x107c46),
-        on_accent: Rgb::hex(0xf4fbf7),
-        ok: Rgb::hex(0x22a562),
-        warn: Rgb::hex(0xc89438),
+        bg: Rgb::hex(0x040706),
+        panel: Rgb::hex(0x08100c),
+        surface: Rgb::hex(0x0e1913),
+        hover: Rgb::hex(0x15261d),
+        line: Rgb::hex(0x1a3325),
+        line_strong: Rgb::hex(0x28523b),
+        fg: Rgb::hex(0xf0f7f2),
+        muted: Rgb::hex(0x9eb5a7),
+        subtle: Rgb::hex(0x647f70),
+        accent: Rgb::hex(0x18b064),
+        on_accent: Rgb::hex(0x031109),
+        ok: Rgb::hex(0x26c473),
+        warn: Rgb::hex(0xd9a03d),
         on_warn: Rgb::hex(0x1a1200),
-        danger: Rgb::hex(0xcf5a5a),
+        danger: Rgb::hex(0xe05d5d),
     };
 
     pub const EMBER: Self = Self {

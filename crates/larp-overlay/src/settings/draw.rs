@@ -189,12 +189,18 @@ fn vram(c: &mut Canvas, t: &Theme, memory: &Vram) {
     let bold = TextStyle::new(Face::Bold, BODY.size);
     text(c, BAR.x, y, "VRAM in use", bold, t.fg);
     let gb = |bytes: u64| bytes as f64 / 1_073_741_824.0;
-    let limit = memory.target.unwrap_or(memory.budget);
-    let suffix = if limit == 0 { " GB".into() } else { format!(" of {:.1} GB", gb(limit)) };
-    let x = BAR.right() - measure(&suffix, BODY);
+    let limit = if memory.budget > 0 { memory.budget } else { memory.target.unwrap_or(0) };
+    let target_note = match memory.target {
+        Some(tgt) if tgt > 0 && memory.budget > 0 && tgt < memory.budget => {
+            format!(" of {:.1} GB (target {:.1})", gb(limit), gb(tgt))
+        }
+        _ if limit > 0 => format!(" of {:.1} GB", gb(limit)),
+        _ => " GB".into(),
+    };
+    let x = BAR.right() - measure(&target_note, BODY);
     let used = format!("{:.1}", gb(memory.used));
     text(c, x - measure(&used, bold), y, &used, bold, t.fg);
-    text(c, x, y, &suffix, BODY, t.muted);
+    text(c, x, y, &target_note, BODY, t.muted);
     widgets::vram_bar(c, t, BAR, memory);
 }
 

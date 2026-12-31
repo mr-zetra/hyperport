@@ -255,6 +255,7 @@ mod tests {
             logical_cores: 16,
             os: "Windows 11".into(),
             driver: Some("572.16".into()),
+            platform_label: None,
         };
         let mut config = Config::default();
         config.launch.console = "series-x".into();

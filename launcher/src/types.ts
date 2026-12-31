@@ -197,6 +197,7 @@ export interface Hardware {
   os: string
   arch?: string
   vendorId?: number | null
+  platformLabel?: string | null
   driver?: string | null
 }
 

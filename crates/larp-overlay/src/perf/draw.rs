@@ -143,7 +143,14 @@ fn memory(c: &mut Canvas, t: &Theme, r: Rect, vram: &Vram) {
     let y = r.y + ROW / 2.0;
     left(c, r.x, y, "VRAM", LABEL, t.muted);
     let target = vram.target.filter(|&n| n > 0).unwrap_or(vram.budget);
-    let of = if target > 0 { format!(" of {:.1} GB", gb(target)) } else { " GB".into() };
+    let denom = if vram.budget > 0 { vram.budget } else { target };
+    let of = match vram.target {
+        Some(tgt) if tgt > 0 && vram.budget > 0 && tgt < vram.budget => {
+            format!(" of {:.1} GB (target {:.1})", gb(denom), gb(tgt))
+        }
+        _ if denom > 0 => format!(" of {:.1} GB", gb(denom)),
+        _ => " GB".into(),
+    };
     let end = right(c, r.right(), y, &of, LABEL, t.muted);
     let colour = if target > 0 && vram.used > target { t.warn } else { t.fg };
     right(c, end, y, &format!("{:.1}", gb(vram.used)), VALUE, colour);
