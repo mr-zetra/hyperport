@@ -17200,7 +17200,8 @@ impl Host {
             let purged = crate::descriptor::stage::purge_placed_in(&heaps);
             bury(finished());
             if crate::poolheap::replaced_looked(now_pools, &heaps, cleared + purged)
-                && crate::cardmem::shared_used() >= (512 << 20)
+                && (crate::cardmem::shared_spill() >= (192 << 20)
+                    || crate::cardmem::figures().is_some_and(|f| f.over_target()))
             {
                 crate::poolheap::on_replaced_pool_freed(now_pools);
             }

@@ -1337,6 +1337,19 @@ pub(crate) fn normalize_dlssg_formats(color: DXGI_FORMAT, mvec: DXGI_FORMAT, dep
 // Present and resize serialize SDK calls. Snapshot the mode and formats as
 // one value without holding the lock across Streamline callbacks.
 static GIVEN: Mutex<(u32, Option<DlssgFormats>)> = Mutex::new((0, None));
+static PRESENT_THREAD: OnceLock<std::thread::ThreadId> = OnceLock::new();
+static LAST_STATE: Mutex<Option<(u32, u32, u32)>> = Mutex::new(None);
+static LAST_OPTIONS_FRAME: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+
+/// Marks the calling thread as the sole thread allowed to call `slDLSSGGetState`
+/// synchronously with Streamline's proxy swap-chain present.
+pub(crate) fn note_present_thread() {
+    let _ = PRESENT_THREAD.set(std::thread::current().id());
+}
+
+fn on_present_thread() -> bool {
+    PRESENT_THREAD.get().is_some_and(|&tid| tid == std::thread::current().id())
+}
 
 fn given() -> std::sync::MutexGuard<'static, (u32, Option<DlssgFormats>)> {
     GIVEN.lock().unwrap_or_else(|e| e.into_inner())
@@ -1381,6 +1394,12 @@ pub(crate) fn dlssg(formats: Option<DlssgFormats>, count: u32, retain: bool) -> 
     if last_key == key && last_formats == Some(formats) {
         return Some(effective);
     }
+    let current_frame = crate::reflex::presenting_frame();
+    if on && current_frame != 0 && LAST_OPTIONS_FRAME.load(Relaxed) == current_frame {
+        // Streamline logs an error and destabilizes pacing when slDLSSGSetOptions
+        // is invoked more than once for the same Reflex frame ID.
+        return Some(effective);
+    }
     let viewport = viewport();
     let mut try_count = effective;
     loop {
@@ -1410,6 +1429,9 @@ pub(crate) fn dlssg(formats: Option<DlssgFormats>, count: u32, retain: bool) -> 
         // SAFETY: options of the SDK's layout, alive for the call.
         let result = unsafe { (api.dlssg_set_options)(&viewport, &options) };
         if dlssg_result_ok(result) {
+            if current_frame != 0 {
+                LAST_OPTIONS_FRAME.store(current_frame, Relaxed);
+            }
             if on && try_count < requested {
                 STEPPED_DOWN_MAX.store(try_count, Relaxed);
                 tracing::info!(
@@ -1487,6 +1509,9 @@ pub(crate) fn dlssg_vsync_supported() -> Option<bool> {
 /// can generate to one.
 pub(crate) fn dlssg_state() -> Option<(u32, u32, u32)> {
     let api = api()?;
+    if !on_present_thread() {
+        return *LAST_STATE.lock().unwrap_or_else(|e| e.into_inner());
+    }
     let mut state = DlssgState {
         base: Base::new(Guid(0xcc8ac8e1, 0xa179, 0x44f5, [0x97, 0xfa, 0xe7, 0x41, 0x12, 0xf9, 0xbc, 0x61]), 4),
         estimated_vram_usage_in_bytes: 0,
@@ -1524,7 +1549,9 @@ pub(crate) fn dlssg_state() -> Option<(u32, u32, u32)> {
                 "Streamline: DLSS-G VSync support reported"
             );
         }
-        Some((state.status, state.num_frames_actually_presented, state.num_frames_to_generate_max))
+        let snap = (state.status, state.num_frames_actually_presented, state.num_frames_to_generate_max);
+        *LAST_STATE.lock().unwrap_or_else(|e| e.into_inner()) = Some(snap);
+        Some(snap)
     } else {
         said("slDLSSGGetState", result);
         None

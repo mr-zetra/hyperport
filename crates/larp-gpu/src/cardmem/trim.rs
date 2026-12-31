@@ -289,7 +289,7 @@ fn live_tick(at_once: bool, periodic: bool, tiered: bool, said: &mut Said) {
     if tiered && periodic {
         crate::coldtargets::tick(figures);
         if let Some(f) = figures.filter(|&f| {
-            cold_mips_due_with_shared(f, tier, super::dedicated_bytes, super::shared_used())
+            cold_mips_due_with_shared(f, tier, super::dedicated_bytes, super::shared_spill())
         }) {
             crate::mips::trim_cold(f);
         }

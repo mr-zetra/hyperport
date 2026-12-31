@@ -115,7 +115,7 @@ pub(crate) fn mover() {
     // spills during pressure and cooldown so their weak references drain.
     static CALM: Mutex<Calm> = Mutex::new(Calm { last: 0, streak: 0 });
     let until = COOLDOWN_UNTIL.load(Relaxed);
-    let available = if frame < until || crate::cardmem::shared_used() >= (640 << 20) {
+    let available = if frame < until || crate::cardmem::shared_spill() >= (384 << 20) {
         0
     } else {
         super::placement_room()

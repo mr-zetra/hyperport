@@ -267,10 +267,20 @@ fn capped_budget(system: u64, asked: u64) -> u64 {
 }
 
 static SHARED_USED: AtomicU64 = AtomicU64::new(0);
+static SHARED_BASELINE: AtomicU64 = AtomicU64::new(u64::MAX);
 
 /// Latest sampled non-local (Windows shared system memory) GPU usage in bytes.
 pub(crate) fn shared_used() -> u64 {
     SHARED_USED.load(Relaxed)
+}
+
+/// Excess non-local (shared RAM) GPU usage above the healthy baseline floor.
+/// On Windows 11 WDDM 3.2 (e.g. RTX 5060 8 GB), pinned upload/staging heaps keep
+/// ~1.1-1.3 GiB resident in NonLocal even when dedicated VRAM has ample headroom.
+pub(crate) fn shared_spill() -> u64 {
+    let used = SHARED_USED.load(Relaxed);
+    let base = SHARED_BASELINE.load(Relaxed);
+    if base == u64::MAX { 0 } else { used.saturating_sub(base) }
 }
 
 /// Sample after a large allocation without resetting this frame's placement accounting.
@@ -279,6 +289,12 @@ pub(crate) fn fresh_figures() -> Option<Figures> {
         .and_then(|h| h.video_memory_groups())
         .map(|[[system, used, ..], [_, shared, ..]]| {
             SHARED_USED.store(shared, Relaxed);
+            if system != 0 && used.saturating_mul(100) < system.saturating_mul(80) {
+                let _ = SHARED_BASELINE.fetch_min(shared, Relaxed);
+            } else if SHARED_BASELINE.load(Relaxed) == u64::MAX && shared > 0 {
+                // Capture first reading before local VRAM reaches spill threshold.
+                let _ = SHARED_BASELINE.compare_exchange(u64::MAX, shared, Relaxed, Relaxed);
+            }
             Figures { budget: effective_budget(system), system, used }
         })
 }
@@ -349,7 +365,7 @@ impl WddmSpillGuard {
         }
         if figures.system > 0
             && (figures.used > figures.system
-                || (SHARED_USED.load(Relaxed) >= (512 << 20) && figures.used >= figures.system / 100 * 85))
+                || (shared_spill() >= (256 << 20) && figures.used >= figures.system / 100 * 85))
         {
             self.over_streak = self.over_streak.saturating_add(1);
             let burst = self.over_streak >= SPILL_BURST_LOOKS && spill_burst(figures.system, figures.used);
@@ -805,7 +821,7 @@ pub(crate) fn pressure_tick(frame: u64) {
         );
     }
     if let Some(f) = card {
-        let spill_active = SHARED_USED.load(Relaxed) >= (512 << 20)
+        let spill_active = shared_spill() >= (256 << 20)
             && f.system > 0
             && f.used >= f.system / 100 * 85;
         let observed_level = p.level.max(u32::from(spill_active));

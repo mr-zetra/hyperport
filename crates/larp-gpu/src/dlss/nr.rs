@@ -115,6 +115,8 @@ static EPOCH: AtomicU64 = AtomicU64::new(0);
 static NEEDS_CLEANUP: AtomicBool = AtomicBool::new(false);
 static GIVEN_UP: OnceLock<String> = OnceLock::new();
 static ACTIVE_SCALE: AtomicU32 = AtomicU32::new(0);
+static LAST_MEM_REASON: Mutex<Option<String>> = Mutex::new(None);
+static AUTO_SCALED_FROM: AtomicU32 = AtomicU32::new(0);
 static ACTIVE_PASSES: AtomicU32 = AtomicU32::new(PASSES_MIN);
 static ACTIVE_REQUESTED_PASSES: AtomicU32 = AtomicU32::new(PASSES_MIN);
 static ACTIVE_PRESET: AtomicU32 = AtomicU32::new(PRESET_AUTO);
@@ -592,6 +594,9 @@ pub fn status() -> String {
     }
     match PAUSE.load(Relaxed) {
         MEMORY => {
+            if let Some(detail) = held(&LAST_MEM_REASON).clone() {
+                return detail;
+            }
             return format!(
                 "Paused for GPU memory. Waiting for {} stable frames.",
                 RECOVERY_FRAMES.load(Relaxed)
@@ -609,11 +614,12 @@ pub fn status() -> String {
     }
     let active_passes = ACTIVE_PASSES.load(Relaxed);
     let requested = ACTIVE_REQUESTED_PASSES.load(Relaxed);
-    let pending_rebuild = scale() != applied
+    let auto_from = f32::from_bits(AUTO_SCALED_FROM.load(Relaxed));
+    let pending_rebuild = (auto_from == 0.0 && scale() != applied)
         || passes() != requested
         || preset() != ACTIVE_PRESET.load(Relaxed)
         || detail().to_bits() != ACTIVE_DETAIL.load(Relaxed);
-    format_active_status(
+    let mut text = format_active_status(
         applied,
         active_passes,
         requested,
@@ -621,7 +627,11 @@ pub fn status() -> String {
         ACTIVE_PRESET.load(Relaxed),
         strength(),
         pending_rebuild,
-    )
+    );
+    if auto_from > 0.0 {
+        text = format!("VRAM auto-scaled ({:.0}%->{:.0}%): {text}", auto_from * 100.0, applied * 100.0);
+    }
+    text
 }
 
 fn format_active_status(
@@ -904,12 +914,13 @@ fn fits_budget(memory: Option<Figures>, size: [u32; 2], work: [u32; 2]) -> bool 
 }
 
 /// Admission check for live NR feature creation and recovery. On <= 10 GiB
-/// cards (4-8 GB VRAM class), reserve the estimated model/feature memory too
-/// and block activation while >= 512 MiB is already spilled to shared PC RAM.
+/// cards (4-8 GB VRAM class), reserve the estimated model/feature memory too,
+/// gating strictly on real dedicated VRAM headroom rather than Windows DXGI
+/// NonLocal baseline (`shared_used`), which stays ~1.1-1.3 GiB even when idle.
 fn fits_live_feature_budget(
     memory: Option<Figures>,
     dedicated_bytes: u64,
-    shared_used: u64,
+    _shared_used: u64,
     size: [u32; 2],
     work: [u32; 2],
 ) -> bool {
@@ -919,12 +930,31 @@ fn fits_live_feature_budget(
         return false;
     }
     if dedicated_bytes != 0 && dedicated_bytes <= (10 << 30) {
-        if shared_used >= (512 << 20) {
-            return false;
-        }
         return f.budget - f.used >= base.saturating_add(feature_bytes(work));
     }
     fits_budget(memory, size, work)
+}
+
+/// Picks the highest NR working scale (<= `requested`) that fits within
+/// live dedicated VRAM headroom on <= 10 GiB GPUs (e.g. 100% -> 75% -> 50%).
+fn select_scale_for_headroom(
+    memory: Option<Figures>,
+    dedicated_bytes: u64,
+    size: [u32; 2],
+    requested: f32,
+) -> Option<(f32, [u32; 2])> {
+    let mut best = None;
+    for &candidate in &SCALES {
+        if candidate > requested + 0.001 || candidate < 0.50 {
+            continue;
+        }
+        let work = work_size(size, candidate);
+        if fits_live_feature_budget(memory, dedicated_bytes, 0, size, work) {
+            best = Some((candidate, work));
+            break;
+        }
+    }
+    best
 }
 
 /// Keep the working prefix and add as many passes as the current budget
@@ -2028,7 +2058,12 @@ pub(crate) fn present(
             ACTIVE_REQUESTED_PASSES.store(s.pass_count.applied, Relaxed);
             ACTIVE_PRESET.store(s.feature_cfg.applied.0, Relaxed);
             ACTIVE_DETAIL.store(s.feature_cfg.applied.1, Relaxed);
-            s.resolution.applied.to_bits()
+            let effective = s
+                .made_for
+                .map_or(s.resolution.applied, |m| {
+                    nearest_scale(m.work[0] as f32 / m.size[0].max(1) as f32)
+                });
+            effective.to_bits()
         })
     } else {
         0
@@ -2137,8 +2172,9 @@ fn evaluate(
         }
     }
     let tuning = Tuning::current(applied_cfg.0, f32::from_bits(applied_cfg.1));
-    let work = work_size(size, applied);
-    let made = Made {
+    let mut chosen_scale = applied;
+    let mut work = work_size(size, chosen_scale);
+    let mut made = Made {
         size,
         work,
         picture: kind,
@@ -2156,21 +2192,46 @@ fn evaluate(
         }
         let mem_now = fresh_figures();
         let dedicated = crate::cardmem::dedicated_bytes();
-        let shared = crate::cardmem::shared_used();
+        let shared = crate::cardmem::shared_spill();
         if !fits_live_feature_budget(mem_now, dedicated, shared, size, work) {
-            let need_mb = base_bytes(size, work)
-                .saturating_add(if dedicated != 0 && dedicated <= (10 << 30) { feature_bytes(work) } else { 0 })
-                >> 20;
-            let free_mb = mem_now.map_or(0, |f| f.budget.saturating_sub(f.used) >> 20);
-            tracing::warn!(
-                free_mb,
-                need_mb,
-                shared_mb = shared >> 20,
-                dedicated_mb = dedicated >> 20,
-                "DLSS neural rendering: insufficient VRAM headroom (try 50% or 75% NR resolution)"
-            );
-            return pause(MEMORY);
+            if let Some((auto_scale, auto_work)) =
+                select_scale_for_headroom(mem_now, dedicated, size, applied)
+            {
+                tracing::info!(
+                    requested_pct = (applied * 100.0).round() as u32,
+                    active_pct = (auto_scale * 100.0).round() as u32,
+                    free_mb = mem_now.map_or(0, |f| f.budget.saturating_sub(f.used) >> 20),
+                    "DLSS neural rendering: auto-stepping resolution to fit dedicated VRAM headroom"
+                );
+                AUTO_SCALED_FROM.store(applied.to_bits(), Relaxed);
+                chosen_scale = auto_scale;
+                work = auto_work;
+                made = Made { size, work, picture: kind };
+                *held(&LAST_MEM_REASON) = None;
+            } else {
+                let need_mb = base_bytes(size, work)
+                    .saturating_add(if dedicated != 0 && dedicated <= (10 << 30) { feature_bytes(work) } else { 0 })
+                    >> 20;
+                let free_mb = mem_now.map_or(0, |f| f.budget.saturating_sub(f.used) >> 20);
+                let msg = format!(
+                    "Paused: need {need_mb} MB free VRAM (have {free_mb} MB). Try 50% scale."
+                );
+                tracing::warn!(
+                    free_mb,
+                    need_mb,
+                    spill_mb = shared >> 20,
+                    dedicated_mb = dedicated >> 20,
+                    "DLSS neural rendering: {msg}"
+                );
+                *held(&LAST_MEM_REASON) = Some(msg);
+                AUTO_SCALED_FROM.store(0, Relaxed);
+                return pause(MEMORY);
+            }
+        } else {
+            AUTO_SCALED_FROM.store(0, Relaxed);
+            *held(&LAST_MEM_REASON) = None;
         }
+        let _ = chosen_scale;
         let uav = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
         let textures = (|| {
             let proxy = texture(host, work, PROXY_FORMAT, uav, PROXY_REST)?;
@@ -3345,7 +3406,13 @@ mod tests {
         assert!(!fits_live_feature_budget(tight, 8 << 30, 0, size, size));
         let room = figures(budget, budget - base - feature);
         assert!(fits_live_feature_budget(room, 8 << 30, 0, size, size));
-        assert!(!fits_live_feature_budget(room, 8 << 30, 512 << 20, size, size));
+        // Windows 11 NonLocal baseline (~1.2 GiB) must NOT permanently block NR
+        // when dedicated VRAM budget has sufficient headroom.
+        assert!(fits_live_feature_budget(room, 8 << 30, 1280 << 20, size, size));
+        // Auto-step selects 75% or 50% when 100% exceeds tight VRAM headroom.
+        let half_work = work_size(size, 0.5);
+        let half_room = figures(budget, budget - base_bytes(size, half_work) - feature_bytes(half_work));
+        assert_eq!(select_scale_for_headroom(half_room, 8 << 30, size, 1.0).map(|(s, _)| s), Some(0.5));
         // >10 GiB GPUs retain base-only admission semantics.
         assert!(fits_live_feature_budget(tight, 16 << 30, 600 << 20, size, size));
     }

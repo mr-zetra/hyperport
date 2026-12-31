@@ -450,6 +450,19 @@ impl Context {
             return Err(format!("configuring returned FidelityFX {result}"));
         }
         let [near, far] = normalize_planes(f.planes, swap_planes_override());
+        static LOGGED_PLANES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !LOGGED_PLANES.swap(true, Relaxed) {
+            tracing::info!(
+                raw_planes = ?f.planes,
+                used_planes = ?[near, far],
+                vectors_scale = ?f.vectors_scale,
+                jitter = ?f.jitter,
+                render = ?f.render,
+                picture = ?f.size,
+                swap_override = swap_planes_override(),
+                "FSR frame generation: first PrepareV2 inputs"
+            );
+        }
         let (position, bad_pos) = sanitize_vec3(f.position, [0.0, 0.0, 0.0]);
         let (up, bad_up) = sanitize_vec3(f.up, [0.0, 1.0, 0.0]);
         let (right, bad_right) = sanitize_vec3(f.right, [1.0, 0.0, 0.0]);

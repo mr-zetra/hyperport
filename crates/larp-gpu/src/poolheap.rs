@@ -605,7 +605,10 @@ fn repromote_backoff_resets_on_progress_and_caps_at_two_minutes() {
 /// Observes per-frame GPU wait time to detect WDDM shared-memory residency
 /// starvation after transient VRAM spikes.
 pub(crate) fn note_gpu_wait(gpu_wait_us: u64) {
-    if gpu_wait_us >= 50_000 && crate::cardmem::shared_used() >= (512 << 20) {
+    if gpu_wait_us >= 50_000
+        && (crate::cardmem::shared_spill() >= (192 << 20)
+            || crate::cardmem::figures().is_some_and(|f| f.budget > 0 && f.used.saturating_mul(100) >= f.budget.saturating_mul(95)))
+    {
         if GPU_SPILL_STREAK.fetch_add(1, Relaxed) + 1 >= 8 {
             GPU_SPILL_STREAK.store(0, Relaxed);
             REPROMOTE_NEEDED.store(true, Release);
@@ -624,11 +627,11 @@ fn repromote_headroom_ok(now_ms: u64) -> bool {
     let Some(f) = crate::cardmem::fresh_figures() else {
         return false;
     };
-    // Allow recovery on 4-8 GB cards whenever at/below budget during sustained
-    // shared-memory stalls (`repromote_live_heaps` trims cold/spill caches first),
+    // Allow recovery on 4-8 GB cards whenever at/below budget during genuine
+    // shared-memory spill (`repromote_live_heaps` trims cold/spill caches first),
     // or with >= 192 MiB free headroom otherwise.
     f.budget != 0
-        && (f.used <= f.budget && crate::cardmem::shared_used() >= (512 << 20)
+        && (f.used <= f.budget && crate::cardmem::shared_spill() >= (192 << 20)
             || f.used.saturating_add(192 << 20) <= f.budget)
 }
 
@@ -1172,12 +1175,27 @@ fn lay_out_with(
     replacing: bool,
 ) -> Result<Layout, Why> {
     let policy = AliasPolicy::current();
+    let has_own_isolated = policy.automatic
+        && members
+            .range(range.0..range.1)
+            .any(|(_, m)| m.fits(placement, range.1) && policy.own.contains(&m.desc.Format.0));
+    // Proactively avoid allocating a second multi-GB isolated heap on top of
+    // an existing pool during tight replacement switches (fixes 3.5-7 FPS lock
+    // when try_layout succeeded at ~100% budget before old pool retirement).
+    if has_own_isolated
+        && skip_whole_isolation_on_tight_switch(
+            replacing,
+            crate::cardmem::fresh_figures(),
+            crate::cardmem::shared_spill(),
+        )
+    {
+        tracing::warn!("alias pool: proactive compact tiled layout during tight replacement switch");
+        let compact = AliasPolicy { own: Vec::new(), whole: Vec::new(), automatic: false, ..policy.clone() };
+        return try_layout(members, range, placement, &compact, replacing);
+    }
     match try_layout(members, range, placement, policy, replacing) {
-        Err(Why::NoHeap) if policy.automatic
-            && members.range(range.0..range.1)
-                .any(|(_, m)| m.fits(placement, range.1) && policy.own.contains(&m.desc.Format.0)) =>
-        {
-            if skip_whole_isolation_on_tight_switch(replacing, crate::cardmem::figures(), crate::cardmem::shared_used()) {
+        Err(Why::NoHeap) if has_own_isolated => {
+            if skip_whole_isolation_on_tight_switch(replacing, crate::cardmem::fresh_figures(), crate::cardmem::shared_spill()) {
                 tracing::warn!("alias pool: tight switch skipping bloated whole-format heap; retrying compact tiled layout");
                 let compact = AliasPolicy { own: Vec::new(), whole: Vec::new(), automatic: false, ..policy.clone() };
                 return try_layout(members, range, placement, &compact, replacing);

@@ -156,7 +156,28 @@ static FG_ARTIFACT_GUARDS: std::sync::atomic::AtomicU8 = std::sync::atomic::Atom
 static FG_ARTIFACT_GUARDS_ENV: OnceLock<Option<u8>> = OnceLock::new();
 
 pub fn set_artifact_guards(mode: u8) {
-    FG_ARTIFACT_GUARDS.store(mode.min(2), Relaxed);
+    let clamped = mode.min(2);
+    let was = FG_ARTIFACT_GUARDS.swap(clamped, Relaxed);
+    if was != clamped {
+        tracing::info!(
+            mode = clamped,
+            label = match clamped {
+                0 => "off",
+                2 => "strict",
+                _ => "balanced",
+            },
+            hitch_reset_ms = hitch_reset_ms_for(clamped),
+            "frame generation: anti-ghost guards updated"
+        );
+    }
+}
+
+pub fn artifact_guards_status() -> String {
+    match artifact_guards() {
+        0 => "Off (legacy 120 ms reset, MV sanitizer off)".to_owned(),
+        2 => "Strict (NaN/spike 50% + letterbox MV mask, 48 ms reset)".to_owned(),
+        _ => "Balanced (NaN/spike 65% MV guard, 65 ms reset)".to_owned(),
+    }
 }
 
 pub(crate) fn artifact_guards() -> u8 {
@@ -180,8 +201,8 @@ pub(crate) fn hitch_reset_ms() -> f32 {
 fn hitch_reset_ms_for(mode: u8) -> f32 {
     match mode {
         0 => 120.0,
-        2 => 55.0,
-        _ => 80.0,
+        2 => 48.0,
+        _ => 65.0,
     }
 }
 
@@ -196,7 +217,8 @@ fn camera_cut_limits_for(mode: u8) -> (f32, f32, f32) {
 fn sanitize_fg_flags(mode: u8, letterbox_env: bool) -> u32 {
     let letterbox = letterbox_env || mode >= 2;
     let finite_mv = mode >= 1;
-    u32::from(letterbox) | (u32::from(finite_mv) << 1)
+    let strict_spike = mode >= 2;
+    u32::from(letterbox) | (u32::from(finite_mv) << 1) | (u32::from(strict_spike) << 2)
 }
 /// Set once `ask` or `ask_generator` has been called from loaded/live settings.
 static SETTINGS_SEEN: AtomicBool = AtomicBool::new(false);
@@ -2305,11 +2327,12 @@ pub(crate) fn present(
     {
         static SAID: AtomicBool = AtomicBool::new(false);
         if !SAID.swap(true, Relaxed) {
-            tracing::debug!(
+            tracing::info!(
                 camera = ?inputs.camera,
                 render = format_args!("{}x{}", inputs.render[0], inputs.render[1]),
                 motion_vectors = format_args!("{}x{} scale {} {}", inputs.vectors_size[0], inputs.vectors_size[1], inputs.vectors_scale[0], inputs.vectors_scale[1]),
                 jitter = format_args!("{} {}", inputs.jitter[0], inputs.jitter[1]),
+                planes = ?inputs.planes,
                 depth_inverted = inputs.depth_inverted,
                 picture = format_args!("{}x{} format {}", size[0], size[1], format.0),
                 window = format_args!("{}x{}", window[0], window[1]),
@@ -2603,7 +2626,7 @@ fn forget_streamline() {
 /// switching upscalers (e.g. DLSS -> FSR -> TAAU) does not overshoot the card budget.
 fn retain_when_off(next: Option<Generator>) -> bool {
     next == Some(Generator::Dlss)
-        && crate::cardmem::shared_used() < (384 << 20)
+        && crate::cardmem::shared_spill() < (256 << 20)
         && !crate::cardmem::figures().is_some_and(|f| f.over_target())
 }
 
@@ -2626,7 +2649,7 @@ pub(crate) fn on_upscaler_switching(to_native: bool) {
             p.earlier = None;
         }
     }
-    let tight = crate::cardmem::shared_used() >= (256 << 20)
+    let tight = crate::cardmem::shared_spill() >= (192 << 20)
         || crate::cardmem::figures().is_some_and(|f| f.over_target());
     if tight && running() == Some(Generator::Dlss) {
         pause_streamline();
@@ -2710,6 +2733,7 @@ fn streamline_frame(
     plain: bool,
     count: u32,
 ) -> bool {
+    crate::streamline::note_present_thread();
     let _zone = larp_tracy::zone!("frame generation: Streamline's inputs");
     if running() != Some(Generator::Dlss) {
         invalidate_inputs(true);
@@ -3157,9 +3181,9 @@ fn streamline_frame(
     static STUCK: AtomicU32 = AtomicU32::new(0);
     static TRIES: AtomicU32 = AtomicU32::new(0);
     static LAST_RETRY: Mutex<Option<Instant>> = Mutex::new(None);
-    const SL_STUCK_AFTER: u32 = 90;
+    const SL_STUCK_AFTER: u32 = 180;
     const SL_STUCK_TRIES: u32 = 3;
-    const SL_RETRY_COOLDOWN: Duration = Duration::from_secs(15);
+    const SL_RETRY_COOLDOWN: Duration = Duration::from_secs(30);
     if focus_regained || presented >= 2 {
         STUCK.store(0, Relaxed);
         TRIES.store(0, Relaxed);
@@ -3569,7 +3593,10 @@ void mask2_main(uint3 dtid : SV_DispatchThreadID) {
     }
     if ((flags & 2u) != 0u) {
         float2 m = mv[dtid.xy];
-        if (!isfinite(m.x) || !isfinite(m.y) || abs(m.x) > 4096.0 || abs(m.y) > 4096.0) {
+        float limit_frac = ((flags & 4u) != 0u) ? 0.50 : 0.65;
+        float max_x = float(mv_w) * limit_frac;
+        float max_y = float(mv_h) * limit_frac;
+        if (!isfinite(m.x) || !isfinite(m.y) || abs(m.x) > max_x || abs(m.y) > max_y) {
             mv[dtid.xy] = float2(0.0, 0.0);
         }
     }
@@ -3603,7 +3630,10 @@ void mask4_main(uint3 dtid : SV_DispatchThreadID) {
     }
     if ((flags & 2u) != 0u) {
         float4 m = mv[dtid.xy];
-        if (!isfinite(m.x) || !isfinite(m.y) || abs(m.x) > 4096.0 || abs(m.y) > 4096.0) {
+        float limit_frac = ((flags & 4u) != 0u) ? 0.50 : 0.65;
+        float max_x = float(mv_w) * limit_frac;
+        float max_y = float(mv_h) * limit_frac;
+        if (!isfinite(m.x) || !isfinite(m.y) || abs(m.x) > max_x || abs(m.y) > max_y) {
             mv[dtid.xy] = float4(0.0, 0.0, 0.0, 0.0);
         }
     }
@@ -4302,10 +4332,10 @@ mod tests {
         assert_eq!(sanitize_fg_flags(0, true), 1);
         assert_eq!(sanitize_fg_flags(1, false), 2);
         assert_eq!(sanitize_fg_flags(1, true), 3);
-        assert_eq!(sanitize_fg_flags(2, false), 3);
+        assert_eq!(sanitize_fg_flags(2, false), 7);
         assert_eq!(hitch_reset_ms_for(0), 120.0);
-        assert_eq!(hitch_reset_ms_for(1), 80.0);
-        assert_eq!(hitch_reset_ms_for(2), 55.0);
+        assert_eq!(hitch_reset_ms_for(1), 65.0);
+        assert_eq!(hitch_reset_ms_for(2), 48.0);
         assert!(camera_cut_limits_for(2).0 < camera_cut_limits_for(1).0);
         assert!(camera_cut_limits_for(2).1 > camera_cut_limits_for(1).1);
     }

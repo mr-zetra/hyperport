@@ -1027,6 +1027,29 @@ fn check_agility(exe: &Path, root: &Path) -> Check {
     }
 }
 
+fn check_enhanced_barriers(facts: &Facts) -> Option<Check> {
+    let lower = facts.gpu.to_ascii_lowercase();
+    let legacy = [
+        "rx 460", "rx 470", "rx 480", "rx 550", "rx 560", "rx 570", "rx 580", "rx 590",
+        "rx460", "rx470", "rx480", "rx550", "rx560", "rx570", "rx580", "rx590",
+        "rx vega", "radeon vii", "gtx 950", "gtx 960", "gtx 970", "gtx 980", "gtx 750",
+    ]
+    .iter()
+    .any(|tok| lower.contains(tok));
+    if !legacy {
+        return None;
+    }
+    Some(Check::new(
+        "enhanced-barriers",
+        "D3D12 Enhanced Barriers (DX12 Ultimate)",
+        Status::Bad,
+        format!(
+            "{} is a pre-DX12-Ultimate GPU without Enhanced Barriers support (causes 0x887A0004 during shader prep). RDNA 2+, RTX 20+, or Intel Arc GPUs are required for native DX12 Enhanced Barriers.",
+            facts.gpu
+        ),
+    ))
+}
+
 fn check_rebar(facts: &Facts, exe: &Path, root: &Path) -> Option<Check> {
     if !exe.is_file() {
         return None;
@@ -1205,6 +1228,9 @@ pub fn run_checks(config: &Config, root: &Path, console: &str, texture: &str) ->
     checks.push(check_tdr());
     checks.push(check_vcredist());
     checks.push(check_agility(exe, root));
+    if let Some(eb) = check_enhanced_barriers(&facts) {
+        checks.push(eb);
+    }
     if let Some(rebar) = check_rebar(&facts, exe, root) {
         checks.push(rebar);
     }

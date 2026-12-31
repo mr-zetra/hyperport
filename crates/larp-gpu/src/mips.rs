@@ -3041,7 +3041,7 @@ pub(crate) fn trim_cold_for_spill(f: crate::cardmem::Figures) {
 }
 
 pub(crate) fn trim_cold(f: crate::cardmem::Figures) {
-    let shared_pressure = crate::cardmem::shared_used() >= (256 << 20);
+    let shared_pressure = crate::cardmem::shared_spill() >= (192 << 20);
     let over = f.over_budget() || shared_pressure;
     let small_card = crate::cardmem::dedicated_bytes() <= (12 << 30);
     let floor = if over {

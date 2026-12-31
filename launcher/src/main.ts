@@ -285,7 +285,7 @@ let modProgress: { id: string; message: string; bytes: number; total: number | n
 type ReleaseCategory = 'new' | 'improved' | 'changed' | 'fixed'
 type ReleaseFilter = 'all' | ReleaseCategory
 
-let selectedReleaseId = 'v0.7.3'
+let selectedReleaseId = 'v0.7.4'
 let releaseFilter: ReleaseFilter = 'all'
 let creditsSubTab: 'credits' | 'licenses' = 'credits'
 let githubStats: GithubCommunityStats | null = null
@@ -5887,27 +5887,27 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
  * ============================================================================ */
 
 const BUILTIN_WHATS_NEW = {
-  version: '0.7.3',
+  version: '0.7.4',
   launcherNotes: [
-    'Hyperport Reborn v0.7.3 (New Year Special 2027 — Consolidated v0.1.0 -> v0.7.3 Edition): Incorporates real 17-minute v0.7.2 RTX 5060 playtest findings (zero crashes, zero TDRs, 4 real VRAM/RAM/FG root causes fixed!) while keeping ALL historical version entries from v0.1.0 through v0.7.2 browsable right inside the What\'s New timeline.',
-    'DXCache Adaptive Retrim Backoff (Eliminates 493-1,212 ms Every-8s Storms): Replaced the flat 8-second pressure-retrim cooldown in drivercache.rs with exponential backoff (8s -> 20s -> 45s -> 90s -> 120s), immediately jumping to >= 60s when scanning multi-GB DXCache mappings finds 0 new views in >= 150 ms.',
-    '8 GB Neural Rendering Protection & Compact Tight-Switch Layout: Added feature-aware NR VRAM admission (reserving NGX feature memory + blocking >= 512 MiB shared spill on <= 10 GiB GPUs) so NR 100% can no longer plunge 8 GB cards to 3-5 FPS; lowered poolheap tight-switch compact threshold (92% -> 82% / 256 MiB shared) to stop 7,221/6,906 MB double-buffer spikes during DLSS <-> FSR <-> XeSS switches.',
-    '3-Engine GPU Anti-Ghosting Parity (DLSS-G + FSR-FG + XeSS-FG): Exposed the shared NaN/Inf/extreme-velocity/letterbox compute sanitizer to Intel XeSS-FG (xefg.rs), verified EnqueueMakeResident fence completion in residency_priority.rs, and unified F9/F10 VRAM readout formatting (DXGI budget + explicit safe target label).',
-    'Launcher Architecture Badge, Full v0.1.0 -> v0.7.3 Timeline & Clean-Room Hygiene: Surfaces Windows x64 / ARM64 (Experimental) / Linux Proton (Experimental) right in the Play hardware strip, preserves every historical release note back to v0.1.0, cleans legacy reference placeholders, and syncs live Cloudflare Worker v0.7.3.',
+    'Hyperport Reborn v0.7.4 (New Year Special 2027 — Consolidated v0.1.0 -> v0.7.4 Edition): Fixes EVERY root cause discovered in the live v0.7.3 RTX 5060 playtest (5,086-line log, 105+ screenshots, 16 Discord reports, Cloudflare Worker metrics), while keeping ALL 43 unique historical release entries from v0.1.0 through v0.7.4 browsable inside the What\'s New timeline.',
+    'Neural Rendering Unblocked + Auto-Scale (nr.rs + cardmem.rs): Identified that Windows 11 WDDM 3.2 permanently holds ~1.1-1.3 GiB in DXGI NonLocal ("Shared memory"), which tripped our v0.7.3 shared_used >= 512 MiB hard block. Introduced baseline-relative cardmem::shared_spill(), removed the permanent NR block, added automatic VRAM-aware NR scaling (100% -> 75% -> 50%) on <= 10 GiB GPUs, and displayed exact headroom/auto-scale reasons right inside F10.',
+    '3.5-7.0 FPS Upscaler Switch Lock Eliminated (poolheap.rs): Fixed lay_out_with() proactively choosing compact tiled layout on tight replacement switches BEFORE try_layout could double-allocate 1,822 MB isolated + 757 MB tiled over a live old pool (100% budget saturation).',
+    'FSR 2x Driving Ghosting & Streamline Thread-Safety Fixed (dlssfg.rs, fsrfg.rs, streamline.rs): Tightened FG anti-ghost hitch resets (65 ms balanced / 48 ms strict) and non-physical MV spike clamping (65%/50% screen dim instead of 4096 px) to catch 58 ms low-FPS driving rear-bumper stretching; enforced present-thread affinity on slDLSSGGetState; deduplicated slDLSSGSetOptions per Reflex frame; and calmed stuck-FG retry churn (180 presents / 30 s cooldown).',
+    'Observable Experimental Settings, Polaris Pre-Flight & Leaner D1 Worker (v0.7.4): Added live F10 status readouts + INFO logs for rt_safe_opaque and fg_artifact_guards, pre-DX12-Ultimate GPU Enhanced Barriers check (Polaris RX 570 0x887A0004), exact crash-signature bucketing (relay-removal, device-hung, enhanced-barriers, oom), and 4-min heartbeat coalescing keeping D1 well below free-tier write limits.',
   ],
   clientNotes: [
-    'Universal DirectX 12 Engine & Memory Architecture (v0.1.0 -> v0.7.3): Demand-paged SEC_RESERVE commit, Normal/Tight/Critical commit-pressure hysteresis (1.5 GiB RAM leaving Critical), adaptive DXCache low-RAM retrim backoff, synchronous all-switch trimming, compact tight-switch alias-pool layout, feature-aware 8 GB NR admission, verified EnqueueMakeResident spill recovery, cold kept-mip scanning across 4-16+ GB GPUs, 4-8 MiB copy-slab slot reuse, and acute 16 MiB/8 ms ramtrim.',
+    'Universal DirectX 12 Engine & Memory Architecture (v0.1.0 -> v0.7.4): Baseline-relative shared_spill() eliminating Windows 11 NonLocal false positives across all 12 memory callers, proactive compact tight-switch poolheap layouts, NR VRAM auto-scaling (100% -> 75% -> 50%), demand-paged SEC_RESERVE commit, 1.5 GiB physical RAM hysteresis, adaptive DXCache retrim backoff (8s -> 120s), verified EnqueueMakeResident recovery, 4-8 MiB copy-slab slot reuse, and acute 16 MiB / 8 ms ramtrim.',
     'CPU, Pacing & Pipeline Engine: Hybrid Intel/AMD P/E core scheduling, allocation-free FenceCall batching, 128-slot render-phase rings, subrender skip-yield/wave-boost/targeted-wake, per-thread 256-entry L1 PSO cache, AVX2 vptest sparse scan, vehfree/vehlock free-list guards, off-thread COM retirement, redundant OMSetRenderTargets elision, negative compute PSO cache (4,096 entries), and Intel Arc Atomic64 / RDNA 4 FSR 4 / NVAPI CVV tuning.',
-    'Upscalers, Frame Generation & Capture Stack: NVIDIA DLSS 310.9.16, Neural Rendering (RTX 20-50), Ray Reconstruction, Reflex 2.0 & Frame Warp, AMD FSR 3.1/4.0, Intel XeSS (pipeline pre-warm + live xefg rebuild), Native TAAU, 2x-6x MFG-Unlocker v1.8.2, PresentQueue + Smooth Frame Pacing, G-SYNC/FreeSync/VRR, fg_artifact_guards (balanced/off/strict), shared GPU MV sanitizer across ALL three FG backends (DLSS-G, FSR-FG, XeSS-FG), 30s DLSS-G 0xbad00001 burst circuit breaker, DXR Tier 1.1 gating, and post-overlay F3 PNG screenshots.',
-    'Experimental Platform Matrix, Hardening & Telemetry: Tier-1 hardened Windows x64 (/GUARD:CF, /DEBUG:NONE, +crt-static, 0 exposed REA findings), EXPERIMENTAL Linux Proton/Wine/VKD3D-Proton launcher script & Windows ARM64 Prism support, DirectStorage IoRing/Overlapped + AVX2 fast_bcpack, 64-bit XMA SIMD audio, per-session launcher.log + crashes.log rotation, accurate Avg FPS Frame Time, clean shader-prepare ZIPs, and Cloudflare Workers + D1 lean telemetry (migration 0003 + 120s write coalescing + 90s heartbeats).',
+    'Upscalers, Frame Generation & Capture Stack: NVIDIA DLSS 310.9.16, Neural Rendering (RTX 20-50, unblocked + auto-scaled on 8 GB), Ray Reconstruction, Reflex 2.0 & Frame Warp, AMD FSR 3.1/4.0, Intel XeSS (pipeline pre-warm + live xefg rebuild), Native TAAU, 2x-6x MFG-Unlocker v1.8.2, PresentQueue + Smooth Frame Pacing, G-SYNC/FreeSync/VRR, strict/balanced FG anti-ghosting (65%/50% MV spike clamp, 65 ms/48 ms resets, letterbox mask) across DLSS-G, FSR-FG & XeSS-FG, present-thread slDLSSGGetState guard, per-frame slDLSSGSetOptions dedup, DXR Tier 1.1 gating, and post-overlay F3 PNG screenshots.',
+    'Experimental Platform Matrix, Hardening & Telemetry: Tier-1 hardened Windows x64 (/GUARD:CF, /DEBUG:NONE, +crt-static, 0 exposed REA findings), EXPERIMENTAL Linux Proton/Wine/VKD3D-Proton launcher script & Windows ARM64 Prism support, pre-DX12-Ultimate Enhanced Barriers check, DirectStorage IoRing/Overlapped + AVX2 fast_bcpack, 64-bit XMA SIMD audio, per-session launcher.log + crashes.log rotation, and ultra-lean Cloudflare Workers + D1 telemetry (4-min coalescing, 60-min metadata touch, 90 s stats cache, quota cooldown, exact crash-sig bucketing).',
   ],
   fixes: [
-    'Fixed the 493-1,212 ms every-8-second DXCache retrim storm observed on 10 GB mapped shader caches in the 17-minute v0.7.2 RTX 5060 playtest.',
-    'Fixed 8 GB Neural Rendering over-allocation (fits_budget only checked 24 MB base textures and ignored ~420 MB NGX feature memory), preventing instant 2.9-5.8 FPS shared-memory thrashing.',
-    'Fixed DLSS -> FSR switch double-buffer VRAM spikes (7,221/6,906 MB = 104%) on 8 GB GPUs by triggering compact tiled layout at 82% used / 256 MiB shared, and verified EnqueueMakeResident fence completion in residency_priority.rs.',
-    'Fixed missing GPU NaN/Inf/velocity-spike/letterbox motion-vector sanitization on Intel XeSS-FG and aligned F9/F10 VRAM readout formatting (DXGI budget + explicit safe target).',
-    'Fixed all consolidated v0.1.0 -> v0.7.2 regressions: 5-FPS all-switch lock, RX 7600 0x887A0005/06 TDRs, FSR FG driving ghosting & inverted-depth history, DLSS-G 0xbad00001 burst stalls, Arc B580 copy_list crashes, 16x16 shadow tiles, GTX 1660 Ti PSO retry stalls, Smart App Control os error 4551, Console 1,500-line truncation, Alt-Tab/screen-share freezes, and Cloudflare Worker 580 HTTP 500 D1 write-cap errors.',
-    'Completed clean-room DMCA hygiene across both repositories (zero webhook URLs, local paths, or legacy third-party brand leftovers).',
+    'Fixed Neural Rendering permanently refusing activation on Windows 11 8 GB GPUs (RTX 5060) due to raw DXGI NonLocal baseline (~1.2-1.3 GiB) tripping shared_used >= 512 MiB.',
+    'Fixed cross-module shared_used() false-positive spill thrashing across cardmem.rs, placeline.rs, trim.rs, mips.rs, poolheap.rs, host.rs, and dlssfg.rs (retain_when_off & repromote_live_heaps).',
+    'Fixed the 3.5-7.0 FPS lock on dlss -> xess / xess -> TAAU switches by proactively choosing compact tiled layout in poolheap::lay_out_with() before double-allocating isolated heaps over live pools.',
+    'Fixed FSR 2x driving rear-bumper ghosting (58 ms / 17 real FPS) via tighter hitch resets (65 ms balanced / 48 ms strict) and proportional 65%/50% MV spike clamping, plus INFO-level first-frame diagnostic logging.',
+    'Fixed Streamline slDLSSGGetState off-thread errors, Repeated slDLSSGSetOptions() calls on the same Reflex frame, and excessive 14x DLSS-G re-arm loops under 30 FPS caps.',
+    'Fixed missing live F10 status/confirmation logs on rt_safe_opaque and fg_artifact_guards, added Polaris/GCN4/Maxwell Enhanced Barriers pre-flight warning, and upgraded Cloudflare Worker D1 write coalescing & crash-signature bucketing (plus all consolidated v0.1.0 -> v0.7.3 fixes).',
   ],
   contributors: ['Zetra (mr-zetra) — Creator, Architecture, Integration, Build & Verification'],
 }
@@ -5930,10 +5930,22 @@ interface ReleaseTimelineItem {
 
 const RELEASE_TIMELINE: ReleaseTimelineItem[] = [
   {
+    id: 'v0.7.4',
+    version: '0.7.4',
+    group: '0.7',
+    latest: true,
+    entries: [
+      { area: 'Baseline-Relative Shared Memory Spill (All 12 Callers)', category: 'fixed', text: 'Fixed Windows 11 WDDM 3.2 **`NonLocal` baseline (`1.1-1.3 GiB`)** poisoning every VRAM spill guard. Added **`cardmem::shared_spill()`** (`SHARED_USED - SHARED_BASELINE`) and migrated **`cardmem.rs`**, **`placeline.rs`**, **`trim.rs`**, **`mips.rs`**, **`poolheap.rs`**, **`host.rs`**, and **`dlssfg.rs`** off false-positive raw `shared_used()` thresholds.' },
+      { area: 'Neural Rendering Unblocked + Auto-Scale', category: 'fixed', text: 'Removed the permanent **`shared_used >= 512 MiB`** block in **`dlss/nr.rs`**, added dedicated-VRAM headroom auto-scaling (**`100% -> 75% -> 50%`** on `<= 10 GiB` GPUs), and exposed exact pause/auto-scale reasons right inside F10 **`nr::status()`**.' },
+      { area: 'Proactive Compact Switch Layout (Fixes 3.5-7.0 FPS Lock)', category: 'fixed', text: 'Moved **`skip_whole_isolation_on_tight_switch()`** ahead of **`try_layout()`** in **`poolheap::lay_out_with()`** when replacing live pools on tight GPUs, stopping **`1,822 MB` isolated + `757 MB` tiled** double-allocations before old pool retirement.' },
+      { area: 'FSR 2x Driving Ghosting & Streamline Thread-Safety', category: 'fixed', text: 'Tightened **`fg_artifact_guards`** (`65 ms` balanced / `48 ms` strict hitch resets + **`65%`/`50%`** proportional MV spike clamping vs `4096 px`), added **`INFO`** first-frame FG input diagnostics, enforced present-thread affinity on **`slDLSSGGetState`**, deduplicated **`slDLSSGSetOptions`** per Reflex frame, and calmed **`14x`** DLSS-G re-arm churn (**`180`** presents / **`30 s`** cooldown).' },
+      { area: 'Observable Experimental UI, Polaris Check & Leaner D1', category: 'improved', text: 'Wired live F10 status + **`INFO`** toggle logs for **`rt_safe_opaque`** and **`fg_artifact_guards`**, added Launcher pre-DX12-Ultimate **Enhanced Barriers** pre-flight warning (Polaris RX 570 `0x887A0004`), and upgraded **Cloudflare Worker `v0.7.4`** (`4-min` coalescing, `60-min` meta touch, `90 s` stats cache, quota cooldown, exact **`relay-removal`/`device-hung`/`enhanced-barriers`/`oom`** crash bucketing).' },
+    ],
+  },
+  {
     id: 'v0.7.3',
     version: '0.7.3',
     group: '0.7',
-    latest: true,
     entries: [
       { area: 'DXCache Adaptive Retrim Backoff', category: 'fixed', text: 'Eliminated the **`493-1,212 ms` every-8-second** pressure-retrim storm caught in the `17:16` `v0.7.2` RTX 5060 playtest (`mapped_mb=10240`, `new_views=0`). **`drivercache.rs`** now uses exponential backoff (`8s -> 20s -> 45s -> 90s -> 120s`, immediately `>= 60s` after any slow empty scan) and resets on new views or RAM recovery.' },
       { area: '8 GB Neural Rendering Admission Guard', category: 'fixed', text: 'Added **`fits_live_feature_budget()`** in **`dlss/nr.rs`** reserving NGX **`feature_bytes(work)`** (`~420 MB` at `1080p`) alongside `base_bytes` and blocking activation when `shared_used >= 512 MiB` on `<= 10 GiB` GPUs — preventing instant **`2.9-5.8 FPS`** VRAM thrash while leaving `> 10 GiB` cards unaffected.' },

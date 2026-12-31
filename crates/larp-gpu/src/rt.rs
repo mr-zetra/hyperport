@@ -5045,7 +5045,13 @@ fn describe(g: u64, stand_in: u64) -> Result<Described, Refusal> {
     let present = |yes: bool| if yes { stand_in } else { 0 };
     let desc = D3D12_RAYTRACING_GEOMETRY_DESC {
         Type: D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
-        Flags: D3D12_RAYTRACING_GEOMETRY_FLAGS(geometry_flags_for(flags, rt_force_opaque())),
+        Flags: D3D12_RAYTRACING_GEOMETRY_FLAGS({
+            let force = rt_force_opaque();
+            if force && (flags & 1) == 0 {
+                RT_OPAQUE_APPLIED.fetch_add(1, Ordering::Relaxed);
+            }
+            geometry_flags_for(flags, force)
+        }),
         Anonymous: D3D12_RAYTRACING_GEOMETRY_DESC_0 {
             Triangles: D3D12_RAYTRACING_GEOMETRY_TRIANGLES_DESC {
                 Transform3x4: present(transform != 0),
@@ -5073,9 +5079,30 @@ fn geometry_flags_for(raw_flags: u32, force_opaque: bool) -> i32 {
 
 static RT_FORCE_OPAQUE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static RT_FORCE_OPAQUE_ENV_INIT: OnceLock<bool> = OnceLock::new();
+static RT_OPAQUE_APPLIED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 pub fn set_rt_force_opaque(on: bool) {
-    RT_FORCE_OPAQUE.store(on, Ordering::Relaxed);
+    let was = RT_FORCE_OPAQUE.swap(on, Ordering::Relaxed);
+    if was != on {
+        tracing::info!(
+            enabled = on,
+            applied_blas = RT_OPAQUE_APPLIED.load(Ordering::Relaxed),
+            "RT safe opaque: {} (applies to newly built triangle BLAS geometry)",
+            if on { "on" } else { "off" }
+        );
+    }
+}
+
+pub fn rt_force_opaque_status() -> String {
+    let on = rt_force_opaque();
+    let count = RT_OPAQUE_APPLIED.load(Ordering::Relaxed);
+    if on {
+        format!("On ({count} triangle BLAS forced opaque)")
+    } else if count > 0 {
+        format!("Off ({count} earlier BLAS forced opaque)")
+    } else {
+        "Off (native triangle BLAS flags)".to_owned()
+    }
 }
 
 fn rt_force_opaque() -> bool {

@@ -4,7 +4,7 @@
   <img src="assets/logo-nobg.png" alt="Hyperport Reborn Emblem" width="168" height="168" />
 </p>
 
-# HYPERPORT REBORN — v0.7.3
+# HYPERPORT REBORN — v0.7.4
 
 **Universal Windows x64 DirectX 12 Compatibility Runtime, Desktop Command Workstation & $0 Serverless Cloud Telemetry**
 
@@ -35,19 +35,19 @@ Your original game installation remains **100% read-only** while translated DXIL
 
 <img src="assets/emerald-divider.svg" alt="" width="100%" />
 
-### What's New in v0.7.3 — Hyperport Reborn (New Year Special 2027)
+### What's New in v0.7.4 — Hyperport Reborn (New Year Special 2027)
 
-- **DXCache Adaptive Retrim Backoff (`drivercache.rs`)**: Eliminated the `493–1,212 ms` every-8 s zero-new-view retrim storm seen on `10,240 MB` mapped caches in the `17:16` `v0.7.2` RTX 5060 playtest (`8 s → 20 s → 45 s → 90 s → 120 s` exponential backoff, `≥ 60 s` immediately after slow empty passes, resets on new views or RAM recovery).
-- **8 GB Neural Rendering Admission Guard (`dlss/nr.rs`)**: Added `fits_live_feature_budget()` reserving estimated NGX feature memory (`~420 MB` at `1080p`) alongside `base_bytes` and blocking activation at `≥ 512 MiB` shared spill on `≤ 10 GiB` GPUs so NR `100%` cannot drop 8 GB cards to `2.9–5.8 FPS`.
-- **Compact Tight-Switch Layout & Verified Spill Recovery (`poolheap.rs`, `residency_priority.rs`)**: Lowered `skip_whole_isolation_on_tight_switch` from `92%` / `512 MiB` shared to `82%` / `256 MiB` shared (stops `7,221 / 6,906 MB` double-buffer spikes during `DLSS ↔ FSR ↔ XeSS` switches) and verified `fence.GetCompletedValue() >= 1` after `EnqueueMakeResident`.
-- **3-Engine GPU Anti-Ghosting Parity (`dlssfg.rs`, `xefg.rs`)**: Wired the shared GPU `NaN`/`Inf`/velocity-spike/letterbox motion-vector sanitizer into Intel **`XeSS-FG`** (`xefg::tag`) matching **DLSS-G** and **FSR-FG**, unified F9/F10 VRAM bars against DXGI budget with explicit `(target X.X)` labels, and synced `Theme::ZETRA_GREEN` exactly with `launcher/src/style.css`.
-- **Launcher Architecture Badge, Full `v0.1.0` → `v0.7.3` History & Consolidated Foundation**: Surfaces **`Windows x64` / `ARM64 (Experimental)` / `Linux / Proton (Experimental)`** in the Play hardware strip, preserves **42 unique release entries (`v0.1.0` → `v0.7.3`)** inside the Launcher **What's New** workstation alongside [`docs/PLATFORM_SUPPORT.md`](docs/PLATFORM_SUPPORT.md) and [`scripts/launch-linux-experimental.sh`](scripts/launch-linux-experimental.sh), and carries forward all `v0.1.0`–`v0.7.2` engine, memory, hardening, WebAudio, and `15×` leaner Cloudflare D1 upgrades.
+- **Baseline-Relative Shared Memory Spill (`cardmem.rs`, 7 Subsystems)**: Fixed Windows 11 WDDM 3.2 `NonLocal` baseline (`1.1–1.3 GiB`) falsely triggering spill throttling across `cardmem.rs`, `placeline.rs`, `trim.rs`, `mips.rs`, `poolheap.rs`, `host.rs`, and `dlssfg.rs` by tracking excess `cardmem::shared_spill()`.
+- **Neural Rendering Unblocked + Auto-Scale (`dlss/nr.rs`)**: Removed the permanent `shared_used >= 512 MiB` hard block, added automatic `100% → 75% → 50%` resolution scaling on `≤ 10 GiB` GPUs, and displayed exact VRAM headroom/auto-scale reasons inside F10.
+- **Proactive Compact Switch Layout (`poolheap.rs`)**: Selected compact tiled layout *before* `try_layout()` during tight live pool replacements (fixing the `3.5–7.0 FPS` lock on `dlss → xess` / `xess → TAAU` switches caused by `1,822 MB` isolated + `757 MB` tiled double-allocations).
+- **FSR 2× Driving Anti-Ghosting & Streamline Thread-Safety (`dlssfg.rs`, `fsrfg.rs`, `streamline.rs`)**: Tightened `fg_artifact_guards` resets (`65 ms` balanced / `48 ms` strict) and proportional `65%`/`50%` MV spike clamping, enforced present-thread affinity on `slDLSSGGetState`, deduplicated `slDLSSGSetOptions()` per Reflex frame, and calmed `14×` DLSS-G re-arm churn (`180` presents / `30 s` cooldown).
+- **Observable Experimental UI, Polaris Check & Full `v0.1.0` → `v0.7.4` History**: Wired live F10 status + `INFO` logs for `rt_safe_opaque` and `fg_artifact_guards`, added pre-DX12-Ultimate **Enhanced Barriers** pre-flight guidance (`0x887A0004`), preserved **43 unique release entries (`v0.1.0` → `v0.7.4`)** inside the Launcher What's New timeline, and deployed **Cloudflare Worker `v0.7.4`** (`4-min` coalescing + exact crash-signature bucketing).
 
 <img src="assets/emerald-divider.svg" alt="" width="100%" />
 
 ## Supported Hardware & Features
 
-| Component | Support in Hyperport Reborn v0.7.3 |
+| Component | Support in Hyperport Reborn v0.7.4 |
 | --- | --- |
 | **CPUs** | **Intel** & **AMD** x64 (`SSE4.2`, `AVX`, `AVX2`, `FMA`, `BMI1`, `BMI2`, Hybrid P/E topology scheduling, `vehlock` + `vehfree`, WDDM batching & submit-ahead) |
 | **GPUs** | **NVIDIA** (GTX 900/10/16 & RTX 20/30/40/50 + NVAPI CVV), **AMD Radeon** (Polaris, Vega & RDNA 1–4 + `FSR 4` model select), & **Intel Arc / Iris Xe / UHD** (`Arc` atomic64 + DXR Tier 1.1 gating) |

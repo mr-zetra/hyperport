@@ -4,6 +4,16 @@ All notable changes to **Hyperport** are documented below. Full per-version note
 
 ---
 
+## [v0.7.4](docs/releases/v0.7.4.md) — New Year Special 2027 (Real Shared-Spill Baseline, NR Auto-Scale, Proactive Switch Layout, FSR Driving & Streamline Fixes)
+
+- **Baseline-Relative Shared Memory Spill (`cardmem.rs`, `placeline.rs`, `trim.rs`, `mips.rs`, `poolheap.rs`, `host.rs`, `dlssfg.rs`)**: Added `SHARED_BASELINE` + `cardmem::shared_spill()` so Windows 11 WDDM 3.2 `NonLocal` usage (`1.1–1.3 GiB`) no longer triggers false-positive spill throttling, DLSS-G teardowns, or unnecessary queue drains (`1619 → 1619`).
+- **Neural Rendering Unblocked + Auto-Scale (`dlss/nr.rs`)**: Removed the permanent `shared_used >= 512 MiB` hard block in `fits_live_feature_budget()`, added automatic `100% → 75% → 50%` VRAM-aware scale step-down on `≤ 10 GiB` cards, and exposed exact headroom/auto-scale reasons inside `nr::status()`.
+- **Proactive Compact Switch Layout (`poolheap.rs`)**: Checked `skip_whole_isolation_on_tight_switch()` *before* `try_layout()` during live pool replacements on tight GPUs, fixing the `3.5–7.0 FPS` lock caused by double-allocating `1,822 MB` isolated + `757 MB` tiled over live old pools.
+- **FSR 2× Driving Anti-Ghosting & Streamline Thread-Safety (`dlssfg.rs`, `fsrfg.rs`, `streamline.rs`)**: Tightened `fg_artifact_guards` resets (`65 ms` balanced / `48 ms` strict) and proportional `65%`/`50%` MV spike clamping (fixing `58 ms` rear-bumper stretching seen in `135444.png`), upgraded first-frame FG input logs to `INFO`, enforced present-thread affinity on `slDLSSGGetState`, deduplicated `slDLSSGSetOptions()` per Reflex frame, and calmed `14×` DLSS-G re-arm churn (`180` presents / `30 s` cooldown).
+- **Observable Experimental UI, Polaris Pre-Flight & Worker `v0.7.4` (`rt.rs`, `settings.rs`, `pcsetup.rs`, `hyperport-server`)**: Added live F10 status readouts + `INFO` toggle logs for `rt_safe_opaque` and `fg_artifact_guards`, added Launcher `check_enhanced_barriers` for Polaris/Vega/Maxwell (`0x887A0004`), expanded `RELEASE_TIMELINE` to **43 unique entries (`v0.1.0` → `v0.7.4`)**, raised D1 heartbeat coalescing to `4 min` (`60 min` meta touch, `90 s` stats cache, quota cooldown), and added exact crash-signature bucketing (`relay-removal`, `enhanced-barriers`, `device-hung`, `oom`).
+
+---
+
 ## [v0.7.3](docs/releases/v0.7.3.md) — New Year Special 2027 (DXCache Backoff, 8 GB NR Guard, 3-Engine MV Sanitizer & `v0.1.0`–`v0.7.3` History)
 
 - **DXCache Adaptive Retrim Backoff (`crates/larp-gpu/src/drivercache.rs`)**: Fixed the `493–1,212 ms` every-8 s zero-new-view retrim storm seen on `10,240 MB` mapped caches in the `17:16` `v0.7.2` RTX 5060 playtest (`8 s → 20 s → 45 s → 90 s → 120 s` exponential backoff, `≥ 60 s` immediately after slow empty passes `≥ 150 ms`, resets on new views or RAM recovery).
