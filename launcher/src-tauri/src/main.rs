@@ -708,7 +708,7 @@ fn collect_error_files(dir: &Path, out: &mut Vec<PathBuf>) {
             if name != "archive" {
                 collect_error_files(&p, out);
             }
-        } else if p.is_file() && name != "launcher.prev.log" && !name.contains(".prev.") {
+        } else if p.is_file() && name != "launcher.prev.log" && !name.contains(".prev.") && !name.contains("-prev.") {
             out.push(p);
         }
     }
