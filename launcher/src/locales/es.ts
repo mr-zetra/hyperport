@@ -1387,4 +1387,9 @@ export default {
   "Ambient soundscape preset": "Ambient soundscape preset",
   "Copy Exclusion Command": "Copiar comando de exclusión",
   "Copied PowerShell exclusion command. Run it in Administrator PowerShell to unblock Hyperport.exe.": "Comando de exclusión de PowerShell copiado. Ejecútalo en PowerShell como administrador para desbloquear Hyperport.exe.",
+  "Experimental (off by default). Treats triangle BLAS geometry as opaque to isolate RDNA3 / RX 7600 any-hit RT hangs; alpha-tested shadows may simplify.": "Experimental (desactivado por defecto). Trata la geometría triangular BLAS como opaca para aislar bloqueos RDNA3 / RX 7600.",
+  "RT Safe Opaque (Experimental)": "RT opaco seguro (Experimental)",
+  "FG Anti-Ghost Guards (Experimental)": "Protección antighosting FG (Experimental)",
+  "Experimental (balanced by default). Sanitizes NaN/Inf/spike motion vectors and tightens hitch/driving resets across DLSS-G, FSR-FG, and XeSS-FG. Strict also zeroes letterbox bars.": "Experimental (equilibrado por defecto). Limpia vectores NaN/Inf y ajusta reinicios en tirones/conducción para DLSS-G, FSR-FG y XeSS-FG.",
+  "Strict": "Estricto",
 }

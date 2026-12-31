@@ -14,7 +14,11 @@ static SOURCE: OnceLock<(PathBuf, Choices)> = OnceLock::new();
 static DEVICE: OnceLock<(String, String, u32)> = OnceLock::new();
 
 pub fn observe_settings(path: &Path, choices: Choices) {
-    let _ = SOURCE.set((path.with_file_name("vram-observed.json"), choices));
+    let target = path.with_file_name("vram-observed.json");
+    if cfg!(not(test)) {
+        let _ = fs::remove_file(&target);
+    }
+    let _ = SOURCE.set((target, choices));
 }
 
 pub(crate) fn observe_adapter(name: &str, version: String, vendor: u32) {

@@ -61,6 +61,13 @@ pub enum Target {
     /// The size its model works at, each side as a part of the picture's
     /// (`larp_gpu::dlss::nr::ask_scale`): 1, 0.75, 0.5 or 0.25.
     NeuralRenderingScale,
+    /// Experimental diagnostic (`LARP_RT_FORCE_OPAQUE`): treats triangle BLAS
+    /// geometry as opaque to isolate RDNA3 / RX 7600 any-hit TDR hangs.
+    RtSafeOpaque,
+    /// Experimental anti-ghosting guards (`LARP_FG_ARTIFACT_GUARDS`): 0 off,
+    /// 1 balanced (default: NaN/Inf/spike MV sanitize + 80 ms hitch reset),
+    /// 2 strict (adds letterbox zeroing + 55 ms reset + tighter driving cut).
+    FgArtifactGuards,
     /// The pictures frame generation makes to each of the title's frames
     /// (`larp_gpu::dlssfg`): 0 none, 1 to 3.
     FrameGeneration,
@@ -137,6 +144,8 @@ impl Target {
             Target::RayReconstruction => Some("off"),
             Target::NeuralRendering => Some("off"),
             Target::NeuralRenderingScale => Some("100%"),
+            Target::RtSafeOpaque => Some("off"),
+            Target::FgArtifactGuards => Some("balanced"),
             Target::Sharpener => Some("rcas"),
             Target::Reflex => Some("on"),
             Target::Vrr => Some("auto"),
@@ -185,6 +194,8 @@ impl Target {
             | Target::RayReconstruction
             | Target::NeuralRendering
             | Target::NeuralRenderingScale
+            | Target::RtSafeOpaque
+            | Target::FgArtifactGuards
             | Target::FrameGeneration
             | Target::FrameGenerator
             | Target::TextureDetail
@@ -748,6 +759,26 @@ pub const SETTINGS: &[Setting] = &[
         choices: &[c("100%", 1.0), c("75%", 0.75), c("50%", 0.5), c("25%", 0.25)],
         when: When::Now,
         env: None,
+    },
+    Setting {
+        key: "rt_safe_opaque",
+        page: Page::Picture,
+        label: "RT Safe Opaque (Experimental)",
+        about: "Off by default. Treats triangle BLAS geometry as opaque to help isolate RDNA3 / RX 7600 any-hit ray-tracing hangs (may simplify alpha-tested shadows).",
+        target: Target::RtSafeOpaque,
+        choices: &[c("off", 0.0), c("on", 1.0)],
+        when: When::Now,
+        env: Some("LARP_RT_FORCE_OPAQUE"),
+    },
+    Setting {
+        key: "fg_artifact_guards",
+        page: Page::Picture,
+        label: "FG Anti-Ghost Guards (Experimental)",
+        about: "Balanced by default. Sanitizes NaN/Inf/spike motion vectors and tightens frame-generation hitch/driving resets across DLSS-G, FSR-FG, and XeSS-FG.",
+        target: Target::FgArtifactGuards,
+        choices: &[c("balanced", 1.0), c("off", 0.0), c("strict", 2.0)],
+        when: When::Now,
+        env: Some("LARP_FG_ARTIFACT_GUARDS"),
     },
     Setting {
         key: "frame_generation",

@@ -5045,7 +5045,7 @@ fn describe(g: u64, stand_in: u64) -> Result<Described, Refusal> {
     let present = |yes: bool| if yes { stand_in } else { 0 };
     let desc = D3D12_RAYTRACING_GEOMETRY_DESC {
         Type: D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
-        Flags: D3D12_RAYTRACING_GEOMETRY_FLAGS(flags as i32 & 3),
+        Flags: D3D12_RAYTRACING_GEOMETRY_FLAGS(geometry_flags_for(flags, rt_force_opaque())),
         Anonymous: D3D12_RAYTRACING_GEOMETRY_DESC_0 {
             Triangles: D3D12_RAYTRACING_GEOMETRY_TRIANGLES_DESC {
                 Transform3x4: present(transform != 0),
@@ -5062,6 +5062,28 @@ fn describe(g: u64, stand_in: u64) -> Result<Described, Refusal> {
         },
     };
     Ok(Described { desc, index_format, vertex_format, transform, indices, vertices, ib, vb, stride, swap })
+}
+
+/// Clean-room diagnostic toggle (`LARP_RT_FORCE_OPAQUE=1` or runtime setting)
+/// that treats triangle BLAS geometry as opaque to isolate RDNA3 any-hit hangs.
+fn geometry_flags_for(raw_flags: u32, force_opaque: bool) -> i32 {
+    let masked = (raw_flags & 3) as i32;
+    if force_opaque { masked | 1 } else { masked }
+}
+
+static RT_FORCE_OPAQUE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static RT_FORCE_OPAQUE_ENV_INIT: OnceLock<bool> = OnceLock::new();
+
+pub fn set_rt_force_opaque(on: bool) {
+    RT_FORCE_OPAQUE.store(on, Ordering::Relaxed);
+}
+
+fn rt_force_opaque() -> bool {
+    let env_default = *RT_FORCE_OPAQUE_ENV_INIT.get_or_init(|| {
+        std::env::var("LARP_RT_FORCE_OPAQUE")
+            .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"))
+    });
+    env_default || RT_FORCE_OPAQUE.load(Ordering::Relaxed)
 }
 
 /// Keep the traversal preference consistent between sizing, builds and updates.
@@ -9259,6 +9281,14 @@ mod meshlet_bounds_tests {
 #[cfg(test)]
 mod triangles_shader_tests {
     use super::*;
+
+    #[test]
+    fn rt_force_opaque_helper_preserves_default_and_sets_bit() {
+        assert_eq!(geometry_flags_for(0, false), 0);
+        assert_eq!(geometry_flags_for(2, false), 2);
+        assert_eq!(geometry_flags_for(0, true), 1);
+        assert_eq!(geometry_flags_for(2, true), 3);
+    }
 
     #[test]
     fn triangles_shader_hoists_transform_loads_and_compiles() {

@@ -245,6 +245,10 @@ options! {
         "neural_rendering_scale" => row("Neural Rendering resolution",
             "Lower values reduce GPU work and soften fine detail. Your display resolution stays the same.")
             .slider().when(|v| v("neural_rendering") > 0.0),
+        "rt_safe_opaque" => row("RT safe opaque",
+            "Treats triangle BLAS geometry as opaque to isolate RDNA3 / RX 7600 any-hit ray-tracing hangs."),
+        "fg_artifact_guards" => row("FG anti-ghost guards",
+            "Sanitizes NaN/Inf/spike motion vectors and tightens hitch/driving resets across DLSS-G, FSR-FG and XeSS-FG."),
     }
     SCREEN("Screen") {
         "display_mode" => row("Display mode", "Alt+Enter switches between them while you play."),

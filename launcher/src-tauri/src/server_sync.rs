@@ -334,7 +334,11 @@ pub fn submit_bug_report(
 
         let launcher_log = base.join("logs").join("launcher.log");
         if let Ok(text) = fs::read_to_string(&launcher_log) {
-            let tail: String = text
+            let scoped = match text.rfind("=== Hyperport ") {
+                Some(pos) => &text[pos..],
+                None => text.as_str(),
+            };
+            let tail: String = scoped
                 .lines()
                 .rev()
                 .take(400)

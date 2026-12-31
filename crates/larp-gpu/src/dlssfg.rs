@@ -149,6 +149,55 @@ static ASKED: AtomicU32 = AtomicU32::new(0);
 /// The generator last given to [`ask_generator`]: 1 DLSS, 2 FSR, 3 XeSS,
 /// 0 the default.
 static ASKED_GENERATOR: AtomicU32 = AtomicU32::new(0);
+/// Anti-ghosting & artifact guard tier (`LARP_FG_ARTIFACT_GUARDS`):
+/// 0 = off (legacy), 1 = balanced (default: NaN/Inf/spike MV sanitize + 80 ms hitch reset),
+/// 2 = strict (adds letterbox MV zeroing + 55 ms hitch reset + tighter driving camera-cut).
+static FG_ARTIFACT_GUARDS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(1);
+static FG_ARTIFACT_GUARDS_ENV: OnceLock<Option<u8>> = OnceLock::new();
+
+pub fn set_artifact_guards(mode: u8) {
+    FG_ARTIFACT_GUARDS.store(mode.min(2), Relaxed);
+}
+
+pub(crate) fn artifact_guards() -> u8 {
+    let env = *FG_ARTIFACT_GUARDS_ENV.get_or_init(|| {
+        std::env::var("LARP_FG_ARTIFACT_GUARDS").ok().and_then(|v| {
+            match v.trim().to_ascii_lowercase().as_str() {
+                "0" | "off" | "none" | "false" => Some(0),
+                "1" | "balanced" | "auto" | "on" | "true" => Some(1),
+                "2" | "strict" | "max" => Some(2),
+                _ => None,
+            }
+        })
+    });
+    env.unwrap_or_else(|| FG_ARTIFACT_GUARDS.load(Relaxed)).min(2)
+}
+
+pub(crate) fn hitch_reset_ms() -> f32 {
+    hitch_reset_ms_for(artifact_guards())
+}
+
+fn hitch_reset_ms_for(mode: u8) -> f32 {
+    match mode {
+        0 => 120.0,
+        2 => 55.0,
+        _ => 80.0,
+    }
+}
+
+fn camera_cut_limits_for(mode: u8) -> (f32, f32, f32) {
+    if mode >= 2 {
+        (8.0 * 8.0, 0.80, 0.10)
+    } else {
+        (12.0 * 12.0, 0.70, 0.14)
+    }
+}
+
+fn sanitize_fg_flags(mode: u8, letterbox_env: bool) -> u32 {
+    let letterbox = letterbox_env || mode >= 2;
+    let finite_mv = mode >= 1;
+    u32::from(letterbox) | (u32::from(finite_mv) << 1)
+}
 /// Set once `ask` or `ask_generator` has been called from loaded/live settings.
 static SETTINGS_SEEN: AtomicBool = AtomicBool::new(false);
 
@@ -2289,7 +2338,8 @@ pub(crate) fn present(
     let reset = p.anew
         || inputs.reset
         || p.upscaler_epoch != upscaler_epoch
-        || frame_ms > 120.0
+        || !frame_ms.is_finite()
+        || frame_ms > hitch_reset_ms()
         || p.earlier.is_none_or(|b| camera_cut(&b, &view));
     let mut feature = p.feature.clone().filter(|f| f.made_for == wanted);
     let mut made = None;
@@ -2749,7 +2799,10 @@ fn streamline_frame(
         *earlier = None;
     }
     let [right, up, forward, position] = view.axes();
-    let scale = |v: f32| if v == 0.0 { 1.0 } else { v };
+    let scale = |v: f32| if !v.is_finite() || v == 0.0 { 1.0 } else { v };
+    let bad_dlss_mv = !inputs.jitter.iter().all(|c| c.is_finite())
+        || !inputs.vectors_scale.iter().all(|c| c.is_finite() && *c != 0.0);
+    let safe_jitter = inputs.jitter.map(|c| if c.is_finite() { c } else { 0.0 });
     let mut constants = crate::streamline::Constants::default();
     constants.view_to_clip = single(&view.to_clip);
     constants.clip_to_view = single(&view.from_clip);
@@ -2758,15 +2811,19 @@ fn streamline_frame(
     let at = Instant::now();
     let mut usual = None;
     let cut = earlier.as_ref().is_some_and(|old| camera_cut(&old.view, &view));
+    let dlss_hitch = earlier.as_ref().is_some_and(|old| {
+        artifact_guards() >= 1 && at.saturating_duration_since(old.at).as_secs_f32() * 1000.0 > hitch_reset_ms()
+    });
+    let force_reset = inputs.reset || cut || bad_dlss_mv || dlss_hitch;
     let previous = earlier.as_ref().filter(|old| {
-        if old.formats != formats || inputs.reset || cut {
+        if old.formats != formats || force_reset {
             return false;
         }
         usual = old.usual;
         !history_gap(&mut usual, at.saturating_duration_since(old.at))
     });
-    let reset = view.set_history(&mut constants, previous.map(|old| &old.view), inputs.reset || cut);
-    constants.jitter = inputs.jitter;
+    let reset = view.set_history(&mut constants, previous.map(|old| &old.view), force_reset);
+    constants.jitter = safe_jitter;
     // Streamline wants the vectors normalised (a screen's width is 1): the
     // upscaler's scale (to pixels of the vectors' texture) over that size,
     // as Darner gives it.
@@ -3371,12 +3428,13 @@ fn camera_cut(before: &View, now: &View) -> bool {
     let pos_sq = dx * dx + dy * dy + dz * dz;
     let fwd_dot = fwd_a[0] * fwd_b[0] + fwd_a[1] * fwd_b[1] + fwd_a[2] * fwd_b[2];
     let fov_delta = (before.fov - now.fov).abs();
+    let (pos_sq_max, fwd_dot_min, fov_delta_max) = camera_cut_limits_for(artifact_guards());
     !pos_sq.is_finite()
         || !fwd_dot.is_finite()
         || !fov_delta.is_finite()
-        || pos_sq > (12.0 * 12.0)
-        || fwd_dot < 0.7
-        || fov_delta > 0.14
+        || pos_sq > pos_sq_max
+        || fwd_dot < fwd_dot_min
+        || fov_delta > fov_delta_max
 }
 
 fn use_hudless_tag(over_count: usize) -> bool {
@@ -3490,20 +3548,30 @@ RWTexture2D<float2> mv : register(u0);
 cbuffer MaskParams : register(b0) {
     uint mv_w;
     uint mv_h;
-    uint _pad0;
+    uint flags;
     uint _pad1;
 };
 
 [numthreads(8, 8, 1)]
 void mask2_main(uint3 dtid : SV_DispatchThreadID) {
     if (dtid.x >= mv_w || dtid.y >= mv_h) return;
-    uint2 b = in_bounds.Load2(0);
-    float top_uv = asfloat(b.x);
-    float bottom_uv = asfloat(b.y);
-    if (top_uv <= 0.0 && bottom_uv >= 1.0) return;
-    float v = (float(dtid.y) + 0.5) / float(mv_h);
-    if (v <= top_uv || v >= bottom_uv) {
-        mv[dtid.xy] = float2(0.0, 0.0);
+    if ((flags & 1u) != 0u) {
+        uint2 b = in_bounds.Load2(0);
+        float top_uv = asfloat(b.x);
+        float bottom_uv = asfloat(b.y);
+        if (top_uv > 0.0 || bottom_uv < 1.0) {
+            float v = (float(dtid.y) + 0.5) / float(mv_h);
+            if (v <= top_uv || v >= bottom_uv) {
+                mv[dtid.xy] = float2(0.0, 0.0);
+                return;
+            }
+        }
+    }
+    if ((flags & 2u) != 0u) {
+        float2 m = mv[dtid.xy];
+        if (!isfinite(m.x) || !isfinite(m.y) || abs(m.x) > 4096.0 || abs(m.y) > 4096.0) {
+            mv[dtid.xy] = float2(0.0, 0.0);
+        }
     }
 }
 "#;
@@ -3514,20 +3582,30 @@ RWTexture2D<float4> mv : register(u0);
 cbuffer MaskParams : register(b0) {
     uint mv_w;
     uint mv_h;
-    uint _pad0;
+    uint flags;
     uint _pad1;
 };
 
 [numthreads(8, 8, 1)]
 void mask4_main(uint3 dtid : SV_DispatchThreadID) {
     if (dtid.x >= mv_w || dtid.y >= mv_h) return;
-    uint2 b = in_bounds.Load2(0);
-    float top_uv = asfloat(b.x);
-    float bottom_uv = asfloat(b.y);
-    if (top_uv <= 0.0 && bottom_uv >= 1.0) return;
-    float v = (float(dtid.y) + 0.5) / float(mv_h);
-    if (v <= top_uv || v >= bottom_uv) {
-        mv[dtid.xy] = float4(0.0, 0.0, 0.0, 0.0);
+    if ((flags & 1u) != 0u) {
+        uint2 b = in_bounds.Load2(0);
+        float top_uv = asfloat(b.x);
+        float bottom_uv = asfloat(b.y);
+        if (top_uv > 0.0 || bottom_uv < 1.0) {
+            float v = (float(dtid.y) + 0.5) / float(mv_h);
+            if (v <= top_uv || v >= bottom_uv) {
+                mv[dtid.xy] = float4(0.0, 0.0, 0.0, 0.0);
+                return;
+            }
+        }
+    }
+    if ((flags & 2u) != 0u) {
+        float4 m = mv[dtid.xy];
+        if (!isfinite(m.x) || !isfinite(m.y) || abs(m.x) > 4096.0 || abs(m.y) > 4096.0) {
+            mv[dtid.xy] = float4(0.0, 0.0, 0.0, 0.0);
+        }
     }
 }
 "#;
@@ -3770,7 +3848,8 @@ fn sanitize_letterbox_vectors(
     vectors_state: D3D12_RESOURCE_STATES,
     vectors_size: [u32; 2],
 ) {
-    if !letterbox_sanitizer_enabled() || src_size[0] < 64 || src_size[1] < 64 || vectors_size[0] == 0 || vectors_size[1] == 0 {
+    let flags = sanitize_fg_flags(artifact_guards(), letterbox_sanitizer_enabled());
+    if flags == 0 || src_size[0] < 64 || src_size[1] < 64 || vectors_size[0] == 0 || vectors_size[1] == 0 {
         return;
     }
     // SAFETY: live D3D12 resources.
@@ -3831,25 +3910,32 @@ fn sanitize_letterbox_vectors(
     };
     let bounds_slot_va = pass.bounds_va + u64::from(slot) * 64;
     let detect_consts = [actual_src_w, actual_src_h, 0u32, 0u32];
-    let mask_consts = [vectors_size[0], vectors_size[1], 0u32, 0u32];
+    let mask_consts = [vectors_size[0], vectors_size[1], flags, 0u32];
+    let letterbox_on = (flags & 1) != 0;
     // SAFETY: descriptor heap slots are ring-allocated (128 frames), resources and barriers are valid.
     unsafe {
-        host.device.CreateShaderResourceView(src, Some(&srv_desc), cpu(0));
+        if letterbox_on {
+            host.device.CreateShaderResourceView(src, Some(&srv_desc), cpu(0));
+        }
         host.device.CreateUnorderedAccessView(vectors, None, Some(&uav_desc), cpu(1));
-
-        list.ResourceBarrier(&[transition(&pass.bounds, LETTERBOX_BOUNDS_REST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)]);
         list.SetDescriptorHeaps(&[Some(pass.views.clone())]);
-        list.SetComputeRootSignature(&pass.detect_root);
-        list.SetPipelineState(&pass.detect_pso);
-        list.SetComputeRootDescriptorTable(0, gpu(0));
-        list.SetComputeRootUnorderedAccessView(1, bounds_slot_va);
-        list.SetComputeRoot32BitConstants(2, 4, detect_consts.as_ptr().cast(), 0);
-        list.Dispatch(1, 1, 1);
 
-        list.ResourceBarrier(&[
-            transition(&pass.bounds, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, LETTERBOX_BOUNDS_REST),
-            transition(vectors, vectors_state, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
-        ]);
+        if letterbox_on {
+            list.ResourceBarrier(&[transition(&pass.bounds, LETTERBOX_BOUNDS_REST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)]);
+            list.SetComputeRootSignature(&pass.detect_root);
+            list.SetPipelineState(&pass.detect_pso);
+            list.SetComputeRootDescriptorTable(0, gpu(0));
+            list.SetComputeRootUnorderedAccessView(1, bounds_slot_va);
+            list.SetComputeRoot32BitConstants(2, 4, detect_consts.as_ptr().cast(), 0);
+            list.Dispatch(1, 1, 1);
+
+            list.ResourceBarrier(&[
+                transition(&pass.bounds, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, LETTERBOX_BOUNDS_REST),
+                transition(vectors, vectors_state, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
+            ]);
+        } else {
+            list.ResourceBarrier(&[transition(vectors, vectors_state, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)]);
+        }
         list.SetComputeRootSignature(&pass.mask_root);
         list.SetPipelineState(if channels == 4 { &pass.mask4_pso } else { &pass.mask2_pso });
         list.SetComputeRootShaderResourceView(0, bounds_slot_va);
@@ -3909,8 +3995,9 @@ mod tests {
     use super::{
         Arc, AtomicBool, COPY_SLOTS, CopySlot, DXGI_FORMAT_R8G8B8A8_TYPELESS, DXGI_FORMAT_R8G8B8A8_UNORM,
         DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_FORMAT_R16G16_FLOAT, DXGI_FORMAT_R16G16_TYPELESS,
-        DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_UNKNOWN, View, camera_cut, color_srv_format,
-        continuous_interval, copy_slot, dlss_status, mv_typed_uav_format, recent_presents, use_hudless_tag,
+        DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_UNKNOWN, View, camera_cut, camera_cut_limits_for,
+        color_srv_format, continuous_interval, copy_slot, dlss_status, hitch_reset_ms_for,
+        mv_typed_uav_format, recent_presents, sanitize_fg_flags, use_hudless_tag,
     };
 
     fn test_view(pos: [f64; 3], forward: [f64; 3], fov: f32) -> View {
@@ -4191,6 +4278,20 @@ mod tests {
 
         let lens_cut = test_view([0.0, 0.0, 0.0], [0.0, 0.0, -1.0], 0.65);
         assert!(camera_cut(&a, &lens_cut));
+    }
+
+    #[test]
+    fn fg_artifact_guards_flags_and_thresholds() {
+        assert_eq!(sanitize_fg_flags(0, false), 0);
+        assert_eq!(sanitize_fg_flags(0, true), 1);
+        assert_eq!(sanitize_fg_flags(1, false), 2);
+        assert_eq!(sanitize_fg_flags(1, true), 3);
+        assert_eq!(sanitize_fg_flags(2, false), 3);
+        assert_eq!(hitch_reset_ms_for(0), 120.0);
+        assert_eq!(hitch_reset_ms_for(1), 80.0);
+        assert_eq!(hitch_reset_ms_for(2), 55.0);
+        assert!(camera_cut_limits_for(2).0 < camera_cut_limits_for(1).0);
+        assert!(camera_cut_limits_for(2).1 > camera_cut_limits_for(1).1);
     }
 
     #[test]

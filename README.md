@@ -4,7 +4,7 @@
   <img src="assets/logo-nobg.png" alt="Hyperport Reborn Emblem" width="168" height="168" />
 </p>
 
-# HYPERPORT REBORN — v0.7.0
+# HYPERPORT REBORN — v0.7.2
 
 **Universal Windows x64 DirectX 12 Compatibility Runtime, Desktop Command Workstation & $0 Serverless Cloud Telemetry**
 
@@ -17,7 +17,7 @@
 
 *Created, Engineered & Maintained by [**Zetra (`mr-zetra`)**](https://github.com/mr-zetra)*
 
-[GitHub Repo](https://github.com/mr-zetra/hyperport) · [GTAHub Mirror](https://git.gtahub.st/zetra_x/hyperport) · [Live Portal](https://hyperport-server.zetrax472.workers.dev) · [Changelog](CHANGELOG.md) · [Architecture](docs/ARCHITECTURE.md) · [Build Guide](docs/BUILD_AND_TEST.md) · [Report a Bug](.github/ISSUE_TEMPLATE/bug_report.yml)
+[GitHub Repo](https://github.com/mr-zetra/hyperport) · [GTAHub Mirror](https://git.gtahub.st/zetra_x/hyperport) · [Live Portal](https://hyperport-server.zetrax472.workers.dev) · [Platforms](docs/PLATFORM_SUPPORT.md) · [Changelog](CHANGELOG.md) · [Architecture](docs/ARCHITECTURE.md) · [Build Guide](docs/BUILD_AND_TEST.md) · [Report a Bug](.github/ISSUE_TEMPLATE/bug_report.yml)
 
 </div>
 
@@ -35,19 +35,18 @@ Your original game installation remains **100% read-only** while translated DXIL
 
 <img src="assets/emerald-divider.svg" alt="" width="100%" />
 
-### What's New in v0.7.0 — Hyperport Reborn (New Year Special 2027)
+### What's New in v0.7.2 — Hyperport Reborn (New Year Special 2027)
 
-- **All-Switch 5-FPS Lock & WDDM Spill-Collapse Fix (`cardmem/trim.rs`, `poolheap.rs`, `residency_priority.rs`, `dlssfg.rs`)**: Synchronous reclamation of `kept_mips`, idle heaps, copy slabs, and aux lists on **every** `Upscaler <-> Native`, Frame Generation, and MFG switch; blocks bloated whole-format alias-pool fallback (`753 → 908 MB`) under tight swaps; triggers spill recovery after `8` sustained waits; resets backoff on retired placements; and logs batch residency telemetry.
-- **RX 7600 / `<= 9 GiB` AMD Tiered Queue Cap (`vendor.rs`)**: Caps queued `submitahead` flights at **`4`** (`Warm/Critical`) and **`2`** (`Over-budget`) with early `Tier::Warm` (`>= 80%`) cold-mip evacuation.
-- **FSR FG Finite Guards & DLSS-G `30 s` Burst Breaker (`fsrfg.rs`, `streamline.rs`)**: Normalized `cameraNear < cameraFar` planes, clamped `frame_ms`, sanitized non-finite vectors/jitter/fov/camera axes with auto-reset on corrupt frames, `upscaler_epoch()` history resets, `LARP_FSR_FG_SWAP_PLANES=1`, and `30 s` DLSS-G `0xbad00001` circuit breaker.
-- **Hardened Cloudflare Worker (`hyperport-server`)**: Shared PoP Edge Cache (`5 min` releases / `60 s` stats), release-fingerprint D1 write suppression (resolving the `580` HTTP `500` D1 quota spike), `4 s` upstream timeouts, lazy `workerStartedMs` uptime tracking, and top-level error shields preserving Discord ZIP delivery.
-- **Complete Unified v0.7.0 Package**: Arc B580 `copy_list` retry, bounded 4,096-entry negative compute PSO cache (`0x80070057`), DXR Tier 1.1 gating, `/GUARD:CF` + release-only `/DEBUG:NONE` + `+crt-static` (`0` REA exposures), demand-paged `SEC_RESERVE` commit, lazy commit pressure tiers, `16 MiB / 8 ms` `ramtrim`, RAM-scaled DXCache margins & retrims, `MFG-Unlocker v1.8.2`, `2×–6×` MFG, Neural Rendering, Ray Reconstruction, Reflex 2.0/Frame Warp, XeSS pre-warm & live `xefg` rebuild, `FSR 4`, lockup-free Native TAAU, VRR, Hybrid P/E scheduling, `FenceCall` batching, `vehlock`+`vehfree`, AVX2 `vptest`/`fast_bcpack`, Royal Emerald & Obsidian Launcher/Portal (`logo-nobg.png` & `logo-bg.png`), 17 WebAudio SFX + auto-ducked ambient presets, `50,000`-line zero-drop Console, `F3` overlay screenshots, Alt-Tab/occlusion recovery, `.zip`/load-ordered Mods Manager, `os error 4551` 1-click exclusion copy, clean `shader-prepare` bundles, per-launch `crashes.log` rotation, quieted GFX10 descriptor skips, and `Top Crash Signatures (24h)`.
+- **Universal Anti-Ghosting & FSR-FG Driving Fix (`dlssfg.rs`, `xefg.rs`, `fg_artifact_guards`)**: Full-frame `NaN`/`Inf`/`> 4096` velocity-spike MV sanitization inside the existing GPU compute pass (zero extra barriers), DLSS-G & XeSS-FG finite/epoch/hitch parity, and 3-part-synced Experimental **`fg_artifact_guards`** (`balanced` default / `off` / `strict` + 12 locales).
+- **Grand Experimental Platform Matrix (`docs/PLATFORM_SUPPORT.md`)**: Tier-1 **Windows `x64`** hardened builds, **EXPERIMENTAL** **Linux (Proton/Wine/VKD3D-Proton)** launcher (`scripts/launch-linux-experimental.sh`), **EXPERIMENTAL** **Windows `ARM64` (WoA/Prism)** guidance, and honest `x86` 32-bit `4 GiB` VA explanation.
+- **Full Historical What's New Timeline Preserved**: Keeps **every release entry from `v0.4.8` through `v0.7.2`** browsable inside the Launcher alongside the consolidated `v0.7.2` overview.
+- **All `v0.7.1` Memory, Safety & `15×` Leaner Cloudflare D1 Upgrades**: Early `Tier::Warm` cold-mip trimming across **all `<= 9 GiB` GPUs**, `1.5 GiB` RAM hysteresis, Anti-Lag 2 `GetModuleHandleExW` ownership guard, `fp8_wmma_allowed` spoof guard, opt-in **`rt_safe_opaque`**, per-session `launcher.log` rotation, stale `vram-observed.json` cleanup, accurate `Avg FPS` Frame Time, diff-gated `saveConfig()`, single canonical logo cleanup, and migration `0003` + `120 s` upsert coalescing + `90 s` heartbeats + per-instance crash dedup.
 
 <img src="assets/emerald-divider.svg" alt="" width="100%" />
 
 ## Supported Hardware & Features
 
-| Component | Support in Hyperport Reborn v0.7.0 |
+| Component | Support in Hyperport Reborn v0.7.2 |
 | --- | --- |
 | **CPUs** | **Intel** & **AMD** x64 (`SSE4.2`, `AVX`, `AVX2`, `FMA`, `BMI1`, `BMI2`, Hybrid P/E topology scheduling, `vehlock` + `vehfree`, WDDM batching & submit-ahead) |
 | **GPUs** | **NVIDIA** (GTX 900/10/16 & RTX 20/30/40/50 + NVAPI CVV), **AMD Radeon** (Polaris, Vega & RDNA 1–4 + `FSR 4` model select), & **Intel Arc / Iris Xe / UHD** (`Arc` atomic64 + DXR Tier 1.1 gating) |

@@ -271,7 +271,7 @@ fn cold_mips_due(f: super::Figures, tier: Tier, dedicated: impl FnOnce() -> u64)
 }
 
 fn cold_mips_due_with_shared(f: super::Figures, tier: Tier, dedicated: impl FnOnce() -> u64, shared: u64) -> bool {
-    let early = crate::vendor::early_tight_trim(super::observed::observed_vendor(), f.system);
+    let early = crate::vendor::early_tight_vram_trim(f.system);
     cold_mips_due(f, tier, dedicated)
         || (f.budget != 0
             && (tier >= Tier::Over
@@ -381,6 +381,19 @@ mod tests {
         for dedicated in [6 * GIB, 8 * GIB, 12 * GIB] {
             assert!(cold_mips_due(f, tier, || dedicated));
         }
+    }
+
+    #[test]
+    fn warm_tight_trim_activates_for_all_8gb_gpus() {
+        let f = super::super::Figures { budget: 7 * GIB, system: 8 * GIB, used: 6 * GIB };
+        assert!(cold_mips_due_with_shared(f, Tier::Warm, || 8 * GIB, 0));
+        // >12 GiB card below its own 80% trim_cold threshold stays calm at Warm unless shared >= 128 MiB.
+        let large = super::super::Figures { budget: 15 * GIB, system: 16 * GIB, used: 10 * GIB };
+        assert!(!cold_mips_due_with_shared(large, Tier::Warm, || 16 * GIB, 0));
+        assert!(cold_mips_due_with_shared(large, Tier::Warm, || 16 * GIB, 128 << 20));
+        // 12 GiB card (> 9 GiB) also stays calm at Warm without shared spill.
+        let mid = super::super::Figures { budget: 11 * GIB, system: 12 * GIB, used: 9 * GIB };
+        assert!(!cold_mips_due_with_shared(mid, Tier::Warm, || 12 * GIB, 0));
     }
 
     #[test]

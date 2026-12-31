@@ -714,13 +714,27 @@ fn collect_error_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+fn current_session_slice(text: &str) -> &str {
+    const MARKER: &str = "=== Hyperport ";
+    if let Some(pos) = text.rfind(MARKER) {
+        &text[pos..]
+    } else {
+        text
+    }
+}
+
 fn collect_extracted_error_lines(files: &[PathBuf], extra_lines: &[String]) -> Vec<String> {
     let mut extracted: Vec<String> = Vec::new();
     let mut seen_body = std::collections::HashSet::new();
     for file in files {
         if let Ok(text) = fs::read_to_string(file) {
             let tag = file.file_name().unwrap_or_default().to_string_lossy();
-            for raw in text.lines() {
+            let scoped = if tag.eq_ignore_ascii_case("launcher.log") {
+                current_session_slice(&text)
+            } else {
+                &text
+            };
+            for raw in scoped.lines() {
                 if looks_like_error(raw) {
                     let clean = sanitize_user_paths(raw.trim());
                     if seen_body.insert(clean.clone()) {

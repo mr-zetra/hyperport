@@ -848,10 +848,7 @@ impl Runner {
         fs::create_dir_all(&logs)?;
         let current_log = logs.join("launcher.log");
         let prev_log = logs.join("launcher.prev.log");
-        const MAX_LAUNCHER_LOG_BYTES: u64 = 5 * 1024 * 1024;
-        if current_log.is_file()
-            && fs::metadata(&current_log).is_ok_and(|m| m.len() > MAX_LAUNCHER_LOG_BYTES)
-        {
+        if current_log.is_file() {
             let _ = fs::remove_file(&prev_log);
             let _ = fs::rename(&current_log, &prev_log);
         }

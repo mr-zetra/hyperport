@@ -114,6 +114,7 @@ pub(crate) struct Reading {
 
 const RAM_TIGHT_BELOW: u64 = 9 << 28; // 2.25 GiB physical free RAM
 const RAM_CRITICAL_BELOW: u64 = 1 << 30; // 1.0 GiB physical free RAM
+const RAM_TIGHT_FROM: u64 = 3 << 29; // 1.5 GiB hysteresis leaving Critical
 const RAM_NORMAL_FROM: u64 = 3 << 30; // 3.0 GiB physical free RAM hysteresis
 
 impl Reading {
@@ -156,7 +157,9 @@ impl Reading {
         // System-managed pagefiles inflate `ceiling` well past physical RAM,
         // so also enforce physical RAM headroom hysteresis on Windows PCs.
         if self.ram_total != 0 {
-            if self.ram_free < RAM_CRITICAL_BELOW {
+            if self.ram_free < RAM_CRITICAL_BELOW
+                || (was == Critical && self.ram_free < RAM_TIGHT_FROM)
+            {
                 level = Critical;
             } else if level < Tight
                 && (self.ram_free < RAM_TIGHT_BELOW
@@ -221,6 +224,9 @@ pub(crate) fn note(reading: Reading) {
     if now > was {
         crate::cardmem::trim::wake();
     }
+    if reading.ram_total != 0 && reading.ram_free < RAM_TIGHT_BELOW {
+        let _ = crate::drivercache::on_low_ram(Some((reading.growable_headroom(), reading.ram_free)));
+    }
 }
 
 #[cfg(test)]
@@ -238,6 +244,13 @@ mod tests {
         assert_eq!(low_ram.level_after(Normal), Tight);
         let crit_ram = Reading { used: 10 * GIB, limit: 20 * GIB, ceiling: 40 * GIB, ram_total: 16 * GIB, ram_free: 800 << 20 };
         assert_eq!(crit_ram.level_after(Normal), Critical);
+        // Hysteresis prevents Tight <-> Critical thrashing around 1.0 GiB free RAM.
+        let still_crit_ram = Reading { ram_free: 1200 << 20, ..crit_ram };
+        assert_eq!(still_crit_ram.level_after(Critical), Critical);
+        let recover_tight_ram = Reading { ram_free: 1700 << 20, ..crit_ram };
+        assert_eq!(recover_tight_ram.level_after(Critical), Tight);
+        let recover_normal_ram = Reading { ram_free: 3200 << 20, ..crit_ram };
+        assert_eq!(recover_normal_ram.level_after(Tight), Normal);
         let critical = Reading { used: 19 * GIB, limit: 20 * GIB, ceiling: 20 * GIB, ram_total: 16 * GIB, ram_free: 6 * GIB };
         assert_eq!(critical.level_after(Normal), Critical);
         let recovery = Reading { used: 14 * GIB, limit: 20 * GIB, ceiling: 24 * GIB, ram_total: 16 * GIB, ram_free: 6 * GIB };

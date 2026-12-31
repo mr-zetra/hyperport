@@ -556,6 +556,8 @@ export const upscalingTabFields: string[] = [
   'ray_reconstruction',
   'neural_rendering',
   'neural_rendering_scale',
+  'rt_safe_opaque',
+  'fg_artifact_guards',
   'upscaler_sharpening',
   'frame_generator',
   'frame_generation',
@@ -610,6 +612,8 @@ export const friendlyDescriptions: Record<string, string> = {
   upscaler_mode: 'Choose Quality for detail, Performance for speed or DLAA for native resolution.',
   ray_reconstruction: 'Uses DLSS to reduce noise in reflections and lighting.',
   neural_rendering_scale: 'At 25%, the model processes fewer pixels, but lighting and fine detail may look softer. Display resolution stays the same.',
+  rt_safe_opaque: 'Experimental (off by default). Treats triangle BLAS geometry as opaque to isolate RDNA3 / RX 7600 any-hit RT hangs; alpha-tested shadows may simplify.',
+  fg_artifact_guards: 'Experimental (balanced by default). Sanitizes NaN/Inf/spike motion vectors and tightens hitch/driving resets across DLSS-G, FSR-FG, and XeSS-FG. Strict also zeroes letterbox bars.',
   upscaler_sharpening: 'Adjusts edge sharpness after upscaling.',
   upscaler_sharpener: 'RCAS reduces halos. CAS brings out fine detail.',
   frame_generation: 'Adds extra frames for smoother motion.',
@@ -700,6 +704,15 @@ export const segmentedTitleControls: Record<string, SegmentedOption[]> = {
     { value: '75%', label: '75%' },
     { value: '50%', label: '50%' },
     { value: '25%', label: '25%' },
+  ],
+  rt_safe_opaque: [
+    { value: 'off', label: 'Off', matches: ['default', 'off'] },
+    { value: 'on', label: 'On' },
+  ],
+  fg_artifact_guards: [
+    { value: 'default', label: 'Balanced', matches: ['default', 'balanced'] },
+    { value: 'off', label: 'Off' },
+    { value: 'strict', label: 'Strict' },
   ],
   panel_scale: [
     { value: 'default', label: '100%', matches: ['default', '100%'] },

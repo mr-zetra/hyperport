@@ -1684,4 +1684,9 @@ export default {
   "Ambient soundscape preset": "Ambient soundscape preset",
   "Copy Exclusion Command": "複製排除命令",
   "Copied PowerShell exclusion command. Run it in Administrator PowerShell to unblock Hyperport.exe.": "已複製 PowerShell 排除命令。請以系統管理員身分在 PowerShell 中執行以解除對 Hyperport.exe 的封鎖。",
+  "Experimental (off by default). Treats triangle BLAS geometry as opaque to isolate RDNA3 / RX 7600 any-hit RT hangs; alpha-tested shadows may simplify.": "實驗性（預設關閉）。將三角形 BLAS 幾何體視為不透明，以隔離 RDNA3 / RX 7600 當機問題。",
+  "RT Safe Opaque (Experimental)": "RT 安全不透明（實驗）",
+  "FG Anti-Ghost Guards (Experimental)": "FG 防殘影保護（實驗）",
+  "Experimental (balanced by default). Sanitizes NaN/Inf/spike motion vectors and tightens hitch/driving resets across DLSS-G, FSR-FG, and XeSS-FG. Strict also zeroes letterbox bars.": "實驗性（預設平衡）。清理 DLSS-G、FSR-FG 和 XeSS-FG 中的 NaN/Inf 運動向量並加強卡頓/駕駛重置。",
+  "Strict": "嚴格",
 }

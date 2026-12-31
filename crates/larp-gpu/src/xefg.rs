@@ -934,13 +934,24 @@ pub(crate) fn tag(
     };
     let rest = crate::dlssfg::XEFG_INPUT_STATE;
     let (view, projection) = input.camera.map_or((IDENTITY, IDENTITY), |(v, p)| (flat(v), flat(p)));
+    static LAST_EPOCH: AtomicU64 = AtomicU64::new(u64::MAX);
+    let upscaler_epoch = crate::dlss::upscaler_epoch();
+    let epoch_changed = LAST_EPOCH.swap(upscaler_epoch, Relaxed) != upscaler_epoch;
+    let raw_frame_ms = crate::xepacing::render_time_ms() as f32;
+    let frame_render_time = if raw_frame_ms.is_finite() { raw_frame_ms.clamp(1.0, 150.0) } else { 16.667 };
+    let bad_inputs = !input.jitter.iter().all(|c| c.is_finite())
+        || !input.vectors_scale.iter().all(|c| c.is_finite() && *c != 0.0)
+        || !raw_frame_ms.is_finite();
+    let safe_jitter = input.jitter.map(|c| if c.is_finite() { c } else { 0.0 });
+    let safe_scale = input.vectors_scale.map(|c| if !c.is_finite() || c == 0.0 { 1.0 } else { c });
+    let hitch_reset = frame_render_time > crate::dlssfg::hitch_reset_ms();
     let constants = FrameConstants {
         view,
         projection,
-        jitter: input.jitter,
-        motion_scale: input.vectors_scale,
-        reset_history: u32::from(input.reset || !r.enabled || mult_changed),
-        frame_render_time: crate::xepacing::render_time_ms() as f32,
+        jitter: safe_jitter,
+        motion_scale: safe_scale,
+        reset_history: u32::from(input.reset || !r.enabled || mult_changed || epoch_changed || bad_inputs || hitch_reset),
+        frame_render_time,
     };
     crate::xepacing::note_fed_frame_time(f64::from(constants.frame_render_time));
     let raw = list.as_raw();

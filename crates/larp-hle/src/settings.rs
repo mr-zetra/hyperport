@@ -397,6 +397,8 @@ fn env(s: &Setting) -> Option<(String, f64)> {
         Target::FirstPersonFov
         | Target::NeuralRendering
         | Target::NeuralRenderingScale
+        | Target::RtSafeOpaque
+        | Target::FgArtifactGuards
         | Target::RainFix
         | Target::StickSensitivity(_)
         | Target::StickCurve(_)
@@ -470,6 +472,8 @@ fn ours(def: &Setting, value: Option<f64>) {
         Target::RayReconstruction => larp_gpu::rr::ask(value.map(|v| v != 0.0)),
         Target::NeuralRendering => larp_gpu::dlss::nr::ask(value.map(|v| v != 0.0)),
         Target::NeuralRenderingScale => larp_gpu::dlss::nr::ask_scale(value),
+        Target::RtSafeOpaque => larp_gpu::set_rt_force_opaque(value.is_some_and(|v| v >= 0.5)),
+        Target::FgArtifactGuards => larp_gpu::dlssfg::set_artifact_guards(value.unwrap_or(1.0).round() as u8),
         Target::FrameGenerator => larp_gpu::dlssfg::ask_generator(value.map(|v| v as u32)),
         Target::TextureDetail => larp_gpu::cardmem::ask_texture_drop(value.unwrap_or(0.0) as u32),
         Target::TextureSharpness => larp_gpu::ask_texture_sharpness(value.unwrap_or(0.0) as u32),
@@ -567,6 +571,8 @@ fn ours_status(def: &Setting) -> String {
         | Target::TextureSharpness
         | Target::AnisotropicFiltering
         | Target::FullReflections
+        | Target::RtSafeOpaque
+        | Target::FgArtifactGuards
         | Target::ScreenEffect(_)
         | Target::DrawScale
         | Target::PanelScale
@@ -1164,6 +1170,8 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::RayReconstruction
             | Target::NeuralRendering
             | Target::NeuralRenderingScale
+            | Target::RtSafeOpaque
+            | Target::FgArtifactGuards
             | Target::FrameGeneration
             | Target::FrameGenerator
             | Target::TextureDetail
@@ -1217,6 +1225,8 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::RayReconstruction
             | Target::NeuralRendering
             | Target::NeuralRenderingScale
+            | Target::RtSafeOpaque
+            | Target::FgArtifactGuards
             | Target::FrameGeneration
             | Target::FrameGenerator
             | Target::TextureDetail

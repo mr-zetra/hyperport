@@ -153,6 +153,7 @@ pub mod root;
 pub mod rootsize;
 mod renderopt;
 mod rt;
+pub use rt::set_rt_force_opaque;
 mod sampler;
 pub use sampler::{ask_aniso16, ask_manual_mip_bias, ask_texture_sharpness, parse_texture_sharpness, with_asked_samplers};
 pub mod shader_cache;

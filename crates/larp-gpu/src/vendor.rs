@@ -42,7 +42,40 @@ impl Vendor {
 /// Tight 8 GB AMD cards (e.g. RX 7600) start cold-mip evacuation at
 /// `Tier::Warm` (>= 80% budget) before WDDM shared spill escalates.
 pub(crate) fn early_tight_trim(vendor_id: Option<u32>, system_bytes: u64) -> bool {
-    vendor_id == Some(AMD) && system_bytes != 0 && system_bytes <= (9 << 30)
+    vendor_id == Some(AMD) && early_tight_vram_trim(system_bytes)
+}
+
+/// All <= 9 GiB GPUs (RTX 5060, RTX 4060, RTX 3070/3060 Ti, RX 7600, Arc A750)
+/// start cold-mip trimming at `Tier::Warm` (>= 80% budget) so dedicated VRAM
+/// stays ahead of WDDM shared-RAM spill without throttling async submission.
+pub(crate) fn early_tight_vram_trim(system_bytes: u64) -> bool {
+    system_bytes != 0 && system_bytes <= (9 << 30)
+}
+
+/// Host CPU architecture identifier for experimental platform diagnostics.
+#[allow(dead_code)]
+pub fn host_arch_label() -> &'static str {
+    if cfg!(target_arch = "x86_64") {
+        "x64"
+    } else if cfg!(target_arch = "aarch64") {
+        "arm64"
+    } else if cfg!(target_arch = "x86") {
+        "x86"
+    } else {
+        "other"
+    }
+}
+
+/// Guard against spoofed adapter names or PCI vendor/device mismatches before
+/// enabling hardware-specific FP8 cooperative matrix / WMMA paths.
+#[allow(dead_code)]
+pub(crate) fn fp8_wmma_allowed(vendor_id: u32, device_id: u32, name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    match vendor_id {
+        NVIDIA => blackwell(name) && !lower.contains("radeon") && !lower.contains("arc ") && device_id != 0,
+        AMD => matches!(device_id, 0x7550 | 0x7590) && !lower.contains("geforce") && !lower.contains("rtx"),
+        _ => false,
+    }
 }
 
 /// Under VRAM pressure (`Tier::Warm` = 2 or higher), cap queued submit-ahead
@@ -1840,6 +1873,25 @@ mod tests {
         assert!(!super::early_tight_trim(Some(super::AMD), 16 * GIB));
         assert!(!super::early_tight_trim(Some(super::NVIDIA), 8 * GIB));
         assert!(!super::early_tight_trim(None, 8 * GIB));
+    }
+
+    #[test]
+    fn early_tight_vram_trim_covers_all_tight_gpus() {
+        const GIB: u64 = 1 << 30;
+        assert!(super::early_tight_vram_trim(8 * GIB));
+        assert!(super::early_tight_vram_trim(6 * GIB));
+        assert!(super::early_tight_vram_trim(9 * GIB));
+        assert!(!super::early_tight_vram_trim(10 * GIB));
+        assert!(!super::early_tight_vram_trim(0));
+    }
+
+    #[test]
+    fn fp8_wmma_guard_rejects_spoofed_vendor_names() {
+        assert!(super::fp8_wmma_allowed(super::NVIDIA, 0x2d05, "NVIDIA GeForce RTX 5060"));
+        assert!(!super::fp8_wmma_allowed(super::NVIDIA, 0x2d05, "AMD Radeon RTX 5060"));
+        assert!(!super::fp8_wmma_allowed(super::AMD, 0x7550, "NVIDIA GeForce RTX 5090"));
+        assert!(super::fp8_wmma_allowed(super::AMD, 0x7550, "AMD Radeon RX 9070 XT"));
+        assert!(!super::fp8_wmma_allowed(super::INTEL, 0x56a0, "NVIDIA GeForce RTX 5060"));
     }
 
     #[test]

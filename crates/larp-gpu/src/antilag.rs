@@ -22,7 +22,10 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
 use windows::Win32::Foundation::HMODULE;
-use windows::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
+use windows::Win32::System::LibraryLoader::{
+    GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+    GetModuleHandleA, GetModuleHandleExW, GetProcAddress,
+};
 use windows::core::{GUID, HRESULT, Interface, s};
 
 /// `IAmdExtAntiLagApi`'s IID.
@@ -135,6 +138,22 @@ pub fn status() -> String {
     }
 }
 
+fn export_belongs_to_module(expected: HMODULE, proc_addr: *const c_void) -> bool {
+    if proc_addr.is_null() {
+        return false;
+    }
+    let mut owner = HMODULE::default();
+    // SAFETY: UNCHANGED_REFCOUNT leaves loader lock/refcount untouched; proc_addr is an export address.
+    let ok = unsafe {
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            windows::core::PCWSTR(proc_addr as *const u16),
+            &mut owner,
+        )
+    };
+    ok.is_ok() && owner == expected
+}
+
 fn load() -> Result<Api, String> {
     let host = crate::host::host().ok_or("no host device")?;
     // SAFETY: a module the D3D12 runtime has loaded for an AMD device.
@@ -143,6 +162,11 @@ fn load() -> Result<Api, String> {
     // SAFETY: the driver's export, with the SDK's signature.
     let create = unsafe { GetProcAddress(module, s!("AmdExtD3DCreateInterface")) }
         .ok_or("the driver has no AmdExtD3DCreateInterface (update the AMD driver)")?;
+    // Verify the resolved export lives inside amdxc64.dll itself rather than a
+    // third-party overlay/proxy trampoline that could crash or desync pacing.
+    if !export_belongs_to_module(module, create as *const _) {
+        return Err("AmdExtD3DCreateInterface resolves outside amdxc64.dll (proxy hook refused)".to_owned());
+    }
     type Create = unsafe extern "C" fn(*mut c_void, *const GUID, *mut *mut c_void) -> HRESULT;
     // SAFETY: as the SDK declares it.
     let create: Create = unsafe { std::mem::transmute(create) };

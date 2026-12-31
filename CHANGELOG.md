@@ -4,6 +4,24 @@ All notable changes to **Hyperport** are documented below. Full per-version note
 
 ---
 
+## v0.7.2 — New Year Special 2027 (Anti-Ghosting, Experimental Matrix & Full History)
+
+- **Universal Anti-Ghosting & FSR-FG Driving Fix (`dlssfg.rs`, `fsrfg.rs`, `xefg.rs`)**: Upgraded the existing GPU compute pass inside `dlssfg.rs` (zero extra barriers or passes) with full-frame `NaN` / `Inf` / `> 4096` velocity-spike motion-vector sanitization across **DLSS-G & FSR-FG**, sanitized DLSS-G `jitter`/`mvec_scale` and XeSS-FG `jitter`/`vectors_scale`/`frame_render_time` (`1.0..=150.0` ms) with `upscaler_epoch()` history resets, and wired the opt-in 3-part-synced Experimental **`fg_artifact_guards`** setting (`balanced` default / `off` / `strict`, `LARP_FG_ARTIFACT_GUARDS`) tightening hitch resets (`80 ms` balanced / `55 ms` strict), driving `camera_cut` bounds, and automatic letterbox MV zeroing under `strict`.
+- **Grand Experimental Platform Matrix (`docs/PLATFORM_SUPPORT.md`, `scripts/launch-linux-experimental.sh`, `vendor.rs`)**: Added honest documentation & clean-room Proton/Wine/VKD3D-Proton launcher script (`LARP_HEAP_DIRECT=0`, `LARP_JOIN_EDGES=0`, `VKD3D_CONFIG=dxr11,force_raw_va_cbv`), `vendor::host_arch_label()` diagnostics, and clear labeling of **Linux OS** and **Windows ARM64 (WoA/Prism)** as **`EXPERIMENTAL`** alongside the hard 32-bit `x86` `4 GiB` VA explanation.
+- **Full What's New History Preserved (`launcher/src/main.ts`)**: Kept **every historical version entry (`v0.4.8` → `v0.7.1`)** directly inside `RELEASE_TIMELINE` beneath **`v0.7.2`** while unifying all highlights in `BUILTIN_WHATS_NEW` under `v0.7.2`.
+- **All `v0.7.1` Memory, Hardening & Lean D1 Upgrades Included**: Early `<= 9 GiB` cold-mip trimming across all GPU vendors, `1.5 GiB` physical RAM hysteresis, Anti-Lag 2 `GetModuleHandleExW` ownership guard, `fp8_wmma_allowed` spoof guard, opt-in `rt_safe_opaque` (`LARP_RT_FORCE_OPAQUE=1`), per-session `launcher.log` rotation, stale `vram-observed.json` cleanup, accurate `Avg FPS` Frame Time, diff-gated `saveConfig()`, single canonical logo cleanup, and `15×` leaner Cloudflare D1 backend (`0003` migration + `120 s` upsert coalescing + `90 s` heartbeats + per-instance crash dedup).
+
+---
+
+## v0.7.1 — Consolidated Reborn Stability, All-GPU Relief & Lean D1 Release
+
+- **All-GPU `<= 9 GiB` Early VRAM Trim & `1.5 GiB` RAM Hysteresis (`vendor.rs`, `cardmem/trim.rs`, `commit_pressure.rs`)**: Extended `Tier::Warm` (`>= 80%`) cold-mip trimming via `early_tight_vram_trim()` to **all `<= 9 GiB` GPUs** (RTX 5060, RTX 4060, RTX 3070/3060 Ti, GTX 1070/1080, RX 7600, Arc A750) while keeping `submit_queue_cap()` AMD-only; added `RAM_TIGHT_FROM = 1.5 GiB` hysteresis leaving `Critical` physical RAM (eliminating 100× `Tight <-> Critical` oscillation); and invoked `drivercache::on_low_ram()` proactively from `commit_pressure::note()`.
+- **Cloudflare D1 `15×` Write-Amp Elimination (`hyperport-server` migration `0003` + `worker.js` + `launcher/src/main.ts`)**: Fixed the `96,380 / 100,000` daily D1 row-write burn (and `580` HTTP `500` uncaught exceptions from earlier version `63130ec5`) by dropping 4 redundant secondary indexes on `main_sessions`, adding `120 s` conditional `ON CONFLICT ... DO UPDATE ... WHERE` write coalescing, raising visible launcher heartbeat cadence to `90 s`, extending pruning to `6 h`, switching Discord embed footers to dynamic `APP_VERSION`, and deduplicating `Top Crash Signatures (24h)` per `instance_id`.
+- **Clean-Room Safety & Opt-In `rt_safe_opaque` (`antilag.rs`, `vendor.rs`, `rt.rs`, 3-Part Settings Sync)**: Added `GetModuleHandleExW(FROM_ADDRESS | UNCHANGED_REFCOUNT)` module-ownership verification inside AMD Anti-Lag 2 before invoking driver exports, added `vendor::fp8_wmma_allowed()` PCI-ID spoof guard, and wired the opt-in Experimental **`rt_safe_opaque`** setting (`off` default, `LARP_RT_FORCE_OPAQUE=1`) across **Launcher ↔ Runtime ↔ F10 Menu** to isolate RDNA3 / RX 7600 any-hit RT hangs.
+- **Single-Session Telemetry, Diff-Gated Config & DMCA/Asset Hygiene**: Rotated `launcher.log` → `launcher.prev.log` on every launch and sliced error/telemetry reads from the latest `=== Hyperport ` marker; cleared stale `vram-observed.json` at launch; fixed `Frame Time` readout (`1000 / Avg FPS`); diff-gated `saveConfig()`; removed unused duplicate `assets/branding/logo*.png` files; and scrubbed local path/icon leftovers from `CHANGELOG.md` and `docs/releases/v0.1.3*.md`.
+
+---
+
 ## v0.7.0 — New Year Special 2027 (All Consolidated Updates & Fixes)
 
 - **All-Switch 5-FPS Lock & WDDM Spill-Collapse Fix (`cardmem/trim.rs`, `poolheap.rs`, `residency_priority.rs`, `dlssfg.rs`)**: Upgraded `trim_now_for_switch()` and `poolheap::place()` to reclaim `kept_mips`, idle heaps, copy slabs, and aux lists synchronously across **every** `Upscaler <-> Native`, Frame Generation, and MFG multiplier transition; blocked tight swaps (`>= 92%` VRAM or `>= 512 MiB` shared) from falling back to bloated whole-format heaps (`753 -> 908 MB`); lowered sustained spill-recovery triggers (`12 -> 8` frames); reset backoff on placement retirements; and added batch-level residency recovery telemetry (`elapsed_ms`, `deny_ok`, `fallback_ok`, `evict_failed`).
@@ -67,7 +85,7 @@ All notable changes to **Hyperport** are documented below. Full per-version note
 
 - **Eliminated False `runtime-error` Shader Noise (`crates/larp-gpu/src/pipeline.rs`)**: Demoted known untranslatable optional GFX10 compute shaders (`a descriptor read only as data is not supported` after `with_measured_descriptors` retry) from `WARN` to `DEBUG`, stopping bogus error alerts on healthy RTX 3060 (`40 Avg / 94.1 End FPS`), RTX 5090, RX 7600, and Arc B580 runs.
 - **DMCA Hygiene Scrub (`shaders/disabled/foliage_mesh_common.hlsli`)**: Removed the last commercial title string in shader comments; audited all 1,317 tracked files for zero leaked webhooks/tokens or `portwatch` strings.
-- **Separate `hyperport-server` Source Commit**: Initialized clean git repository inside `D:\GTA 6\hyperport-server` (excluding `target/`, `.wrangler/`, `node_modules/`, `.env`).
+- **Separate `hyperport-server` Source Commit**: Initialized clean git repository inside `hyperport-server` (excluding `target/`, `.wrangler/`, `node_modules/`, `.env`).
 
 ---
 
