@@ -247,6 +247,17 @@ fn unfit_frame(
     None
 }
 
+fn hudless_enabled_from(raw: Option<&str>) -> bool {
+    !raw.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+}
+
+/// Whether FSR frame generation supplies the clean pre-overlay picture as
+/// `hudless` when the title submits separate overlay planes (`LARP_FSR_FG_HUDLESS=0` opts out).
+pub(crate) fn hudless_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| hudless_enabled_from(std::env::var("LARP_FSR_FG_HUDLESS").ok().as_deref()))
+}
+
 fn swap_planes_override() -> bool {
     static SWAP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *SWAP.get_or_init(|| {
@@ -367,6 +378,8 @@ pub(crate) struct Frame<'a> {
     pub up: [f32; 3],
     pub right: [f32; 3],
     pub forward: [f32; 3],
+    /// Clean pre-overlay picture passed as `Configure.hudless` when overlay planes exist.
+    pub hudless: Option<&'a ID3D12Resource>,
 }
 
 impl Context {
@@ -437,7 +450,7 @@ impl Context {
             generation_callback_context: std::ptr::null_mut(),
             enabled: true,
             allow_async: false,
-            hudless: Resource::NONE,
+            hudless: f.hudless.map_or(Resource::NONE, |t| ffx::resource(t, ffx::STATE_COMPUTE_READ)),
             flags: NO_SWAP_CHAIN,
             only_generated: false,
             rect,
@@ -460,6 +473,7 @@ impl Context {
                 render = ?f.render,
                 picture = ?f.size,
                 swap_override = swap_planes_override(),
+                hudless = f.hudless.is_some(),
                 "FSR frame generation: first PrepareV2 inputs"
             );
         }
@@ -528,9 +542,19 @@ impl Context {
 #[cfg(test)]
 mod tests {
     use super::{
-        normalize_planes, sanitize_frame_ms, sanitize_jitter, sanitize_vec3, sanitize_vectors_scale, unfit_context,
-        unfit_frame,
+        hudless_enabled_from, normalize_planes, sanitize_frame_ms, sanitize_jitter, sanitize_vec3,
+        sanitize_vectors_scale, unfit_context, unfit_frame,
     };
+
+    #[test]
+    fn hudless_defaults_on_and_honors_opt_out() {
+        assert!(hudless_enabled_from(None));
+        assert!(hudless_enabled_from(Some("1")));
+        assert!(hudless_enabled_from(Some("on")));
+        assert!(!hudless_enabled_from(Some("0")));
+        assert!(!hudless_enabled_from(Some("off")));
+        assert!(!hudless_enabled_from(Some("false")));
+    }
 
     #[test]
     fn normalizes_inverted_depth_planes_for_fsr() {

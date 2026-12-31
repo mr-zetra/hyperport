@@ -174,7 +174,7 @@ pub(crate) fn trim_now_for_switch() {
     }
     crate::sharpen::trim_disabled();
     let figures = figures_readonly(true);
-    let shared = crate::cardmem::shared_used();
+    let shared = crate::cardmem::shared_spill();
     let tight = shared >= (256 << 20)
         || figures.is_some_and(|f| f.budget != 0 && f.used.saturating_mul(100) >= f.budget.saturating_mul(80));
     if tight {

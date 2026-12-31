@@ -4,7 +4,7 @@
   <img src="assets/logo-nobg.png" alt="Hyperport Reborn Emblem" width="168" height="168" />
 </p>
 
-# HYPERPORT REBORN — v0.7.4
+# HYPERPORT REBORN — v0.7.5
 
 **Universal Windows x64 DirectX 12 Compatibility Runtime, Desktop Command Workstation & $0 Serverless Cloud Telemetry**
 
@@ -35,7 +35,17 @@ Your original game installation remains **100% read-only** while translated DXIL
 
 <img src="assets/emerald-divider.svg" alt="" width="100%" />
 
-### What's New in v0.7.4 — Hyperport Reborn (New Year Special 2027)
+### What's New in v0.7.5 — Hyperport Reborn (New Year Special 2027)
+
+- **Tight Replacement Switch Isolation Fix (`poolheap.rs`)**: Gated `isolate_tiled_conflicts()` during tight live pool replacements (`>= 82%` VRAM budget or `>= 256 MiB` excess `shared_spill()`), stopping `isolated=144` (`1,822 MB`) extra-heap allocations that spiked Streamline to `7,485 / 6,901 MB` (`5.1–5.4 FPS` dip on `dlss → fsr` / `xess → TAAU`).
+- **Complete `shared_spill()` Migration (`poolheap.rs`, `cardmem/trim.rs`, `dlss/nr.rs`)**: Eliminated the last 6 raw `shared_used()` pressure gates (`poolheap.rs` ×4, `trim.rs` ×1, `nr.rs` ×1) so Windows 11 WDDM 3.2 `NonLocal` baseline (`1.1–1.3 GiB`) stops triggering false throttling and NR pauses.
+- **10 GB DXCache Zero-New-View Rescan Fix (`drivercache.rs`)**: Raised max retrim cooldown to `15 min`, jumped straight to `10–15 min` on slow empty passes for `>= 8 GiB` mapped caches, tracked empty-view streaks, and stamped `look` passes `>= 4 GiB` so `look 5` no longer triggers a `2,024 ms` rescan 31 s later.
+- **FSR 3.1.6 `HUDLess` Color Integration (`fsrfg.rs`, `dlssfg.rs`)**: Passed clean pre-overlay `pictures.kept` (`STATE_COMPUTE_READ`) into `ffxConfigureDescFrameGeneration.hudless` whenever `planes_over > 0` (`LARP_FSR_FG_HUDLESS=0` opts out), logging `hudless=true/false` on first frame.
+- **Honest `commit_pressure` Trigger & Debounce + Full `v0.1.0` → `v0.7.5` History (`commit_pressure.rs`, `settings.rs`, `launcher/src/main.ts`)**: Classified `physical RAM low` vs `commit headroom low` accurately with `ram_free_mib`/`ram_total_mib`, added 2-sample physical-RAM debounce (`< 512 MiB` emergency stays immediate), removed duplicate unreachable arms at `settings.rs:576–577`, and preserved **44 unique release entries (`v0.1.0` → `v0.7.5`)** inside What's New.
+
+<img src="assets/emerald-divider.svg" alt="" width="100%" />
+
+### Earlier Highlight — v0.7.4
 
 - **Baseline-Relative Shared Memory Spill (`cardmem.rs`, 7 Subsystems)**: Fixed Windows 11 WDDM 3.2 `NonLocal` baseline (`1.1–1.3 GiB`) falsely triggering spill throttling across `cardmem.rs`, `placeline.rs`, `trim.rs`, `mips.rs`, `poolheap.rs`, `host.rs`, and `dlssfg.rs` by tracking excess `cardmem::shared_spill()`.
 - **Neural Rendering Unblocked + Auto-Scale (`dlss/nr.rs`)**: Removed the permanent `shared_used >= 512 MiB` hard block, added automatic `100% → 75% → 50%` resolution scaling on `≤ 10 GiB` GPUs, and displayed exact VRAM headroom/auto-scale reasons inside F10.
@@ -47,7 +57,7 @@ Your original game installation remains **100% read-only** while translated DXIL
 
 ## Supported Hardware & Features
 
-| Component | Support in Hyperport Reborn v0.7.4 |
+| Component | Support in Hyperport Reborn v0.7.5 |
 | --- | --- |
 | **CPUs** | **Intel** & **AMD** x64 (`SSE4.2`, `AVX`, `AVX2`, `FMA`, `BMI1`, `BMI2`, Hybrid P/E topology scheduling, `vehlock` + `vehfree`, WDDM batching & submit-ahead) |
 | **GPUs** | **NVIDIA** (GTX 900/10/16 & RTX 20/30/40/50 + NVAPI CVV), **AMD Radeon** (Polaris, Vega & RDNA 1–4 + `FSR 4` model select), & **Intel Arc / Iris Xe / UHD** (`Arc` atomic64 + DXR Tier 1.1 gating) |

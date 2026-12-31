@@ -573,8 +573,6 @@ fn ours_status(def: &Setting) -> String {
         | Target::TextureSharpness
         | Target::AnisotropicFiltering
         | Target::FullReflections
-        | Target::RtSafeOpaque
-        | Target::FgArtifactGuards
         | Target::ScreenEffect(_)
         | Target::DrawScale
         | Target::PanelScale

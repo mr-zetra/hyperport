@@ -2002,7 +2002,7 @@ pub(crate) fn present(
         level,
         memory,
         crate::cardmem::dedicated_bytes(),
-        crate::cardmem::shared_used(),
+        crate::cardmem::shared_spill(),
         size,
         work_size(size, scale()),
     ) {

@@ -2436,6 +2436,7 @@ pub(crate) fn present(
                     up,
                     right,
                     forward,
+                    hudless: (!over.is_empty() && crate::fsrfg::hudless_enabled()).then_some(&pictures.kept),
                 };
                 failure = feature.context.generate(list, &frame).err();
                 let to_show: Vec<_> = pictures

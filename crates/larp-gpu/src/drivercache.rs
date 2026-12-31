@@ -1,7 +1,7 @@
 //! Trims cold NVIDIA DXCache mappings from the Windows working set.
 
 use std::sync::{Mutex, Once, OnceLock};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::System::Memory::WIN32_MEMORY_REGION_INFORMATION;
 
@@ -33,20 +33,36 @@ static RUNNING: AtomicBool = AtomicBool::new(false);
 const LOW_RAM_RETRIM_BYTES: u64 = 3 << 30;
 const PRESSURE_RETRIM_COOLDOWN_MS: u64 = 8_000;
 const PRESSURE_RETRIM_NOOP_SLOW_MS: u64 = 60_000;
-const PRESSURE_RETRIM_MAX_COOLDOWN_MS: u64 = 120_000;
+const PRESSURE_RETRIM_MAX_COOLDOWN_MS: u64 = 900_000;
+const LARGE_CACHE_MAPPED_MB: u64 = 8_192;
+const LARGE_CACHE_NOOP_COOLDOWN_MS: u64 = 600_000;
+const LOOK_STAMP_MAPPED_MB: u64 = 4_096;
 const PRESSURE_RETRIM_SLOW_PASS_MS: u64 = 150;
 static LAST_PRESSURE_RETRIM_MS: AtomicU64 = AtomicU64::new(0);
 static PRESSURE_RETRIM_COOLDOWN_NOW_MS: AtomicU64 = AtomicU64::new(PRESSURE_RETRIM_COOLDOWN_MS);
+static ZERO_NEW_VIEW_STREAK: AtomicU32 = AtomicU32::new(0);
 static RESTED_MS: AtomicU64 = AtomicU64::new(0);
 
 /// Computes the next cooldown after a pressure-driven DXCache re-trim pass.
-/// Empty slow passes (e.g. re-scanning a 10 GB cache with zero new views)
-/// back off aggressively up to 2 minutes to prevent every-8s stutter storms.
-fn next_pressure_retrim_cooldown_ms(prev_ms: u64, new_views: usize, elapsed_ms: u64, retrim: bool) -> u64 {
+/// Empty slow passes on large (`>= 8 GiB`) caches jump straight to 10-15 min
+/// so repeated zero-new-view VA walks never drag 1% Low FPS down.
+fn next_pressure_retrim_cooldown_for_cache(
+    prev_ms: u64,
+    new_views: usize,
+    elapsed_ms: u64,
+    retrim: bool,
+    mapped_mb: u64,
+) -> u64 {
     if new_views > 0 {
         return PRESSURE_RETRIM_COOLDOWN_MS;
     }
     if retrim {
+        if elapsed_ms >= PRESSURE_RETRIM_SLOW_PASS_MS && mapped_mb >= LARGE_CACHE_MAPPED_MB {
+            let base = prev_ms.max(LARGE_CACHE_NOOP_COOLDOWN_MS / 2);
+            return base
+                .saturating_mul(2)
+                .clamp(LARGE_CACHE_NOOP_COOLDOWN_MS, PRESSURE_RETRIM_MAX_COOLDOWN_MS);
+        }
         let base = if elapsed_ms >= PRESSURE_RETRIM_SLOW_PASS_MS {
             prev_ms.max(PRESSURE_RETRIM_NOOP_SLOW_MS / 2)
         } else {
@@ -55,6 +71,11 @@ fn next_pressure_retrim_cooldown_ms(prev_ms: u64, new_views: usize, elapsed_ms: 
         return base.saturating_mul(2).clamp(PRESSURE_RETRIM_COOLDOWN_MS, PRESSURE_RETRIM_MAX_COOLDOWN_MS);
     }
     prev_ms.clamp(PRESSURE_RETRIM_COOLDOWN_MS, PRESSURE_RETRIM_MAX_COOLDOWN_MS)
+}
+
+#[cfg(test)]
+fn next_pressure_retrim_cooldown_ms(prev_ms: u64, new_views: usize, elapsed_ms: u64, retrim: bool) -> u64 {
+    next_pressure_retrim_cooldown_for_cache(prev_ms, new_views, elapsed_ms, retrim, 0)
 }
 
 /// Scales the DXCache low-RAM re-trim threshold to 20% of physical RAM
@@ -163,6 +184,7 @@ pub(crate) fn on_low_ram(headroom: Option<(u64, u64)>) -> bool {
     let threshold = low_ram_retrim_bytes(crate::pipeline::total_ram_gib().map(|g| g << 30));
     if headroom.is_some_and(|(_, physical)| physical >= threshold.saturating_add(512 << 20)) {
         PRESSURE_RETRIM_COOLDOWN_NOW_MS.store(PRESSURE_RETRIM_COOLDOWN_MS, Ordering::Release);
+        ZERO_NEW_VIEW_STREAK.store(0, Ordering::Release);
         return false;
     }
     let cooldown = PRESSURE_RETRIM_COOLDOWN_NOW_MS
@@ -995,17 +1017,44 @@ fn run(schedule: Schedule, mut adaptive: bool) {
         let Some(look) = look else {
             let elapsed_ms = t0.elapsed().as_millis() as u64;
             if retrim || !fresh.is_empty() {
+                if !fresh.is_empty() {
+                    ZERO_NEW_VIEW_STREAK.store(0, Ordering::Release);
+                } else if retrim {
+                    let _ = ZERO_NEW_VIEW_STREAK.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                        Some(n.saturating_add(1))
+                    });
+                }
                 let prev_cd = PRESSURE_RETRIM_COOLDOWN_NOW_MS.load(Ordering::Acquire);
-                let next_cd = next_pressure_retrim_cooldown_ms(prev_cd, fresh.len(), elapsed_ms, retrim);
+                let next_cd = next_pressure_retrim_cooldown_for_cache(
+                    prev_cd,
+                    fresh.len(),
+                    elapsed_ms,
+                    retrim,
+                    mapped_mb,
+                );
                 PRESSURE_RETRIM_COOLDOWN_NOW_MS.store(next_cd, Ordering::Release);
                 tracing::info!(
                     mapped_mb, new_views = fresh.len(), retrim, skipped, elapsed_ms,
                     next_cooldown_s = next_cd / 1000,
+                    empty_streak = ZERO_NEW_VIEW_STREAK.load(Ordering::Relaxed),
                     "driver shader cache: checked views during pipeline creation"
                 );
             }
             return trimmed;
         };
+        let look_elapsed_ms = t0.elapsed().as_millis() as u64;
+        if mapped_mb >= LOOK_STAMP_MAPPED_MB {
+            LAST_PRESSURE_RETRIM_MS.store(crate::host::now_ms().max(1), Ordering::Release);
+            let prev_cd = PRESSURE_RETRIM_COOLDOWN_NOW_MS.load(Ordering::Acquire);
+            let next_cd = next_pressure_retrim_cooldown_for_cache(
+                prev_cd,
+                fresh.len(),
+                look_elapsed_ms,
+                true,
+                mapped_mb,
+            );
+            PRESSURE_RETRIM_COOLDOWN_NOW_MS.store(next_cd, Ordering::Release);
+        }
         tracing::info!(
             "driver shader cache (LARP_DRIVER_CACHE_TRIM), look {look} of {LOOKS}: {} views of {} MB mapped; new views {} \
              {}; pieces skipped as the range was no longer that view {} (must be 0); {} ms",
@@ -2151,7 +2200,11 @@ mod tests {
     fn pressure_retrim_backs_off_on_slow_empty_passes_and_resets_on_new_views() {
         assert_eq!(next_pressure_retrim_cooldown_ms(8_000, 0, 500, true), 60_000);
         assert_eq!(next_pressure_retrim_cooldown_ms(60_000, 0, 500, true), 120_000);
-        assert_eq!(next_pressure_retrim_cooldown_ms(120_000, 0, 500, true), 120_000);
+        assert_eq!(next_pressure_retrim_cooldown_ms(120_000, 0, 500, true), 240_000);
+        assert_eq!(next_pressure_retrim_cooldown_ms(600_000, 0, 500, true), 900_000);
+        assert_eq!(next_pressure_retrim_cooldown_for_cache(8_000, 0, 485, true, 10_240), 600_000);
+        assert_eq!(next_pressure_retrim_cooldown_for_cache(600_000, 0, 516, true, 10_240), 900_000);
+        assert_eq!(next_pressure_retrim_cooldown_for_cache(900_000, 1, 500, true, 10_240), 8_000);
         assert_eq!(next_pressure_retrim_cooldown_ms(8_000, 0, 40, true), 16_000);
         assert_eq!(next_pressure_retrim_cooldown_ms(120_000, 1, 500, true), 8_000);
         let last = AtomicU64::new(0);

@@ -114,8 +114,28 @@ pub(crate) struct Reading {
 
 const RAM_TIGHT_BELOW: u64 = 9 << 28; // 2.25 GiB physical free RAM
 const RAM_CRITICAL_BELOW: u64 = 1 << 30; // 1.0 GiB physical free RAM
+const RAM_EMERGENCY_BELOW: u64 = 512 << 20; // 512 MiB immediate physical RAM emergency
 const RAM_TIGHT_FROM: u64 = 3 << 29; // 1.5 GiB hysteresis leaving Critical
 const RAM_NORMAL_FROM: u64 = 3 << 30; // 3.0 GiB physical free RAM hysteresis
+const RAM_CRITICAL_SAMPLES: u8 = 2;
+static RAM_CRIT_STREAK: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Trigger {
+    Commit,
+    PhysicalRam,
+    Both,
+}
+
+impl Trigger {
+    fn reason(self) -> &'static str {
+        match self {
+            Self::Commit => "Windows commit headroom low",
+            Self::PhysicalRam => "physical RAM headroom low",
+            Self::Both => "commit and physical RAM headroom low",
+        }
+    }
+}
 
 impl Reading {
     #[cfg(windows)]
@@ -143,7 +163,12 @@ impl Reading {
         None
     }
 
+    #[cfg(test)]
     pub(crate) fn level_after(self, was: CommitPressure) -> CommitPressure {
+        self.level_after_debounced(was, RAM_CRITICAL_SAMPLES)
+    }
+
+    pub(crate) fn level_after_debounced(self, was: CommitPressure, ram_crit_streak: u8) -> CommitPressure {
         use CommitPressure::{Critical, Normal, Tight};
         let room = self.growable_headroom();
         let mut level = CommitPressure::after(was, room);
@@ -156,10 +181,13 @@ impl Reading {
         }
         // System-managed pagefiles inflate `ceiling` well past physical RAM,
         // so also enforce physical RAM headroom hysteresis on Windows PCs.
+        // Require 2 consecutive low samples before entering Critical from RAM
+        // alone (unless free physical RAM falls under the 512 MiB emergency floor).
         if self.ram_total != 0 {
-            if self.ram_free < RAM_CRITICAL_BELOW
-                || (was == Critical && self.ram_free < RAM_TIGHT_FROM)
-            {
+            let ram_critical = self.ram_free < RAM_EMERGENCY_BELOW
+                || (self.ram_free < RAM_CRITICAL_BELOW && (was == Critical || ram_crit_streak >= RAM_CRITICAL_SAMPLES))
+                || (was == Critical && self.ram_free < RAM_TIGHT_FROM);
+            if ram_critical {
                 level = Critical;
             } else if level < Tight
                 && (self.ram_free < RAM_TIGHT_BELOW
@@ -169,6 +197,20 @@ impl Reading {
             }
         }
         level
+    }
+
+    fn trigger(self, was: CommitPressure) -> Trigger {
+        let commit_level = CommitPressure::after(was, self.growable_headroom());
+        let commit_tight = commit_level > CommitPressure::Normal
+            || (self.growable_headroom() < if was == CommitPressure::Normal { LIVE_TIGHT_GROWABLE_BELOW } else { LIVE_TIGHT_GROWABLE_FROM }
+                && self.live_headroom() < if was == CommitPressure::Normal { TIGHT_BELOW } else { NORMAL_FROM });
+        let ram_tight = self.ram_total != 0
+            && (self.ram_free < RAM_TIGHT_BELOW || (was >= CommitPressure::Tight && self.ram_free < RAM_NORMAL_FROM));
+        match (commit_tight, ram_tight) {
+            (true, true) => Trigger::Both,
+            (false, true) => Trigger::PhysicalRam,
+            _ => Trigger::Commit,
+        }
     }
 
     pub(crate) fn live_headroom(self) -> u64 {
@@ -188,35 +230,52 @@ pub(crate) fn note(reading: Reading) {
     if !enabled() {
         return;
     }
+    let streak = if reading.ram_total != 0 && reading.ram_free < RAM_CRITICAL_BELOW {
+        RAM_CRIT_STREAK
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| Some(n.saturating_add(1)))
+            .unwrap_or(0)
+            .saturating_add(1)
+    } else {
+        RAM_CRIT_STREAK.store(0, Ordering::Release);
+        0
+    };
     let moved = LEVEL.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |stored| {
         let was = CommitPressure::from_stored(stored);
-        let now = reading.level_after(was) as u8;
+        let now = reading.level_after_debounced(was, streak) as u8;
         (now != stored).then_some(now)
     });
     let Ok(stored) = moved else {
         return;
     };
     let was = CommitPressure::from_stored(stored);
-    let now = reading.level_after(was);
+    let now = reading.level_after_debounced(was, streak);
+    let trigger = reading.trigger(was);
     let bit = 1u8 << (now as u8);
     let first = now > was && WARNED.fetch_or(bit, Ordering::Relaxed) & bit == 0;
     if first {
         tracing::warn!(
+            reason = trigger.reason(),
             used_mib = reading.used >> 20,
             limit_mib = reading.limit >> 20,
             growth_mib = reading.growable() >> 20,
             live_headroom_mib = reading.live_headroom() >> 20,
             growable_headroom_mib = reading.growable_headroom() >> 20,
-            "commit pressure: {was:?} -> {now:?}: Windows commit headroom low; {}",
+            ram_free_mib = reading.ram_free >> 20,
+            ram_total_mib = reading.ram_total >> 20,
+            "commit pressure: {was:?} -> {now:?}: {}; {}",
+            trigger.reason(),
             now.action()
         );
     } else {
         tracing::info!(
+            reason = trigger.reason(),
             used_mib = reading.used >> 20,
             limit_mib = reading.limit >> 20,
             growth_mib = reading.growable() >> 20,
             live_headroom_mib = reading.live_headroom() >> 20,
             growable_headroom_mib = reading.growable_headroom() >> 20,
+            ram_free_mib = reading.ram_free >> 20,
+            ram_total_mib = reading.ram_total >> 20,
             "commit pressure: {was:?} -> {now:?}; {}",
             now.action()
         );
@@ -255,5 +314,19 @@ mod tests {
         assert_eq!(critical.level_after(Normal), Critical);
         let recovery = Reading { used: 14 * GIB, limit: 20 * GIB, ceiling: 24 * GIB, ram_total: 16 * GIB, ram_free: 6 * GIB };
         assert_eq!(recovery.level_after(Critical), Normal);
+    }
+
+    #[test]
+    fn physical_ram_debounce_and_trigger_classification() {
+        let dip = Reading { used: 24 * GIB, limit: 68 * GIB, ceiling: 76 * GIB, ram_total: 16 * GIB, ram_free: 800 << 20 };
+        assert_eq!(dip.level_after_debounced(Normal, 1), Tight);
+        assert_eq!(dip.level_after_debounced(Normal, 2), Critical);
+        assert_eq!(dip.trigger(Normal), Trigger::PhysicalRam);
+        let emergency = Reading { ram_free: 400 << 20, ..dip };
+        assert_eq!(emergency.level_after_debounced(Normal, 1), Critical);
+        let commit_only = Reading { used: 66 * GIB, limit: 68 * GIB, ceiling: 68 * GIB, ram_total: 16 * GIB, ram_free: 8 * GIB };
+        assert_eq!(commit_only.trigger(Normal), Trigger::Commit);
+        let both = Reading { ram_free: 800 << 20, ..commit_only };
+        assert_eq!(both.trigger(Normal), Trigger::Both);
     }
 }

@@ -653,7 +653,7 @@ fn live_alias_heaps() -> Vec<ID3D12Heap> {
 }
 
 fn can_migrate_spilled_pools() -> bool {
-    crate::cardmem::shared_used() >= (512 << 20)
+    crate::cardmem::shared_spill() >= (512 << 20)
         && crate::cardmem::fresh_figures()
             .is_some_and(|f| f.budget != 0 && f.used <= f.budget)
 }
@@ -692,7 +692,7 @@ pub(crate) fn on_replaced_pool_freed(now_ms: u64) {
 /// VRAM on a drained queue when within budget, falling back to `HIGH` priority
 /// re-assertion if still over budget.
 pub(crate) fn repromote_live_heaps(why: &'static str) {
-    let shared_before = crate::cardmem::shared_used();
+    let shared_before = crate::cardmem::shared_spill();
     crate::cardmem::trim::trim_now_for_spill_recovery();
     let heaps = live_alias_heaps();
     let Some(host) = crate::host::host_if_initialized() else {
@@ -706,7 +706,7 @@ pub(crate) fn repromote_live_heaps(why: &'static str) {
     };
     if repromoted != 0 {
         let _ = crate::cardmem::fresh_figures();
-        let shared_after = crate::cardmem::shared_used();
+        let shared_after = crate::cardmem::shared_spill();
         let prev_backoff = REPROMOTE_BACKOFF_MS.load(Relaxed);
         let next_backoff = if can_migrate {
             next_repromote_backoff_ms(prev_backoff, shared_before, shared_after)
@@ -812,7 +812,7 @@ fn place(address: usize, desc: &D3D12_RESOURCE_DESC) -> Option<Where> {
         let replacing = !s.replaced.is_empty() || !s.layouts.is_empty();
         if replacing && !switch_trimmed {
             drop(g);
-            let shared = crate::cardmem::shared_used();
+            let shared = crate::cardmem::shared_spill();
             let tight = shared >= (256 << 20)
                 || crate::cardmem::figures().is_some_and(|f| f.budget > 0 && f.used.saturating_mul(100) >= f.budget.saturating_mul(80));
             if tight {
@@ -1168,6 +1168,17 @@ fn skip_whole_isolation_on_tight_switch(replacing: bool, memory: Option<crate::c
             || memory.is_some_and(|f| f.budget > 0 && f.used.saturating_mul(100) >= f.budget.saturating_mul(82)))
 }
 
+/// Returns whether partial-overlap HDR isolation in the tiled heap should be
+/// skipped during a tight replacement switch to avoid allocating a multi-GB
+/// detached heap over an existing live pool (fixes `isolated=144` switch dips).
+fn skip_partial_isolation_on_tight_switch(
+    replacing: bool,
+    memory: Option<crate::cardmem::Figures>,
+    shared_spill: u64,
+) -> bool {
+    skip_whole_isolation_on_tight_switch(replacing, memory, shared_spill)
+}
+
 fn lay_out_with(
     members: &BTreeMap<usize, Member>,
     range: (usize, usize),
@@ -1360,9 +1371,24 @@ fn try_layout(
             }
         }
     }
+    let skip_partial_iso = tiled
+        && !tiled_conflicts.is_empty()
+        && skip_partial_isolation_on_tight_switch(
+            replacing,
+            crate::cardmem::fresh_figures(),
+            crate::cardmem::shared_spill(),
+        );
     let isolated = if tiled && !tiled_conflicts.is_empty() {
-        let sizes: Vec<u64> = ones.iter().map(|o| o.size).collect();
-        isolate_tiled_conflicts(&sizes, &mut tiled_conflicts, &mut pages_of, &mut shares)
+        if skip_partial_iso {
+            tracing::warn!(
+                conflicts = tiled_conflicts.len(),
+                "alias pool: skipped partial-overlap HDR isolation during tight replacement switch"
+            );
+            0
+        } else {
+            let sizes: Vec<u64> = ones.iter().map(|o| o.size).collect();
+            isolate_tiled_conflicts(&sizes, &mut tiled_conflicts, &mut pages_of, &mut shares)
+        }
     } else {
         0
     };
@@ -1501,13 +1527,13 @@ fn try_layout(
     let protected_bytes = policy.protected_bytes(ones.iter().map(|o| (o.desc.Format.0, o.size)));
     if protected_bytes != 0 && policy.automatic {
         let memory = crate::cardmem::fresh_figures();
-        if !policy.fits_with_switch(memory, protected_bytes, replacing, crate::cardmem::shared_used()) {
+        if !policy.fits_with_switch(memory, protected_bytes, replacing, crate::cardmem::shared_spill()) {
             tracing::info!(protected_bytes, ?memory, replacing, "alias pool: isolated layout cannot confirm streaming headroom");
             return Err(Why::NoHeap);
         }
     }
     if replacing {
-        let shared = crate::cardmem::shared_used();
+        let shared = crate::cardmem::shared_spill();
         let tight = shared >= (256 << 20)
             || crate::cardmem::figures().is_some_and(|f| f.budget > 0 && f.used.saturating_mul(100) >= f.budget.saturating_mul(85));
         if tight {
@@ -2994,5 +3020,10 @@ mod packing_tests {
         assert!(skip_whole_isolation_on_tight_switch(true, Some(figs), 128 * MIB));
         assert!(!skip_whole_isolation_on_tight_switch(false, Some(full_figs), 1200 * MIB));
         assert!(!skip_whole_isolation_on_tight_switch(true, Some(calm_figs), 128 * MIB));
+        assert!(skip_partial_isolation_on_tight_switch(true, Some(full_figs), 0));
+        assert!(skip_partial_isolation_on_tight_switch(true, Some(figs), 0));
+        assert!(skip_partial_isolation_on_tight_switch(true, Some(calm_figs), 256 * MIB));
+        assert!(!skip_partial_isolation_on_tight_switch(false, Some(full_figs), 1200 * MIB));
+        assert!(!skip_partial_isolation_on_tight_switch(true, Some(calm_figs), 128 * MIB));
     }
 }

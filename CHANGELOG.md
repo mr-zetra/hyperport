@@ -4,6 +4,16 @@ All notable changes to **Hyperport** are documented below. Full per-version note
 
 ---
 
+## [v0.7.5](docs/releases/v0.7.5.md) — New Year Special 2027 (Tight-Switch Partial-Isolation Fix, Complete `shared_spill()`, 10 GB DXCache Backoff, FSR `HUDLess` & Physical-RAM Debounce)
+
+- **Tight Replacement Switch Isolation Fix (`poolheap.rs`)**: Added `skip_partial_isolation_on_tight_switch()` gating `isolate_tiled_conflicts()` inside `try_layout()` when `replacing == true` and tight (`>= 82%` VRAM budget or `>= 256 MiB` `shared_spill()`), stopping `isolated=144` (`1,822 MB`) extra-heap allocations pushing Streamline to `7,485 / 6,901 MB` (`5.1–5.4 FPS` dip on `dlss → fsr` / `xess → TAAU`).
+- **Complete `shared_spill()` Migration (`poolheap.rs`, `cardmem/trim.rs`, `dlss/nr.rs`)**: Migrated all 6 remaining raw `shared_used()` pressure gates (`poolheap.rs` ×4, `trim.rs` ×1, `nr.rs` ×1) to baseline-relative `cardmem::shared_spill()`.
+- **10 GB DXCache Zero-New-View Rescan Fix (`drivercache.rs`)**: Raised `PRESSURE_RETRIM_MAX_COOLDOWN_MS` to `900 s` (`15 min`), jumped slow empty passes on `>= 8 GiB` mapped caches straight to `600–900 s`, tracked `ZERO_NEW_VIEW_STREAK`, and stamped `look` passes `>= 4 GiB` to stop the `2,024 ms` rescan 31 s after `look 5`.
+- **FSR 3.1.6 `HUDLess` Color Integration (`fsrfg.rs`, `dlssfg.rs`)**: Passed clean pre-overlay `&pictures.kept` (`STATE_COMPUTE_READ`) into `ffxConfigureDescFrameGeneration.hudless` whenever `planes_over > 0` (opt-out: `LARP_FSR_FG_HUDLESS=0`) and logged `hudless=true/false` in the first-frame `INFO` diagnostic.
+- **Honest `commit_pressure` Reporting, Debounce & Warning Cleanup (`commit_pressure.rs`, `settings.rs`)**: Added `Trigger` classification (`physical RAM low` vs `commit headroom low` vs `both`) with `ram_free_mib`/`ram_total_mib`, required 2 consecutive low samples before entering `Critical` from physical RAM (`< 512 MiB` emergency stays immediate), removed duplicate unreachable match arms at `settings.rs:576–577`, and preserved **44 unique What's New timeline entries (`v0.1.0` → `v0.7.5`)**.
+
+---
+
 ## [v0.7.4](docs/releases/v0.7.4.md) — New Year Special 2027 (Real Shared-Spill Baseline, NR Auto-Scale, Proactive Switch Layout, FSR Driving & Streamline Fixes)
 
 - **Baseline-Relative Shared Memory Spill (`cardmem.rs`, `placeline.rs`, `trim.rs`, `mips.rs`, `poolheap.rs`, `host.rs`, `dlssfg.rs`)**: Added `SHARED_BASELINE` + `cardmem::shared_spill()` so Windows 11 WDDM 3.2 `NonLocal` usage (`1.1–1.3 GiB`) no longer triggers false-positive spill throttling, DLSS-G teardowns, or unnecessary queue drains (`1619 → 1619`).
