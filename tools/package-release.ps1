@@ -29,7 +29,8 @@ try {
         "HyperportLauncher.exe",
         "THIRD_PARTY_NOTICES.txt",
         "README.md",
-        "get-runtimes.ps1"
+        "get-runtimes.ps1",
+        "launch-linux-experimental.sh"
     )
     $IncludeDirs = @(
         "shader-replace",
