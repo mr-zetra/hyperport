@@ -1109,7 +1109,7 @@ fn env_enabled() -> bool {
         let forced = parse_enabled(std::env::var("HYPERPORT_FORCE_WEATHER_FIX").ok().as_deref());
         if asked && !forced {
             tracing::warn!(
-                "weather: LARP_WEATHER_FIX=1 ignored to prevent 0x887A0006 GPU TDR crashes (set HYPERPORT_FORCE_WEATHER_FIX=1 only for debugging)"
+                "weather: LARP_WEATHER_FIX=1 ignored to prevent GPU TDR hangs (set HYPERPORT_FORCE_WEATHER_FIX=1 only for debugging)"
             );
             return false;
         }

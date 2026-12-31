@@ -643,6 +643,9 @@ fn sanitize_user_paths(line: &str) -> String {
 
 fn looks_like_error(line: &str) -> bool {
     let lower = line.to_ascii_lowercase();
+    if lower.contains("larp_weather_fix=1 ignored") {
+        return false;
+    }
     // Skip informational telemetry lines unless they actually report an exception or failure.
     let sanitized = lower
         .replace("write_failed=0", "")

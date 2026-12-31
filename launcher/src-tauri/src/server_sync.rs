@@ -351,18 +351,20 @@ pub fn submit_bug_report(
         }
 
         if let Ok(data_dir) = crate::config::data_dir(&config.paths.data_dir) {
-            let crashes = data_dir.join("7952987A").join("crashes.log");
-            if let Ok(text) = fs::read_to_string(&crashes) {
-                let tail: String = text
-                    .lines()
-                    .rev()
-                    .take(400)
-                    .collect::<Vec<_>>()
-                    .into_iter()
-                    .rev()
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                add_text("crashes.log", &tail)?;
+            if event_type != Some("shader-prepare") {
+                let crashes = data_dir.join("7952987A").join("crashes.log");
+                if let Ok(text) = fs::read_to_string(&crashes) {
+                    let tail: String = text
+                        .lines()
+                        .rev()
+                        .take(400)
+                        .collect::<Vec<_>>()
+                        .into_iter()
+                        .rev()
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    add_text("crashes.log", &tail)?;
+                }
             }
             let ini = data_dir.join("7952987A").join("settings.ini");
             let ini_fallback = data_dir.join("settings.ini");
