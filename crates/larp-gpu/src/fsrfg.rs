@@ -287,6 +287,16 @@ fn sanitize_jitter(jitter: [f32; 2]) -> [f32; 2] {
     jitter.map(|v| if v.is_finite() { v } else { 0.0 })
 }
 
+/// Guards camera axes and position passed to AMD FidelityFX optical flow so
+/// non-finite frames during vehicle transitions cannot corrupt history.
+fn sanitize_vec3(v: [f32; 3], fallback: [f32; 3]) -> ([f32; 3], bool) {
+    if v.iter().all(|c| c.is_finite()) {
+        (v, false)
+    } else {
+        (fallback, true)
+    }
+}
+
 /// The width and height of a texture.
 fn dims(texture: &ID3D12Resource) -> [u32; 2] {
     // SAFETY: a live resource.
@@ -440,6 +450,17 @@ impl Context {
             return Err(format!("configuring returned FidelityFX {result}"));
         }
         let [near, far] = normalize_planes(f.planes, swap_planes_override());
+        let (position, bad_pos) = sanitize_vec3(f.position, [0.0, 0.0, 0.0]);
+        let (up, bad_up) = sanitize_vec3(f.up, [0.0, 1.0, 0.0]);
+        let (right, bad_right) = sanitize_vec3(f.right, [1.0, 0.0, 0.0]);
+        let (forward, bad_fwd) = sanitize_vec3(f.forward, [0.0, 0.0, 1.0]);
+        let bad_inputs = bad_pos
+            || bad_up
+            || bad_right
+            || bad_fwd
+            || !f.jitter.iter().all(|c| c.is_finite())
+            || !f.vectors_scale.iter().all(|c| c.is_finite() && *c != 0.0);
+        let reset = f.reset || bad_inputs;
         let prepare = Prepare {
             header: Header::new(ffx::DISPATCH_FRAMEGENERATION_PREPARE_V2),
             frame,
@@ -449,7 +470,7 @@ impl Context {
             jitter: sanitize_jitter(f.jitter),
             vectors_scale: sanitize_vectors_scale(f.vectors_scale),
             frame_ms: sanitize_frame_ms(f.frame_ms),
-            reset: f.reset,
+            reset,
             near,
             far,
             fov: if f.fov.is_finite() && f.fov > 0.01 && f.fov < 3.1 { f.fov } else { 1.0 },
@@ -457,10 +478,10 @@ impl Context {
             meters: 0.0,
             depth: ffx::resource(f.depth, ffx::STATE_COMPUTE_READ),
             vectors: ffx::resource(f.vectors, ffx::STATE_COMPUTE_READ),
-            position: f.position,
-            up: f.up,
-            right: f.right,
-            forward: f.forward,
+            position,
+            up,
+            right,
+            forward,
         };
         // SAFETY: as above; an open list of ours and live textures.
         let result = unsafe { (api.dispatch)(&mut handle, &prepare.header) };
@@ -476,7 +497,7 @@ impl Context {
             picture: ffx::resource(f.picture, ffx::STATE_COMPUTE_READ),
             outputs,
             count: 1,
-            reset: f.reset,
+            reset,
             transfer,
             luminance,
             rect,
@@ -493,7 +514,10 @@ impl Context {
 
 #[cfg(test)]
 mod tests {
-    use super::{normalize_planes, sanitize_frame_ms, sanitize_jitter, sanitize_vectors_scale, unfit_context, unfit_frame};
+    use super::{
+        normalize_planes, sanitize_frame_ms, sanitize_jitter, sanitize_vec3, sanitize_vectors_scale, unfit_context,
+        unfit_frame,
+    };
 
     #[test]
     fn normalizes_inverted_depth_planes_for_fsr() {
@@ -514,6 +538,8 @@ mod tests {
         assert_eq!(sanitize_vectors_scale([0.0, f32::INFINITY]), [1.0, 1.0]);
         assert_eq!(sanitize_vectors_scale([1280.0, -720.0]), [1280.0, -720.0]);
         assert_eq!(sanitize_jitter([f32::NAN, 0.25]), [0.0, 0.25]);
+        assert_eq!(sanitize_vec3([1.0, 2.0, 3.0], [0.0, 0.0, 0.0]), ([1.0, 2.0, 3.0], false));
+        assert_eq!(sanitize_vec3([f32::NAN, 0.0, 0.0], [0.0, 1.0, 0.0]), ([0.0, 1.0, 0.0], true));
     }
 
     #[test]

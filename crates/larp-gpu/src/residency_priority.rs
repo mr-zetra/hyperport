@@ -255,23 +255,46 @@ pub(crate) fn repromote_live_all(device: &ID3D12Device, alias_heaps: &[ID3D12Hea
     if pageables.is_empty() {
         return (0, 0);
     }
+    let started = std::time::Instant::now();
     let dev3 = device.cast::<ID3D12Device3>().ok();
     let mut repromoted = 0usize;
-    for chunk in pageables.chunks(RECLAIM_BATCH_MAX) {
+    let mut deny_ok = 0usize;
+    let mut fallback_ok = 0usize;
+    let mut evict_failed = 0usize;
+    let alias_count = alias_heaps.len();
+    for (chunk_idx, chunk) in pageables.chunks(RECLAIM_BATCH_MAX).enumerate() {
+        // Avoid churning hundreds of already-resident secondary objects when
+        // DXGI budget cannot even hold the primary alias heaps locally.
+        if chunk_idx > 0
+            && alias_count > 0
+            && fallback_ok > 0
+            && let Some(f) = crate::cardmem::fresh_figures()
+            && f.budget != 0
+            && f.used >= f.budget
+        {
+            break;
+        }
         let batch: Vec<Option<ID3D12Pageable>> = chunk.iter().cloned().map(Some).collect();
         let priorities = vec![HIGH; batch.len()];
         // SAFETY: live pageables on `device` with all GPU queues drained.
         unsafe {
             let _ = d1.SetResidencyPriority(batch.len() as u32, batch.as_ptr(), priorities.as_ptr());
             if device.Evict(&batch).is_err() {
+                evict_failed += batch.len();
                 continue;
             }
+            let mut used_fallback = false;
             let made = if let Some(d3) = &dev3
                 && let Ok(fence) = device.CreateFence::<ID3D12Fence>(0, D3D12_FENCE_FLAG_NONE)
             {
-                let enq = d3
-                    .EnqueueMakeResident(D3D12_RESIDENCY_FLAG_DENY_OVERBUDGET, &batch, &fence, 1)
-                    .or_else(|_| d3.EnqueueMakeResident(D3D12_RESIDENCY_FLAG_NONE, &batch, &fence, 1));
+                let deny = d3.EnqueueMakeResident(D3D12_RESIDENCY_FLAG_DENY_OVERBUDGET, &batch, &fence, 1);
+                let enq = match deny {
+                    Ok(()) => Ok(()),
+                    Err(_) => {
+                        used_fallback = true;
+                        d3.EnqueueMakeResident(D3D12_RESIDENCY_FLAG_NONE, &batch, &fence, 1)
+                    }
+                };
                 if enq.is_ok() {
                     if let Ok(event) = windows::Win32::System::Threading::CreateEventW(None, false, false, None) {
                         let _ = fence.SetEventOnCompletion(1, event);
@@ -280,17 +303,27 @@ pub(crate) fn repromote_live_all(device: &ID3D12Device, alias_heaps: &[ID3D12Hea
                     }
                     Ok(())
                 } else {
+                    used_fallback = true;
                     device.MakeResident(&batch)
                 }
             } else {
+                used_fallback = true;
                 device.MakeResident(&batch)
             };
             match made {
-                Ok(()) => repromoted += batch.len(),
+                Ok(()) => {
+                    repromoted += batch.len();
+                    if used_fallback {
+                        fallback_ok += batch.len();
+                    } else {
+                        deny_ok += batch.len();
+                    }
+                }
                 Err(error) => {
                     // Always restore residency without DENY_OVERBUDGET so no active target stays evicted.
                     if device.MakeResident(&batch).is_ok() {
                         repromoted += batch.len();
+                        fallback_ok += batch.len();
                     } else {
                         tracing::warn!(%error, count = batch.len(), "residency recovery: MakeResident failed");
                     }
@@ -298,6 +331,16 @@ pub(crate) fn repromote_live_all(device: &ID3D12Device, alias_heaps: &[ID3D12Hea
             }
         }
     }
+    tracing::debug!(
+        elapsed_ms = started.elapsed().as_millis() as u64,
+        total_candidates = pageables.len(),
+        alias_count,
+        repromoted,
+        deny_ok,
+        fallback_ok,
+        evict_failed,
+        "residency recovery: batch breakdown"
+    );
     (repromoted, bytes_total)
 }
 

@@ -166,18 +166,28 @@ pub(crate) fn watch_adapter(adapter: &Option<windows::Win32::Graphics::Dxgi::IDX
 }
 
 /// Releases empty GPU heaps and spill caches during an upscaler or frame
-/// generator switch, and trims cold mips synchronously only when over target
-/// or actively spilling into WDDM shared memory.
+/// generator switch, and trims cold mips synchronously (plus emergency kept-mip
+/// eviction when already tight/spilling) before replacement pools allocate.
 pub(crate) fn trim_now_for_switch() {
     if !on() {
         return;
     }
     crate::sharpen::trim_disabled();
+    let figures = figures_readonly(true);
+    let shared = crate::cardmem::shared_used();
+    let tight = shared >= (256 << 20)
+        || figures.is_some_and(|f| f.budget != 0 && f.used.saturating_mul(100) >= f.budget.saturating_mul(80));
+    if tight {
+        crate::host::reclaim_idle_aux_lists();
+        let _ = crate::heaps::let_go_empty_now();
+        let _ = crate::ownedslab::trim_all_idle();
+        let _ = crate::mips::drop_kept_now();
+    }
     let mut live = Live;
     live.release_empty_heaps(Tier::Over);
     let _ = crate::cardmem::trim_spill_caches();
-    if let Some(f) = figures_readonly(true)
-        && (f.used > f.target() || crate::cardmem::shared_used() >= (512 << 20))
+    if let Some(f) = figures
+        && (f.used > f.target() || shared >= (512 << 20))
     {
         crate::mips::trim_cold_for_spill(f);
     }

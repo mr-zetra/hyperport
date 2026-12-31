@@ -606,7 +606,7 @@ fn repromote_backoff_resets_on_progress_and_caps_at_two_minutes() {
 /// starvation after transient VRAM spikes.
 pub(crate) fn note_gpu_wait(gpu_wait_us: u64) {
     if gpu_wait_us >= 50_000 && crate::cardmem::shared_used() >= (512 << 20) {
-        if GPU_SPILL_STREAK.fetch_add(1, Relaxed) + 1 >= 12 {
+        if GPU_SPILL_STREAK.fetch_add(1, Relaxed) + 1 >= 8 {
             GPU_SPILL_STREAK.store(0, Relaxed);
             REPROMOTE_NEEDED.store(true, Release);
         }
@@ -680,6 +680,7 @@ pub(crate) fn on_replaced_pool_freed(now_ms: u64) {
             let _ = crate::residency_priority::reassert_high_heaps(&host.device, &heaps);
         }
     }
+    REPROMOTE_BACKOFF_MS.store(REPROMOTE_MIN_BACKOFF_MS, Relaxed);
     GPU_SPILL_STREAK.store(0, Relaxed);
     REPROMOTE_NEEDED.store(false, Release);
 }
@@ -808,7 +809,14 @@ fn place(address: usize, desc: &D3D12_RESOURCE_DESC) -> Option<Where> {
         let replacing = !s.replaced.is_empty() || !s.layouts.is_empty();
         if replacing && !switch_trimmed {
             drop(g);
-            crate::cardmem::trim::trim_now_for_switch();
+            let shared = crate::cardmem::shared_used();
+            let tight = shared >= (256 << 20)
+                || crate::cardmem::figures().is_some_and(|f| f.budget > 0 && f.used.saturating_mul(100) >= f.budget.saturating_mul(80));
+            if tight {
+                crate::cardmem::trim::trim_now_for_spill_recovery();
+            } else {
+                crate::cardmem::trim::trim_now_for_switch();
+            }
             switch_trimmed = true;
             g = state();
             continue;
@@ -1149,6 +1157,14 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
     lay_out_with(members, range, placement, false)
 }
 
+/// Returns whether a tight switch fallback should skip whole-resource isolation
+/// because the larger heap would worsen WDDM eviction pressure.
+fn skip_whole_isolation_on_tight_switch(replacing: bool, memory: Option<crate::cardmem::Figures>, shared_used: u64) -> bool {
+    replacing
+        && (shared_used >= (512 << 20)
+            || memory.is_some_and(|f| f.budget > 0 && f.used.saturating_mul(100) >= f.budget.saturating_mul(92)))
+}
+
 fn lay_out_with(
     members: &BTreeMap<usize, Member>,
     range: (usize, usize),
@@ -1161,6 +1177,11 @@ fn lay_out_with(
             && members.range(range.0..range.1)
                 .any(|(_, m)| m.fits(placement, range.1) && policy.own.contains(&m.desc.Format.0)) =>
         {
+            if skip_whole_isolation_on_tight_switch(replacing, crate::cardmem::figures(), crate::cardmem::shared_used()) {
+                tracing::warn!("alias pool: tight switch skipping bloated whole-format heap; retrying compact tiled layout");
+                let compact = AliasPolicy { own: Vec::new(), whole: Vec::new(), automatic: false, ..policy.clone() };
+                return try_layout(members, range, placement, &compact, replacing);
+            }
             // Degrade first to whole-resource overlap isolation for R11G11B10
             // before dropping automatic isolation entirely on an 8 GiB card.
             let whole_first = AliasPolicy { own: Vec::new(), whole: policy.own.clone(), automatic: false, ..policy.clone() };
@@ -2946,5 +2967,8 @@ mod packing_tests {
             used: 6350 * MIB,
         };
         assert!(!policy.fits_with_switch(Some(full_figs), 137 * MIB, true, 1200 * MIB));
+        assert!(skip_whole_isolation_on_tight_switch(true, Some(full_figs), 1200 * MIB));
+        assert!(!skip_whole_isolation_on_tight_switch(false, Some(full_figs), 1200 * MIB));
+        assert!(!skip_whole_isolation_on_tight_switch(true, Some(figs), 128 * MIB));
     }
 }

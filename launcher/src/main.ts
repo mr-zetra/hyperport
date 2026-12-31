@@ -285,7 +285,7 @@ let modProgress: { id: string; message: string; bytes: number; total: number | n
 type ReleaseCategory = 'new' | 'improved' | 'changed' | 'fixed'
 type ReleaseFilter = 'all' | ReleaseCategory
 
-let selectedReleaseId = 'v0.6.0'
+let selectedReleaseId = 'v0.7.0'
 let releaseFilter: ReleaseFilter = 'all'
 let creditsSubTab: 'credits' | 'licenses' = 'credits'
 let githubStats: GithubCommunityStats | null = null
@@ -5876,19 +5876,30 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
  * ============================================================================ */
 
 const BUILTIN_WHATS_NEW = {
-  version: '0.6.8',
+  version: '0.7.0',
   launcherNotes: [
-    'Hyperport Reborn v0.6.8 (New Year Special 2027) — Widened DLSS-G 0xbad00001 Circuit Breaker, Clean shader-prepare Telemetry & All Consolidated Reborn Updates: Expanded the DLSS-G 5-failure circuit-breaker window from 15s to 30s to catch 16.5s-spaced RTX 3060 / 621.47 evaluate bursts (1279bfa3), stopped attaching stale play-session vram-observed.json snapshots to shader-prepare bundles (b019d373), and bundled all FSR FG driving fixes, 5-FPS spill protection, Arc B580 retry, /GUARD:CF + /DEBUG:NONE hardening, RDNA3 controls, negative PSO cache, WebAudio, Console, F3 capture, Mods Manager, and Cloudflare Worker upgrades under v0.6.8.',
+    'Hyperport Reborn v0.7.0 (New Year Special 2027 — Massive Consolidated Edition): This flagship v0.7.0 release unifies every single engine breakthrough, crash fix, memory optimization, visual fidelity upgrade, upscaler/MFG advancement, launcher redesign, studio WebAudio system, Capture & Mods suite, REA binary hardening, and $0 Cloudflare serverless backend upgrade into one complete, synchronized v0.7.0 package.',
+    'All-Switch 5-FPS Lock & WDDM Spill-Collapse Fix: Eliminated bloated whole-format alias-pool fallbacks during tight live swaps, upgraded synchronous switch trimming across every Upscaler <-> Native, Frame Generation, and MFG multiplier change, drained idle pools/kept mips/copy slabs before replacement allocations, lowered sustained shared-memory stall recovery triggers (12 -> 8 frames), reset backoff on new placement retirements, and added honest batch-level residency recovery telemetry.',
+    'RX 7600 / Tight AMD, Intel Arc B580 & Multi-Vendor Parity: Added tiered <= 9 GiB AMD submit-ahead queue caps (4 at Warm/Critical, 2 at Over-budget) + early Tier::Warm cold-mip relief, Intel Arc B580 copy_list retry with GetDeviceRemovedReason reporting, GTX 1660 Ti bounded 4,096-entry negative compute PSO cache (0x80070057), and full NVIDIA (GTX 900/10/16 & RTX 20-50), AMD (Polaris/Vega/RDNA 1-4), and Intel (Arc/Iris Xe/UHD) support.',
+    'FSR FG, DLSS-G 30s Breaker, 2x-6x MFG & Native Fidelity: Normalized inverted-depth cameraNear < cameraFar clip planes, clamped frame_ms (1-150 ms), sanitized non-finite camera axes/jitter/vectors (forcing optical-flow reset on corrupt frames), widened the DLSS-G 0xbad00001 burst circuit breaker to 30s, unified MFG-Unlocker v1.8.2, fixed live native TAAU & XeSS FG swaps, and enabled full Series X visual fidelity with native mip LOD sharpness.',
+    'Royal Emerald & Obsidian Workstation, Studio Audio, Mods & Cloud Relay: True-alpha logo-nobg.png & logo-bg.png branding, 17 procedural WebAudio SFX voices + auto-ducked ambient presets (Emerald / Obsidian / Pulse), zero-drop 50,000-line streaming Console, F3 overlay screenshots, Alt-Tab / screen-share stability, .zip & load-ordered Mods Manager, 1-click os error 4551 exclusion helper, and hardened Cloudflare Workers + D1 SQLite backend with shared Edge Cache, release fingerprinting, top-level error shields, and automatic Discord ZIP diagnostics.',
   ],
   clientNotes: [
-    'Consolidated v0.6.8 Engine & Hardening: 30s DLSS-G 0xbad00001 circuit-breaker window, clean shader-prepare telemetry, normalized FSR FG clip planes & upscaler_epoch resets, pre-replace AliasPool trimming, RAM-scaled DXCache re-trim thresholds, Arc B580 copy_list retry, RDNA3 early trim & queue cap (4), negative compute PSO cache, /GUARD:CF + release-only /DEBUG:NONE, and quieted GFX10 descriptor skips.',
+    'Universal DirectX 12 Engine & Memory Overhaul: Demand-paged SEC_RESERVE commit, lazy commit pressure tiers (Normal -> Tight -> Critical), synchronous all-switch trimming (Upscaler <-> Native, FG, MFG), compact tight-switch alias-pool layout, drained-queue residency recovery with batch telemetry, 4-16+ GB VRAM & WDDM spill recovery, 16 MiB / 8 ms acute low-RAM ramtrim, RAM-scaled DXCache margins (1/2/3 GiB) & low-RAM retrims (20% RAM, 2-6 GiB), 4-8 MiB copy-slab slot reuse, OOM retry wrappers, and staggered sparse unmaps.',
+    'CPU, Pacing & Pipeline Acceleration: Hybrid Intel/AMD P/E topology scheduling, allocation-free FenceCall WDDM batching, 128-slot render-phase ring capacity waits, subrender skip-yield/wave-boost/targeted-wake, per-thread 256-entry L1 PSO cache, CPUID-gated AVX2 vptest sparse scan, vehicle free-list guards (vehfree + vehlock), off-thread COM retirement, redundant OMSetRenderTargets elision, negative compute PSO cache (4,096 entries), and NVAPI CVV / Intel Arc Atomic64 / RDNA 4 FSR 4 model selection.',
+    'Upscalers, Frame Generation & Capture Stack: NVIDIA DLSS 310.9.16, Neural Rendering (RTX 20-50), Ray Reconstruction, Reflex 2.0 & Frame Warp, AMD FidelityFX / FSR 3.1 & 4.0, Intel XeSS (ID3D12PipelineLibrary pre-warm + live xefg rebuild), Native TAAU, 2x-6x MFG-Unlocker v1.8.2, PresentQueue + Smooth Frame Pacing, G-SYNC / FreeSync / VRR, normalized FSR FG clip planes & finite camera/vector guards, 30s DLSS-G 0xbad00001 burst circuit breaker, DXR Tier 1.1 gating, and post-overlay F3 PNG screenshots.',
+    'Hardening, Diagnostics & Storage/Audio: /GUARD:CF + release-only /DEBUG:NONE + +crt-static (0 exposed REA findings), Windows 11 IoRing & Windows 10 Overlapped DirectStorage with AVX2 fast_bcpack, 64-bit XMA SIMD mixer, per-launch crashes.log rotation, preserved session peak VRAM metrics, quieted GFX10 descriptor-as-data skips, coalesced page-fault warnings, and clean shader-prepare telemetry bundles.',
   ],
   fixes: [
-    'Caught 16.5s-spaced DLSS-G 0xbad00001 evaluate loops on RTX 3060 / 621.47, removed stale VRAM carry-over from shader-prepare reports, fixed FSR FG driving disocclusion/ghosting halos, prevented 8 GB/16 GB 5-FPS WDDM spill collapses, hardened Arc B580 copy-queue failures, and cleared REA native.pdb_path exposure on release builds.',
+    'Fixed the 5-FPS lock triggered across all Upscaler <-> Native, Frame Generation, and MFG switches (removed bloated whole-format alias-pool fallback during tight swaps, added synchronous spill/kept-mip trimming on every switch, and tightened residency recovery telemetry).',
+    'Fixed RX 7600 / <= 9 GiB AMD 0x887A0005/06 TDR pileups with tiered submit-queue caps (4 Warm/Critical, 2 Over-budget) and early Tier::Warm cold-mip relief.',
+    'Fixed FSR FG inverted-depth ghosting/corrupt camera optical-flow history, 16.5s-spaced DLSS-G 0xbad00001 evaluate loops (30s circuit breaker), native TAAU switch lockups, Intel Arc B580 copy_list crashes, and GTX 1660 Ti 0x80070057 compute PSO retry stalls.',
+    'Fixed Cloudflare Worker 580 HTTP 500 D1 quota exceptions with shared Edge Cache (5m releases / 60s stats), release-fingerprint write suppression, 4s upstream timeouts, lazy workerStartedMs uptime tracking, and graceful top-level error shields.',
+    'Fixed stale shader-prepare VRAM carry-over, crashes.log bleed between sessions, fps1Low/fpsAvg telemetry math, Smart App Control os error 4551 setup blocks, Console 1,500-line truncation, Alt-Tab / screen-share stalls, and F3 screenshot overlay timing.',
+    'Fixed all legacy third-party/brand leftovers, cleared REA native.pdb_path exposure in release builds, and eliminated false "Turn off Neural Rendering" advisor warnings and GFX10 compute skip error spam.',
   ],
   contributors: ['Zetra (mr-zetra) — Creator, Architecture, Integration, Build & Verification'],
 }
-
 interface ReleaseNoteEntry {
   area: string
   category: ReleaseCategory
@@ -5908,408 +5919,25 @@ interface ReleaseTimelineItem {
 
 const RELEASE_TIMELINE: ReleaseTimelineItem[] = [
   {
-    id: 'v0.6.8',
-    version: '0.6.8',
-    group: '0.6',
+    id: 'v0.7.0',
+    version: '0.7.0',
+    group: '0.7',
     latest: true,
     entries: [
-      { area: 'Widened DLSS-G `0xbad00001` Circuit Breaker', category: 'fixed', text: 'Expanded the 5-failure circuit-breaker window from **`15 s` -> `30 s`** in `streamline.rs` to catch `16.5 s`-spaced RTX 3060 / driver `621.47` bursts seen in report `1279bfa3`.' },
-      { area: 'Clean `shader-prepare` Telemetry Bundles', category: 'fixed', text: 'Skipped attaching stale prior-play **`vram-observed.json`** snapshots to `shader-prepare` diagnostic ZIPs (`b019d373`).' },
-      { area: 'All Consolidated Hyperport Reborn v0.6.8 Upgrades', category: 'new', text: 'Includes FSR FG normalized clip planes + `frame_ms` clamp + `upscaler_epoch` resets, pre-replace `AliasPool` trimming, RAM-scaled DXCache retrims (`20%` RAM), Arc B580 `copy_list` retry, `/GUARD:CF` + release-only `/DEBUG:NONE`, RDNA3 early trim & queue cap (`4`), negative compute PSO cache, `os error 4551` helper, `MFG-Unlocker v1.8.2`, `2x-6x` MFG, VRR, Royal Emerald UI, 17 WebAudio SFX + auto-ducked ambient music, zero-drop 500-row Console, `F3` overlay screenshots, `.zip` Mods Manager, and Cloudflare Workers + D1 relay.' },
-    ],
-  },
-  {
-    id: 'v0.6.7',
-    version: '0.6.7',
-    group: '0.6',
-    entries: [
-      { area: 'FSR FG Driving & Ghosting Fix', category: 'fixed', text: 'Normalized **`cameraNear < cameraFar`** clip planes for **`ffxDispatchDescFrameGenerationPrepareV2`** under `DEPTH_INVERTED`, clamped **`frame_ms`** (`1-150 ms`), guarded non-finite vectors/jitter/fov, and reset history on hitches and every **`DLSS <-> FSR <-> XeSS <-> TAAU`** switch via **`upscaler_epoch()`**.' },
-      { area: '8 GB / 16 GB 5-FPS Spill-Collapse Protection', category: 'fixed', text: 'Triggers **`trim_now_for_switch()`** before replacement **`AliasPool`** heap allocation when VRAM `>= 85%` or shared memory `>= 256 MiB`, and scales DXCache low-RAM retrims to **`20%` of RAM (`2-6 GiB`)**.' },
-      { area: 'Intel Arc B580 Copy-Queue & `/DEBUG:NONE` Hardening', category: 'improved', text: 'Retries **`copy_list()`** once with `GetDeviceRemovedReason` reporting and passes release-only **`/DEBUG:NONE`** alongside **`/GUARD:CF`** so public zips clear `native.pdb_path` exposure while keeping diagnostics symbols intact.' },
-      { area: 'All Consolidated Hyperport Reborn Features', category: 'new', text: 'Includes RDNA3 early trim & queue cap (`4`), negative compute PSO cache (`0x80070057`), DLSS-G `0xbad00001` circuit breaker, `os error 4551` exclusion copy, `repromote_live_all()` backoff, `MFG-Unlocker v1.8.2`, `2x-6x` MFG, VRR, DXR Tier 1.1 gating, Hybrid P/E scheduling, Royal Emerald UI, 17 WebAudio SFX + auto-ducked ambient music, zero-drop 500-row Console, `F3` overlay screenshots, `.zip` Mods Manager, and Cloudflare Workers + D1 relay.' },
-    ],
-  },
-  {
-    id: 'v0.6.6',
-    version: '0.6.6',
-    group: '0.6',
-    entries: [
-      { area: 'RDNA3 / RX 7600 Queue-Depth Pressure Cap', category: 'fixed', text: 'Added **`vendor::submit_queue_cap()`** capping queued **`submitahead`** flights at **`4`** whenever a tight `<= 9 GiB` AMD GPU enters **`Tier::Warm`** (`>= 80%`), stopping deep mesh/compute pileups before TDR.' },
-      { area: 'REA-Verified Binary Hardening (`/guard:cf` & PDB Strip)', category: 'improved', text: 'Enabled **`/GUARD:CF`** and **`debug = false` / `strip = "symbols"`** on both `Hyperport.exe` and `HyperportLauncher.exe`, clearing `native.pdb_path` exposure while verifying zero leaked credentials.' },
-      { area: 'Smart App Control (`os error 4551`) 1-Click Recovery', category: 'new', text: 'Added a **Copy Exclusion Command** button on `os error 4551` notices that copies the exact Administrator PowerShell `Add-MpPreference` command for your Hyperport folder.' },
-    ],
-  },
-  {
-    id: 'v0.6.5',
-    version: '0.6.5',
-    group: '0.6',
-    entries: [
-      { area: 'RX 7600 / 8 GB AMD Early VRAM Relief', category: 'fixed', text: 'Triggered cold-mip & idle-heap evacuation at **`Tier::Warm` (`>= 80%`)** on `<= 9 GiB` AMD GPUs before shared spill escalates toward `103%` saturation.' },
-      { area: 'Negative Compute PSO Cache (GTX 1660 Ti)', category: 'fixed', text: 'Cached permanently refused **`0x80070057` (`E_INVALIDARG`)** compute PSOs (up to 4,096 entries) so future draws skip driver retries in `< 1 µs`.' },
-      { area: 'DLSS-G `0xbad00001` Circuit Breaker', category: 'fixed', text: 'Added a **5-failure / 15s** circuit breaker in `streamline.rs` & `dlssfg.rs` that cleanly disables DLSS-G and releases VRAM instead of stalling in evaluate loops.' },
-      { area: 'Clean Session Telemetry & RAM-Scaled DXCache', category: 'improved', text: 'Rotated **`crashes.log`** per play launch, preserved **`sessionPeakUsedMb`** / **`sessionMaxPressureLevel`** across upscaler switches, and scaled DXCache RAM margins (**`1 / 2 / 3 GiB`**).' },
-      { area: 'Auto-Ducked Ambient Music & Crash Grouping', category: 'new', text: 'Smoothly ducks Launcher ambient music during play and adds **Top Crash Signatures (24h)** auto-clustering to the Cloudflare Worker private monitor.' },
-    ],
-  },
-  {
-    id: 'v0.6.4',
-    version: '0.6.4',
-    group: '0.6',
-    entries: [
-      { area: 'Memory, VRAM & WDDM Spill Recovery', category: 'improved', text: 'Lazy commit pressure tiers, drained-queue **`repromote_live_all()`** with **`15s → 30s → 60s → 120s`** backoff, `3 GiB+` spill protection (4–16+ GB GPUs), `16 MiB / 8 ms` acute low-RAM `ramtrim`, **`8s`** DXCache retrims, and `XeSS` pre-switch trimming.' },
-      { area: 'Upscalers, 2x–6x MFG & Native Switching', category: 'fixed', text: 'Eliminated native **`TAAU`** switch lockups, freed idle FG buffers on transitions, unified **`MFG-Unlocker v1.8.2`**, skipped redundant **`slDLSSGSetOptions(Off)`** calls, throttled Streamline bursts, and validated 4K `HUDLessColor` dimensions.' },
-      { area: 'Full Fidelity & Multi-Vendor GPU/CPU Parity', category: 'improved', text: 'Series X visual fidelity with native mip LOD clarity, DXR Tier 1.1 gating (GTX 10/16 & RX 5000 fix), NVIDIA/AMD/Intel (`FSR 4`, Arc atomic64) support, Hybrid P/E scheduling, `vehlock` + `vehfree`, WDDM batching, and submit-ahead.' },
-      { area: 'Reborn UI, WebAudio, Console & Mods', category: 'new', text: 'Unified **`logo-nobg.png`** / **`logo-bg.png`** branding, Royal Emerald glass UI, 17 procedural WebAudio SFX voices + **Emerald / Obsidian / Pulse** presets, zero-drop streaming Console, **`F3`** overlay screenshots, and `.zip` / load-ordered Mods Manager.' },
-      { area: 'CI, Log Hygiene & Cloudflare Edge Relay', category: 'fixed', text: 'Fixed **`legacy_v1_fingerprint`** CI test, quieted GFX10 descriptor-as-data skips, coalesced uncopied-page fault warnings, isolated **`shader-prepare`** telemetry, fixed **`fps1Low`** / **`fpsAvg`**, and added 5-minute D1 release caching + GitHub `HEAD` rate-limit fallback.' },
-    ],
-  },
-  {
-    id: 'v0.6.31',
-    version: '0.6.31',
-    group: '0.6',
-    entries: [
-      { area: 'Quiet Known Descriptor-as-Data Compute Skips', category: 'fixed', text: 'Demoted the 5 known optional GFX10 **`a descriptor read only as data`** compute skips from **`WARN`** to **`DEBUG`** in `pipeline.rs`, eliminating false `runtime-error` Discord alerts across RTX 3060, RTX 5090, RX 7600, and Arc B580.' },
-      { area: 'DMCA Hygiene Audit & Server Git Repo', category: 'improved', text: 'Scrubbed the last commercial title comment in `shaders/disabled/foliage_mesh_common.hlsli` (1,317 files audited, zero webhook leaks) and placed `hyperport-server` under clean git version control.' },
-    ],
-  },
-  {
-    id: 'v0.6.3',
-    version: '0.6.3',
-    group: '0.6',
-    entries: [
-      { area: 'Residency Repromotion Backoff & XeSS Pre-Switch Trim', category: 'fixed', text: 'Measured before/after **`shared_used`** in **`poolheap::repromote_live_heaps`** with **`15s → 30s → 60s → 120s`** backoff so full 8 GB cards stop triggering queue-draining `Evict`/`MakeResident` stalls every 15s, and called **`trim_now_for_switch()`** ahead of **`XeSS`** context allocation.' },
-      { area: 'Faster Low-RAM DXCache Relief & Spill Telemetry Accuracy', category: 'improved', text: 'Lowered **`drivercache`** low-RAM retrim cooldown (**`12s → 8s`**) and recorded active WDDM spill pressure (`>= 512 MiB` shared + `>= 85%` budget) honestly in **`vram-observed.json`** (`maxPressureLevel`).' },
-      { area: 'Clean Shader-Prepare Telemetry Isolation', category: 'fixed', text: 'Prevented **`shader-prepare`** Discord reports from inheriting stale **`Avg FPS` / `1% Low`** metrics or old play-session `launcher.log` error extracts.' },
-    ],
-  },
-  {
-    id: 'v0.6.2',
-    version: '0.6.2',
-    group: '0.6',
-    entries: [
-      { area: 'Official Reborn Branding & Redesigned Launcher/Portal UI', category: 'new', text: 'Switched launcher, `.exe` icons, website, and repository docs to the crisp true-alpha **`logo-nobg.png`** & **`logo-bg.png`** assets with zero mixed legacy logos, plus refined Royal Emerald & Obsidian clay/glassmorphism styling.' },
-      { area: 'Studio Procedural WebAudio & Ambient Presets', category: 'improved', text: 'Upgraded **`audio.ts`** with 17 distinct filtered WebAudio SFX voices (`hover`, `tab`, `toggleOn`/`Off`, `slider`, `save`, `copy`, `launch`, `ready`, `error`, etc.), independent SFX/Music volume control, and **Emerald / Obsidian / Pulse** ambient presets.' },
-      { area: 'MFG-Unlocker v1.8.2, Streamline Rate-Limiting & Crash Diagnostics', category: 'fixed', text: 'Unified **`MFG-Unlocker` `v1.8.2`** across scripts, Rust pins, and 12 locales; deduplicated Streamline **`0xbad00001`** / **`manageVRAM`** burst spam; added friendly diagnostics for **`os error 4551`** and **`0x887A0004`**; and batched Cloudflare Worker + D1 queries with 10s edge caching.' },
-    ],
-  },
-  {
-    id: 'v0.6.1',
-    version: '0.6.1',
-    group: '0.6',
-    entries: [
-      { area: 'Native Switch 5 FPS Lockup & WDDM Spill Recovery', category: 'fixed', text: 'Fixed DLSS FG holding Streamline VRAM (`no_inputs`) across `XeSS/DLSS/FSR -> Game Default (TAAU)` transitions, freed idle FG buffers during upscaler switches, and wired drained-queue `repromote_live_all()` + lowered `WddmSpillGuard` (`512 MiB` / `85%`, 4–16 GB cards) so spilled memory returns to Dedicated VRAM.' },
-      { area: 'Low-RAM DXCache Trimming & Telemetry Accuracy', category: 'improved', text: 'Reduced `drivercache` low-RAM cooldown (`25s -> 12s`), added 16 MiB / 8 ms `ramtrim` slices below 2 GiB free RAM, fixed Tauri `onePercentLow` (`fps1Low`) deserialization + true session-mean `fpsAvg` calculation + 1-decimal rounding, and fixed the F10 Neural Rendering hint ("Runtimes page").' },
-    ],
-  },
-  {
-    id: 'v0.6.0',
-    version: '0.6.0',
-    group: '0.6',
-    entries: [
-      { area: 'Serverless Cloud Backend & Auto-Telemetry', category: 'new', text: 'Rebuilt Hyperport backend on Cloudflare Workers + D1 SQLite with global HTTPS, GitHub + GTAHub release caching, and automatic multipart Discord ZIP diagnostics for shader prep, sessions, low-FPS/low-spec runs, runtime errors, and crashes.' },
-      { area: '100% Hardware Fidelity, Multi-GPU Fixes & Screenshot Reliability', category: 'fixed', text: 'Defaulted to full Series X fidelity with native mip LOD clarity, gated RT shader replacements to DXR Tier 1.1 GPUs (fixing GTX 10/16 & RX 5000 0x80070057 errors), staggered sparse heap unmaps, added HUDLessColor dimension matching, added WM_KEYDOWN F3 capture with 5s readback timeout, and fixed WM_ACTIVATEAPP / DXGI_STATUS_OCCLUDED desktop overlay behavior.' },
-      { area: 'Reborn Launcher UI, WebAudio, Unlimited Console & Mods Load Order', category: 'new', text: 'Updated official Hyperport Reborn brand logos and Emerald/Obsidian Clay/Glassmorphism styling, added procedural Web Audio SFX + toggleable ambient synth music, removed Console early-line deletion via paged history navigation, and added .zip mod archives, load-order sorting, audio/preset packs, and conflict detection.' },
-    ],
-  },
-  {
-    id: 'v0.5.1',
-    version: '0.5.1',
-    group: '0.5',
-    entries: [
-      { area: 'CPU Hot Paths, Vehicle Free-List Guard & Off-Thread Reaping', category: 'improved', text: 'Added guest per-thread 256-entry L1 PSO lookup caching paired with teardown tracking, runtime CPUID-gated AVX2 `vptest` sparse scanning (safe on pre-AVX2 CPUs), vehicle buffer free-list loop/corruption guards (`vehfree` + `vehlock`), and default-on off-thread COM retirement (`LARP_OPT_RELEASE_HELD`).' },
-      { area: 'Seamless Upscaling, Restartless XeSS FG & F3 Overlay Screenshots', category: 'fixed', text: 'Added background `ID3D12PipelineLibrary` XeSS pre-warming and async Neural Rendering shader pre-compilation, wired live XeSS FG swap-chain rebuilds/handoffs in `Host::present`, debounced sustained Alt-Tab/screen-share DLSS-G focus transitions (`300 ms`), debounced `F3` screenshots and moved capture readback after F9/F10 overlay rendering.' },
-      { area: 'RAM/VRAM Pressure, Multi-Vendor GPUs & 50K Console Logging', category: 'fixed', text: 'Tightened copy-slab empty-heap reclamation and `< 14 GiB` `4 MiB` card slabs, extended `ramtrim` to `PAGE_READWRITE` driver-cache views with `<= 16 GiB` startup deferral, widened AMD Polaris/Vega/APU & Intel UHD/Iris Xe detection, skipped pre-Turing GTX Streamline DLSS-G probes without an unlocker, eliminated 160-line UI burst drops and 1,500-line log truncation (`50,000` stored lines), and preserved Series X choices during bulk setup fixes.' },
-    ],
-  },
-  {
-    id: 'v0.5.0',
-    version: '0.5.0',
-    group: '0.5',
-    entries: [
-      { area: 'CPU, Subrender & Upscaler Switch Latency', category: 'improved', text: 'Enabled `LARP_SUBRENDER_SKIP_YIELD`, `LARP_SUBRENDER_WAVE_BOOST`, and `LARP_SUBRENDER_TARGETED_WAKE` by default, isolated DirectStorage background workers (`BELOW_NORMAL`), disabled wasteful multi-group `sendprep` splits on `<= 12T` CPUs, subtracted `settle` wait durations in `Host::submit`, replaced `trim_now_for_switch` storms with async `trim::wake()`, and prebuilt XeSS PSOs during context creation.' },
-      { area: '4–16 GB VRAM, Copy-Slab & Physical-RAM Scalability', category: 'fixed', text: 'Fixed `CommitPressure` missing low physical RAM behind Windows pagefile expansion, enabled `AliasPool` sharing up to `17 GiB` (`12–16 GB` GPUs), moved `ownedslab::SHARED` onto slot-reusing `4–8 MiB` swept heaps, enabled `copyheaps` packing for `tight_budget()` GPUs, shrank `PC` heaps to `32 MiB`, lowered `LARP_BURY_LAG` to `12`, tightened `kept_limit` (`48–128 MiB` on 4–6 GB GPUs) and `staged_cap()`, dropped retained Streamline FG buffers when VRAM is tight/over-budget, and added intermediate `whole: [R11G11B10]` alias isolation fallback.' },
-      { area: 'Multi-Vendor GPUs, Launcher Sync & UPI Packaging', category: 'fixed', text: 'Added GTX/TITAN & Intel `translation_supported` recognition, fixed Maxwell GM200 PCI detection (`GTX 980 Ti` / `TITAN X`), surfaced `Pool::FedHeap` accurately in F9 VRAM breakdown, migrated legacy 30 FPS defaults to `60 FPS`, auto-rebound `shader-replace` across install moves, embedded `/upi_qr.jpeg` in `hyperport-server` and `docs/upi_qr.jpeg` in releases, fixed Console `WRN`/`ERR` highlight levels + duplicate log exports + auto-report 429 races, and stamped `HYPERPORT_BUILD_ID` (`0.5.0`).' },
-    ],
-  },
-  {
-    id: 'v0.4.9',
-    version: '0.4.9',
-    group: '0.4',
-    entries: [
-      { area: 'Hitch Elimination & Non-Blocking Residency Recovery', category: 'fixed', text: 'Replaced blocking queue-draining `Evict` + `EnqueueMakeResident` stalls in `repromote_live_heaps` with non-blocking `SetResidencyPriority(HIGH)` + cold spill cache trimming without `self.settle()` submission stalls, and separated settled wait time from `pre_prep_ms` hitch telemetry.' },
-      { area: 'Physical RAM, Commit & Copy-Slab VRAM Gating', category: 'improved', text: 'Fixed `LARP_COPY_SLAB_BUDGET` latching `false` before DXGI adapter figures initialized (curbing `805 MiB+` owned copy growth on 4–8 GB GPUs) with faster `4 s` tight-VRAM sweeps, enforced `commit.min(physical)` `WarmPool` headroom caps + `low_ram` elastic growth clamping on `<= 16 GiB` RAM PCs, raised `lowram` physical floor to `3 GiB`, and doubled `ramtrim` DXCache slice budget below `2 GiB` free RAM.' },
-      { area: 'Overlay Advisor, 60 FPS Preset & Vendor Policy CI', category: 'fixed', text: 'Fixed false "Turn off Neural Rendering" advisor warnings when NR is inactive (`nr::epoch() != 0 && nr::reserve_active()`), updated the one-click Optimal Preset to `60 FPS` with automatic ReBAR on verified adapters, and resolved `vendor::tests::only_vendor_module_selects_host_policy` across `fsr4model`, `igdext`, and `nvapi_cvv` with zero `larp-gpu` warnings.' },
-    ],
-  },
-  {
-    id: 'v0.4.8',
-    version: '0.4.8',
-    group: '0.4',
-    entries: [
-      { area: 'Demand-Paged Commit, Aux List Bounds & Full-Pool Spill Recovery', category: 'fixed', text: 'Enabled lazy `SEC_RESERVE` demand-paged `xmem` commit on `<= 20 GiB` systems with `ERROR_COMMITMENT_LIMIT` retry backoff, capped idle auxiliary command lists at `32` with post-spill sweeping, gated `ownedslab` expansion on `<= 12 GiB` VRAM, added OOM retry wrappers + instant empty-heap release across `AliasPool`/`Textures`/`placedrt`/`FedHeap`/`FrameGen`/`Sharpen`, tightened 8 GB `pager` budgets, and added live PDH `cardheld` GPU memory caps.' },
-      { area: 'CPU Pacing, OM Dedup & Multi-Vendor GPU Upgrades', category: 'improved', text: 'Added 128-slot render-phase ring capacity waits (`phase_room`), allocation-free `FenceCall` WDDM submission batching with split condvars and EcoQoS timer boost, idle D3D background throttling, redundant `OMSetRenderTargets` elision, PCI-ID NVIDIA arch classification, NVAPI CPU-Visible VRAM (`LARP_CVV`), Intel Arc `Atomic64` + DXIL `umax` compatibility, and RDNA 2/3/4 FSR 4 model selection.' },
-      { area: 'Launcher & Server Startup Rules 1–9', category: 'new', text: 'Enforced automatic runtime pre-install before Play, Windows reboot-aware build caching, one-time optimal settings/shader setup, automatic background telemetry uploads, unified Main Server online counts, 30-minute idle auto-update checks, and integrated community report links.' },
-    ],
-  },
-  {
-    id: 'v0.4.7',
-    version: '0.4.7',
-    group: '0.4',
-    entries: [
-      { area: 'All-Pool WDDM Spill Recovery & 4–12 GB VRAM Optimization', category: 'fixed', text: 'Tracked all live every-frame `HIGH`-priority heaps and targets (`AliasPool`, committed `Textures`, standalone `placedrt` heaps, and `FedHeap`) for COM-safe batch `Evict` + `EnqueueMakeResident` recovery on drained queues, added `trim_cold_for_spill` zero-floor mip flushing, paused `texheap` block growth during active shared-memory spills (`>= 192 MiB`), and switched D3D12MA pools to `16 MiB` (`< 9 GiB`) / `32 MiB` (`9–13 GiB`) top blocks to eliminate post-switch `4–6 FPS` lockups.' },
-      { area: 'Host RAM Trim, FSR Barrier Flush & Enhanced Readback Sync', category: 'improved', text: 'Lowered NVIDIA DXCache retrim threshold to `3 GiB` free RAM (`25 s` cooldown), flushed queued `HostList` resource barriers ahead of `ffxDispatch` in `fsr.rs`, replaced legacy UAV readback barriers with scoped `ACCESS_COPY_SOURCE` enhanced barriers (`around_buffer_reads`), and added `fg_lock_ms` / `fg_submit_ms` / `fg_present_ms` hitch telemetry in `dlssfg.rs` & `host.rs`.' },
-    ],
-  },
-  {
-    id: 'v0.4.6',
-    version: '0.4.6',
-    group: '0.4',
-    entries: [
-      { area: 'Universal GPU & CPU Hardware Support (NVIDIA / AMD / Intel)', category: 'fixed', text: 'Removed NVIDIA `<= 8 GiB` / Blackwell-only gating in `placedrt` so **NVIDIA GTX 900/10/16 & RTX 20/30/40/50**, **AMD Radeon (Polaris, Vega, RDNA 1–4)**, and **Intel Arc / Iris Xe / UHD** adapters all benefit from standalone 64 KiB-aligned RT heaps, fixed `apps/hyperport-runtime::advisor` checking `!cpu.meets_baseline` across both **Intel & AMD x64** CPUs, and unified full multi-vendor GPU classification in `hardware.rs`, `budget.rs`, and `overlay::advisor`.' },
-      { area: 'UPI Support & Portal Synchronization', category: 'improved', text: 'Integrated **UPI (`mushi@junio`)** QR & payment links cleanly across Launcher, Portal Website, and documentation, synced all `0.4.6` manifests, and carried forward all `v0.4.5` memory, CPU, and UI upgrades.' },
-    ],
-  },
-  {
-    id: 'v0.4.5',
-    version: '0.4.5',
-    group: '0.4',
-    entries: [
-      { area: 'Non-Blocking Switch Recovery & Low-RAM/VRAM Stability', category: 'fixed', text: 'Fixed `fits_with_switch` double-counting FG headroom + `reserve()` so `R11G11B10` HDR isolation stays intact across upscaler switches, removed blocking synchronous `Evict`+`MakeResident` stalls from `on_replaced_pool_freed`, extended `placedrt` RT isolation to all NVIDIA Blackwell GPUs, expanded `cardmem::commit::reclaim_emergency` (idle card/PC spares + cold mips), tightened `lowram` to trigger `2 s` eviction below `2 GiB` physical free RAM, and tuned `mimalloc` purge delay (`60 ms`) on `<= 16 GiB` systems.' },
-      { area: 'CPU Spin/CAS/Queue Pacing & HDR NaN Recovery', category: 'improved', text: 'Added verified CPU spin, `lock xadd` counter, and `WaitOnAddress` queue backoff optimizations in `larp-loader::title_cpu` alongside 3x3 finite neighbor mean NaN recovery in `dlss::sanitize` so HDR highlights never turn into black tiles.' },
-      { area: 'Non-RTX GPU Compatibility, Auto-Telemetry & UI Upgrade', category: 'new', text: 'Recognizes `GTX 10` (`pascal`) / `GTX 9` (`maxwell`) GPUs and gates `LARP_SL_PRELOAD` strictly to RTX hardware, adds automatic failed-session crash/error upload + `settings.ini` diagnostics, refreshes Forest Green Clay/Glass Launcher & 3-in-1 Portal UIs, and adds live Console search + VRAM headroom delta badges.' },
-    ],
-  },
-  {
-    id: 'v0.4.2',
-    version: '0.4.2',
-    group: '0.4',
-    entries: [
-      { area: 'Upscaler Switch R11G11B10 Isolation & Paging Stability', category: 'fixed', text: 'Pre-trims sharpening/spill caches and cold mips before `poolheap` replacement layouts and `XeSS` context initialization, preserves `R11G11B10` HDR format isolation on 8 GB upscaler switches instead of falling back to `protected_bytes=0`, and replaces unconditional synchronous `Evict`+`MakeResident` re-pinning on retired pools with headroom-gated recovery so post-switch frames stay fluid.' },
-      { area: 'Low-RAM Copy-Slab Reclamation', category: 'improved', text: 'Extends `ownedslab::sweep` to reclaim idle host copy slabs on `<= 16 GiB` RAM systems before physical memory runs low.' },
-    ],
-  },
-  {
-    id: 'v0.4.1',
-    version: '0.4.1',
-    group: '0.4',
-    entries: [
-      { area: 'Cold Kept-Mip Trimming & Wakeup Storms', category: 'fixed', text: 'Fixed `mips::Store::release` recording a raw frame counter instead of `host::moment()` into `kept_at` (which prevented `cold_mips_dropped` from firing under VRAM pressure), debounced DXGI video-memory budget change notifications (`100 ms`), and rate-limited `WddmSpillGuard` spill-cache trims to real no-op/action intervals instead of spawning per-second zero-byte trim threads.' },
-      { area: 'WDDM Heap Re-Promotion & NR+FG Stability', category: 'improved', text: 'Raised `poolheap` GPU-wait re-promotion thresholds (`50 ms` wait with `>= 768 MiB` shared spill, `30 s` cooldown, `256 MiB` local free headroom), updated re-promotion timestamps after heap eviction/retirement, and flushed disabled sharpener/spill caches immediately ahead of Neural Rendering allocation.' },
-      { area: 'Unified Launcher Release Status', category: 'improved', text: 'Removed the `Tester` / `Tester Build` badge from the Launcher sidebar and Settings feed so the unified Main release channel displays clean version status.' },
-    ],
-  },
-  {
-    id: 'v0.4.0',
-    version: '0.4.0',
-    group: '0.4',
-    entries: [
-      { area: 'VRAM Sub-Allocation & 4–16+ GB Card Stability', category: 'improved', text: 'Overhauled VRAM management with `512 MiB` AliasPool sub-heap splitting, `4 MiB` small-texture slabs (`texslab`), idle AliasPool eviction (`coldtargets`), `placedrt` RT isolation on NVIDIA, synchronous card-heap draining, DXGI budget notifications, and cold kept-mip trimming across all `4–16+ GB` GPUs.' },
-      { area: 'System RAM, Commit Telemetry & Frame Pacing', category: 'new', text: 'Fixed `XMemGetWorkingSetStatistics` title-only reporting, vectorized guest memory zero-loop thunks, wired `HYPERPORT_VIRTUAL_MEMORY` + growable Windows pagefile headroom into **`Commit`** overlay telemetry & `64 MiB` shared-memory alerts, and added `wide_small` fan-out, `depthmem` pre-warming, `cardawake`, `descriptor::lent`/`room`, `pipeline::repeats`, and `node_lock` pacing fixes.' },
-      { area: 'Hair Shadows, Tree LOD Quality & Unified Platform', category: 'fixed', text: 'Added **`hair` sun tile shadows** (`LARP_HAIR_TILE_SHADOWS`) and extended **`tree_quality` / `imposter_quality`** LOD distance scaling so trees never vanish above retail quality; unified Launcher Main channel, exposed overlay & stick curve controls, removed dead `LARP_DSTORAGE_NVME`, and updated **Hyperport Server v0.4.0** with per-tag links and rate limiting.' },
-    ],
-  },
-  {
-    id: 'v0.3.5',
-    version: '0.3.5',
-    group: '0.3',
-    entries: [
-      { area: 'Cold-Mip Scanning & Pre-Switch VRAM Release', category: 'fixed', text: 'Fixed **`mips::trim_cold`** skipping cold kept mips behind a recently touched head entry: added urgency-scaled idle gates (`1.5s / 30 frames` under over-budget or `>= 1 GiB` shared pressure, `4s / 60 frames` at `>= 90%`) and immediate `61 MiB` sharpening scratch + spare cache reclamation ahead of **FSR/XeSS/Native** context creation.' },
-      { area: 'Sub-Second Switch Recovery & 8 GB Streaming Headroom', category: 'improved', text: 'Tightened WDDM re-promotion detection (`6` frames / `8s` cooldown, streak reset after live re-pinning) and lowered `8 GB` **Series S (`36%` / `2496 MiB`)** and **Series X (`30%` / `2048 MiB`)** streaming targets to keep shared-memory spill low.' },
-      { area: 'Non-Blocking 3-in-1 Server Heartbeat', category: 'improved', text: 'Moved telemetry DB writes off the HTTP response path onto a bounded async worker with `30s` debounce (`0.3.5` backend + updated portal timeline).' },
-    ],
-  },
-  {
-    id: 'v0.3.4',
-    version: '0.3.4',
-    group: '0.3',
-    entries: [
-      { area: 'WDDM Residency Re-Promotion & Native/Upscaler Switch Fix', category: 'fixed', text: 'Fixed **5–6 FPS (`100–150 ms` GPU)** lockups after live `F10` transitions between **DLSS, FSR, XeSS, and Native TAAU**: added queue-drained `Evict` + `MakeResident` re-promotion for `HIGH`-priority `AliasPool` heaps (`poolheap::repromote_live_heaps`), pre-layout cache/cold-mip trimming, switch overlap checks before `R11G11B10` isolation, and automatic `61 MiB` sharpening scratch release on **Native**.' },
-      { area: '4–12 GB Cold Mip Trimming & Shared-Spill Protection', category: 'improved', text: 'Unlocked **`mips::trim_cold`** (`128 MiB` critical / `64 MiB` over-budget floor) under over-budget or `>= 768 MiB` shared-memory pressure across **`4 GB–12 GB` cards**, blocked PC->VRAM shadow promotions while shared spill exceeds `640 MiB`, and tuned **`8 GB` Series S (`2688 MiB`) / Series X (`2176 MiB`)** streaming budgets.' },
-      { area: 'Cumulative v0.3.0–v0.3.4 Platform Stack', category: 'new', text: 'Includes **`MFGUnlocker` `1.8.1`** live `2×–6×` MFG & `XeSS-FG`, **Steadier Sound**, **Saved Draw Distance**, persistent `F9` mode & custom hotkeys, cold-start Native Focus Mode fixes, `LARP_MESH_DRAIN`, and `3-in-1` Main Server optimizations.' },
-    ],
-  },
-  {
-    id: 'v0.3.3',
-    version: '0.3.3',
-    group: '0.3',
-    entries: [
-      { area: 'MFG 1.8.1, 5×/6× Frame Generation & XeSS-FG Fix', category: 'fixed', text: 'Upgraded **`MFGUnlocker` to `1.8.1`**, enabled **`2×–6×` MFG** (including Blackwell `5×/6×`), armed **Streamline DLSS-G** at startup whenever `frame_generator = dlss` for seamless live `F10` toggling, and enabled **`XeSS-FG` multipliers up to `6×`**.' },
-      { area: '4–8 GB VRAM Collapse, AliasPool Eviction & Bounded RAM Trim', category: 'improved', text: 'Added **`LARP_RAM_TRIM`** bounded `2 ms` background `VirtualUnlock` trimming for large driver-cache views, tightened **`auto_category_target_for_pool`** (`Series S` vs `Series X` pool-aware budgets), demoted retired `AliasPool` heaps to **`NORMAL`** residency priority, and added exponential `ResetViews` backoff (`3..96` frames) to stop shared-memory spills and Mip Thinning stalls.' },
-      { area: 'Mesh Shader Drain & 3-in-1 Server Lag Elimination', category: 'new', text: 'Added **`LARP_MESH_DRAIN`** pre-dispatch mesh synchronization, removed per-checkout MySQL `COM_PING` overhead in **Hyperport Server**, added composite DB indexes, cached `StatsSnapshot` (`5s`) & releases (`60s`), `20s` heartbeat debouncing, slimmed summary payloads, and async Discord webhook delivery.' },
-    ],
-  },
-  {
-    id: 'v0.3.2',
-    version: '0.3.2',
-    group: '0.3',
-    entries: [
-      { area: '4–16+ GB VRAM & 8–16+ GB RAM Memory Overhaul', category: 'improved', text: 'Added **16 MiB `< 7 GiB` texture heap pools**, a **`4 MiB` / `64 KiB`-slot `card_pool`**, **UMA `process_budget` scaling**, **`rt::trim_spare_slabs`**, **low-RAM warm-cap backoff (`on_low_ram`)**, and **DirectStorage backlog pressure tracking** so Series S/X profiles hold smooth `1%` and `0.1%` lows across `4 GB–16+ GB` GPUs.' },
-      { area: 'Shader Compiler, Shadows, Road Moire & DirectStorage', category: 'fixed', text: 'Added **value placement (`LARP_PLACE_VALUES`)**, **RDNA 2 local lane masks**, **RDNA 3 `LARP_HELPER_AT_ENTRY`**, **`8×8` local shadow & road moire shaders (`ROADS`)**, **phone selfie `ReadbackRows`**, **DLSS NaN/Inf sanitizer (`dlss::sanitize`)**, **ultrawide `FOV_ASPECT_CALL`**, and **DirectStorage reader priority `shield` + FIFO ordering**.' },
-      { area: 'Smart MFGUnlocker, Auto-DRED & DXCache Inspector', category: 'new', text: 'Added **conditional `MFGUnlocker` loading** (avoiding `dlss-int8`, XeSS FG, and native Ada `2×` conflicts), **NVIDIA DXCache estimation** in PC Setup, **3-run auto-DRED** GPU crash diagnostics, and **bounded freeze/recursion/script diagnostics (`ending` / `stall::freeze` / `recguard` / `script_guard`)**.' },
-    ],
-  },
-  {
-    id: 'v0.3.1',
-    version: '0.3.1',
-    group: '0.3',
-    entries: [
-      { area: 'Cold-Start Native Focus Mode & AliasPool Leak Fix', category: 'fixed', text: 'Eliminated cold-start **Native TAAU Focus Mode (`CapsLock`)** green/yellow block corruption via D3D12 **discard-zeroing (`zero_textures`)**, fixed `PoolHeap` `protected_bytes` ESRAM accounting, wired `queue_taa_for_switch` across live `settings.ini` sync, and added active `Replaced` heap rescanning (`unmake_placed_in` / `purge_placed_in`) to stop the **`761 -> 1518 MiB` `AliasPool` VRAM leak** on upscaler switches — while keeping copy heaps at `NORMAL` residency and zero `16×16` daylight box regressions.' },
-      { area: 'Ray Reconstruction Water Guides, Reflection Tiles & Cross-GPU Tuning', category: 'improved', text: 'Added **Ray Reconstruction water surface guides (`keep_water`)**, separated **`ReflectionTiles`** across GI switches, kept **RTX 20/30** GPUs on **DLSS Preset `K`**, avoided double-stacking **`mip_bias`**, upgraded **`drivercache` junction probing**, added **`HeapPassGate::pending_owner`**, and combined `1080p`/`2K`/`4K` scaling across **GTX 10 / RTX 20–50**, **AMD RDNA 1–4**, **Intel Arc/Xe**, **`Series S`**, and **`Series X`**.' },
-      { area: 'Launcher Fullscreen ACL Fix, VM Telemetry & Unified Main Server', category: 'new', text: 'Fixed the Launcher **Fullscreen** ACL permission capability, resolved **CI `idle_sweep_tests`** & compiler warnings, added live **Virtual Memory** telemetry to **`F9`**, and unified **Main Server (`v0.3.1`)** + **Texture Sharpness / `16×` AF / Full Reflections** parity across `F10` & Launcher.' },
-    ],
-  },
-  {
-    id: 'v0.3.0',
-    version: '0.3.0',
-    group: '0.3',
-    entries: [
-      { area: '1080p / 2K / 4K 60+ FPS & Multi-GPU Support', category: 'improved', text: 'Tuned across **NVIDIA GTX 10 / RTX 20–50**, **AMD RDNA 1–4**, and **Intel Arc/Xe** with cache-pack serialization, Intel Arc per-list allocators, **6-band mip bias**, **`16×` anisotropic filtering**, **Texture Sharpness (`Sharp/Soft`)**, **Full-Detail Reflections**, **`Series S` & `Series X`** parity, and clean **`Native TAAU` / `DLSS 5/4.5 NR` / `FSR 3.1/4.0+` / `XeSS` / `FG & MFG` (`2×–6×`)** pipelines.' },
-      { area: 'Native Focus Mode Fix & Water/Shader Stability', category: 'fixed', text: 'Eliminated **Native-only Focus Mode (`CapsLock`)** block corruption by tightening **ESRAM tiled 2D cross-format/size RT/UAV alias isolation**, restored clean **water pass ordering**, and fixed **`larp-shader` table constant lowering** without reintroducing sun/shadow box artifacts.' },
-      { area: 'Virtual Memory Telemetry & Unified Main Server', category: 'new', text: 'Added live **Virtual Memory (`Virtual mem`)** monitoring to the in-game **`F9` telemetry HUD**, unified all stable, test, and historical releases into the **single Main Server** & dynamic **`3-in-1` Portal**, and added a dedicated **Fullscreen** toggle + **`100%` `F10` / Launcher settings parity** in Forest Green & Black Clay/Glassmorphism.' },
-    ],
-  },
-  {
-    id: 'v0.2.8',
-    version: '0.2.8',
-    group: '0.2',
-    entries: [
-      { area: 'Verified 16×16 Tile Fix & Clean-CI Build', category: 'fixed', text: 'Confirmed clean 9-bit wide-tile lighting & shadows across **Native TAAU, DLSS, FSR, and XeSS**, and fixed `apps/hyperport-runtime/build.rs` directory creation on fresh CI checkouts while keeping compiler stamps isolated outside `shader-replace/`.' },
-      { area: 'Blackwell DXC 1.9 & Runtime Convergence', category: 'improved', text: 'Includes DXC 1.9 structured-shadow validation, headless WARP `Host::create` CI support, `FedCbvCopy` / `GlobalTableGate` synchronization, VRR `Auto` detection, FSR FG waitable timer cadence, DLSS-G 100 ms gap reset, and XeSS-FG idle bypass.' },
-    ],
-  },
-  {
-    id: 'v0.2.7',
-    version: '0.2.7',
-    group: '0.2',
-    entries: [
-      { area: 'Root-Cause Fix for 16×16 Light/Shadow Boxes', category: 'fixed', text: 'Fixed `apps/hyperport-runtime/build.rs` skipping DXIL recompilation on older-timestamp HLSL copies by switching to deterministic FNV-1a content + include + DXC compiler stamps; cleanly rebuilt all 9-bit wide-tile shaders (`191ecaed66eea3b1`, `b8f3f7979d6bbc50`, and `nvidia-od`) to eliminate the `16×16` box artifacts across **Native TAAU, DLSS, FSR, and XeSS**.' },
-      { area: 'Blackwell DXC 1.9 & Headless CI', category: 'improved', text: 'Added Windows SDK DXC 1.9 structured-shadow validation in `shader_replace.rs` and fixed `warp_fed_prelude` headless WARP device selection for clean CI & release builds.' },
-    ],
-  },
-  {
-    id: 'v0.2.6',
-    version: '0.2.6',
-    group: '0.2',
-    entries: [
-      { area: '16×16 Box & Shader Artifact Hotfix', category: 'fixed', text: 'Resolved daylight & interior **16×16 light, shadow & bright-side box artifacts** across **Native TAAU, DLSS, FSR, and XeSS** by adding **fed-CBV snapshots** (`fed_cbv_snapshot` / `HairSnapshot`), striped **`GlobalTableGate`** synchronization, default-on **Lighting / Phase-11 splits (`A1_SYNC`)**, temporal jitter protection, and retiring the experimental **`915ed81ea580a276`** & 4 foliage mesh shaders.' },
-      { area: 'VRR, Frame Pacing & Upscaler Stability', category: 'improved', text: 'Fixed false **G-SYNC / FreeSync `Auto`** detection on non-VRR monitors, moved display-rate queries out of **`Present`**, upgraded **FSR FG** to high-res waitable timer cadence (`PacerTimer` + `Cadence`), hardened **Streamline 100 ms history reset** & **XeSS-FG** bypass, and added NVIDIA `>=580.00` Ray Reconstruction driver checks.' },
-      { area: 'RT, DirectStorage, Rain & Input Fixes', category: 'fixed', text: 'Scoped RT position ordering safely to **RDNA2** (freeing RDNA 3/4), added **`#4984`** indirect-clamp shader probe, synced **`ModAtmosphere`/`ModPrecipitation`** rain skies, added **`RecordingTask` `Sleep(0)`** skip, **32K long-path** normalization, **DualSense** exact-zero 128 center + trigger retry, and sync shader cache fallback.' },
-    ],
-  },
-  {
-    id: 'v0.2.5',
-    version: '0.2.5',
-    group: '0.2',
-    entries: [
-      { area: 'FPS & Frame Generation Targets', category: 'improved', text: 'Engineered for **30–60+ FPS Native TAAU**, **60+ FPS Upscaling** (DLSS / FSR / XeSS), and **90–120+ FPS FG / 2x–6x MFG** with dedicated **`PresentQueue`**, **`Smooth frame pacing`**, and a live **`120 FPS` cap** synced across Launcher & `F10`.' },
-      { area: 'Neural Rendering & Ray Tracing Ultra', category: 'fixed', text: 'Upgraded **DLSS 5 Neural Rendering Ultra** (`SignedNgx` & `openNR`), **Ray Tracing Ultra** & **Ray Reconstruction** G-buffer/guide rings, wait-free BLAS compaction, dedicated 4 MiB RT slabs, clean **mirrors**, and upgraded 9-bit wide lighting/water/bloom shaders.' },
-      { area: 'New Logo, Launcher Look & `F9`/`F10` HUD', category: 'new', text: 'Deployed the new emerald **H `logo` & `logonobg`** across the Forest Green & Black Clay/Glassmorphism Launcher, Windows icons, Portal Website, and Zetra-branded translucent **`F9`/`F10` HUD** with expandable MiB VRAM telemetry, Auto + Ultrawide sizing, stick curves, and Live Sync badges.' },
-      { area: 'All Hardware, Storage & Report Fixes', category: 'fixed', text: 'Hardened **NVIDIA RTX 20–50**, **AMD RDNA 1–4** (incl. **Navi 48** gather barriers & DCC), **Intel Arc A/B**, and **Intel/AMD P/Ring-E CPU** scheduling; added **DirectStorage GhostFilter** + NVTEX1 bypass + AVX2 `fast_bcpack`, **64-bit XMA** audio fix, **G-SYNC/FreeSync/Reflex 2**, Focus Mode & Case DoF fixes, and `/DEPENDENTLOADFLAG:0x800` launcher DLL security.' },
-    ],
-  },
-  {
-    id: 'v0.2.0',
-    version: '0.2.0',
-    group: '0.2',
-    entries: [
-      { area: '8 GB+ VRAM & Memory Overhaul', category: 'improved', text: 'Overhauled 8 GB+ memory efficiency with slot-reusing **4 MiB copy slabs (`LARP_COPY_SLAB_REUSE`)**, **wait-free prebuilt BLAS compaction**, **`CardGeometryTiles` (`16/32 MiB`)** + **`32 MiB` small card heaps**, **`LARP_COPY_ADMIT_RESERVE_MB`**, **60-frame calm promotion gate**, **0.5 s over-budget sparse tile unmap (`PRESSURE_IDLE_US`)**, and **elastic pager shrink (`#3521`)**.' },
-      { area: 'CPU & GPU Draw Hot Paths', category: 'improved', text: 'Upgraded draw & descriptor hot paths with **`StagedMemo`**, **`TransientTableCache`**, **`FlatBundleCache`**, **`BundleRecordCache`**, **`FedTableSrvCache`**, **`read_records_table_batch`**, **`raw_at_fast`**, static **Root Signature 1.1 `Sent` invalidation**, **per-stage root-signature overflow retry (`#2810`)**, empty state-only thin command list elision, async compute prelude split (**`split_async_prelude`**), and lock-free paged **`RangeSet`**.' },
-      { area: 'DirectStorage, Audio & Input', category: 'improved', text: 'Added persistent **plain-ZLIB DirectStorage decode cache** (`LARP_DSTORAGE_ZLIB_CAP_MB`, 8 GiB cap / 4 GiB free-space floor) using uninitialized **`libdeflate`** buffers & OOM eviction retry, upgraded **`xma.rs`** (64-bit bit reservoir, SIMD `to_i16`, `#1020` quantization fix), and added **Windows swapped mouse button (`SM_SWAPBUTTON`)** support.' },
-      { area: 'Shaders, Water & Native Stability', category: 'fixed', text: 'Added **Wave32 pixel lane masking (`#2573`)**, unified water transmission compute shader (**`6f225b641c5b0708`**), native AMD **empty join-edge bypass (`#164`)**, native AMD **tinted-glass exclusion (`#1928`)**, non-blocking **device-removal diagnostics (`#2752`)**, openNR / MFG guardrails (**`#3123`**), and **`hash_amd_settings`** cache isolation.' },
-      { area: 'Main Server & Launcher Focus', category: 'changed', text: 'Switched default & one-time migrated configs to **Main Server (`main` / `stable`)**, updated 3-in-1 Portal & API version to **`v0.2.0`**, and consolidated all Focus Mode, Mobile Case DoF, G-SYNC / FreeSync, Reflex 2.0, and **Zetra** Royal Green UI polish.' },
-    ],
-  },
-  {
-    id: 'v0.1.92',
-    version: '0.1.92',
-    group: '0.1',
-    entries: [
-      { area: 'Graphics, DoF & Focus Mode', category: 'fixed', text: 'Eliminated severe rectangular **black, green & yellow tile blocks** and top-left **cutout squares** in **Focus Mode (`CapsLock`)** and **Mobile Case Purchase** by replacing pass-skipping DoF detours with clean **lens-closing post-processing (`f-number = 1000.0`)**, disabling `wide_tiles` bit-0 clobbering across 1080p/1440p shaders, and making lighting/Phase 11 splits safely opt-in.' },
-      { area: '8 GB+ VRAM & Upscaler Switching', category: 'fixed', text: 'Fixed the progressive **2.4 GB `AliasPool` VRAM leak** across repeated upscaler switches (`TAAU <-> XeSS <-> DLSS <-> FSR`) by dropping superseded alias heaps immediately off-lock, tracking late alias views, restoring same-format **`R11G11B10_FLOAT` ESRAM page sharing** (`~313 MB` vs `455 MB`), and adding **4 MiB slot-reusing copy slabs (`LARP_COPY_SLAB_REUSE`)** + stale RT table trimming.' },
-      { area: 'G-SYNC, FreeSync & Reflex 2.0', category: 'new', text: 'Added hardware-verified **NVIDIA G-SYNC**, **AMD FreeSync**, and **Adaptive Sync (`vrr_mode` + `Allow Tearing` default ON)** with live monitor Hz detection, Reflex/Anti-Lag 2 **VRR ceiling pacing (`floor(Hz - Hz²/3600)`)**, **`TIMING_PUBLICATION`** fences for **Reflex 2 Frame Warp**, and a live **`Sync:`** row inside the `F9` overlay.' },
-      { area: 'XeSS FG & Multi-Vendor Stability', category: 'fixed', text: 'Fixed **Intel XeSS Frame Generation** pause/disable crashes when toggling FG off mid-session (`before_present`/`after_present` present-ID sync + `Owned` handle teardown), plus descriptor stale-key trimming and background D3D12 thread CPU-set scheduling.' },
-      { area: 'Launcher & Server Sync', category: 'changed', text: 'Synced **`vrr_mode` (`Auto / G-SYNC / FreeSync / Off`)** and **Allow Tearing (Borderless VRR)** across Launcher, `F10`, and `settings.ini`, updated 3-in-1 Server & Web Portal changelogs, and preserved clean **Claymorphism + Glassmorphism** Royal Green UI.' },
-    ],
-  },
-  {
-    id: 'v0.1.91',
-    version: '0.1.91',
-    group: '0.1',
-    entries: [
-      { area: 'Launcher UI & UX', category: 'new', text: 'Rebuilt interface with **Royal Green & Royal Black** **Claymorphism + Solidmorphism + Transparency + Glassmorphism** surfaces, matte tactile depth, crisp border & scrollbar alignment, light-theme contrast refinements, responsive layout rules, zero neon glow, and zero emojis.' },
-      { area: 'Server, Telemetry & Portal', category: 'new', text: 'Added **Main Server** vs **Testing Server** switcher, isolated MySQL databases + separate Discord alerts, **live player count**, direct in-app **Bug Report modal (`HP-xxxx`)**, and **multi-source updater** across Server + GitHub + **GTAHub mirror**.' },
-      { area: 'CPU, Memory & Storage', category: 'improved', text: 'Added **16 GiB Low-RAM governor (`LARP_LOW_RAM`)**, **idle command allocator retirement**, **parallel sharded heap feed** + object-direct ReBAR uploads, lock-free **`release_held` / `ViewMirror`** defaults, **`RayReconstruction` high VRAM priority**, **50% physical RAM working-set floor**, **64-shard descriptor locks**, and **high-res waitable timer pacing**.' },
-      { area: 'GPU, Shaders & Stability', category: 'fixed', text: 'Fixed **16×16 dark/black shadow & lighting tile blocks** across all 16 wide-tile compute shaders (`191ecaed`, `b8f3f797`, lighting & RT passes), restored fixed **foliage mesh shaders**, added **`ray_safe` RT NaN/Inf guards** across 59 compute shaders, restored exact **`7c649c42` / `0908c3a8` / `a25ed0e3`** shaders, and added **`e71c92f2` froxel pass** + multi-vendor **SEH PSO crash guard**.' },
-      { area: 'VRAM, HDR & Upscalers', category: 'new', text: 'Added **Approx. VRAM headroom** meter with **1-click Trim + Undo**, live **HDR10 Peak/Paper White** sliders, upgraded **Intel XeSS FG (dedicated compute queue + `xefg_mfg` 2×–4×)**, synced **4-page `F10` overlay**, **`PerfAlerts`**, **`WorldDraws`**, and **`.nvph` DXCache rotation**.' },
-      { area: 'Window & Reliability', category: 'fixed', text: 'Added **monitor-safe window geometry persistence** (`launcher-window.json`) with visible WebView2 fallback recovery, DXGI UMD driver version detection, and primary exception diagnostics.' },
-    ],
-  },
-  {
-    id: 'v0.1.6',
-    version: '0.1.6',
-    group: '0.1',
-    entries: [
-      { area: 'Graphics & Ray Tracing', category: 'fixed', text: 'Eliminated open-world daylight **16×16 dark shadow tile blocks** while preserving full promoted-binding FPS gains by routing the two affected sun-tile compute shaders through unpromoted bindings, fixing promoted-binding cache/write-ordering, and adding **`gi_ultra` startup repair** + clean nested **`shader-replace/`** pruning.' },
-      { area: 'Multi-Vendor & Session Stability', category: 'improved', text: 'Added **Intel Arc B570/B580 `mesh_rest` DXGI hang protection**, **Intel Xe2 DXIL `Ubfe` byte-extract lowering**, **4-stage dynamic VRAM governor (`LARP_DYNAMIC_VRAM`)**, per-pool D3D12 **residency priorities**, small-VRAM copy-slab stop-grow, **`LARP_INDIRECT_WAIT`** indirect PSO waits, **stale kept descriptor sweep**, **32-list aux command pool trim**, **Auto rendering thread detection**, 1-click **NVIDIA Reflex 2 Frame Warp 310.7 (`dlss-latewarp`, `1.0°–4.0°`)**, **`Rain Fix`**, **SDL3 `3.4.22`**, and antivirus retry staging on `settings.ini` / `bindings.ini`.' },
-      { area: 'Neural Rendering & Upscaling', category: 'new', text: 'Added opt-in **DLSS 5 Neural Rendering** across **ALL RTX 20/30/40/50 GPUs** (`dlss-nr` signed NGX for RTX 50 + `dlss-nr-compat` hash-pinned openNR for RTX 20/30/40, scale `100%/75%/50%/25%`) alongside **DLSS 310.9.16**, **AMD FidelityFX 2.4.0**, **Intel XeSS 3.0.2** (with zero-copy RCAS/CAS sharpening, fixed single-pass XeSS sharpen target, & `Ultra Quality Plus`), active `auto-soft` MIP bias on live **Native → DLSS/FSR/XeSS** switches, volumetric froxel early-return fix, and **`-enable-16bit-types`** HLSL compute compilation.' },
-      { area: 'Frame Generation & Sync', category: 'fixed', text: 'Fixed **Intel XeSS Frame Generation** teardown & live swap-chain rebuild ordering (dropping swap-chain & FG references cleanly before `xefgSwapChainDestroy` / `xellDestroyContext` to eliminate `libxell.dll` crashes), fixed **`F9` overlay DLSS-G multiplier readout** (`dlss_presented_each` low-byte decoding), kept **R11G11B10 alias pool isolation** active across 8 GiB runtime upscaler resets (`XeSS` ↔ `FSR` ↔ `DLSS` ↔ `TAAU`), defaulted `Allow Tearing` off to eliminate screen tearing, and fixed **DLSS 2×–6× MFG** / **AMD FSR 2×** live Launcher ↔ `F10` ↔ `settings.ini` sync.' },
-      { area: 'CPU Pacing, Storage & Audio', category: 'improved', text: 'Enabled **adaptive deferred list translation (`LARP_DEFER_LISTS=auto`)** with P-core thread sizing to eliminate `thin_wait_ms` hitches, **`O(log N)` DirectStorage destination hazard indexing** + `zlib-rs` fallback, streaming thread anti-starvation priority lift, **16 MiB GPU detile scratch pool**, **off-thread heap teardown**, and **SMT / XMA audio mixer stall fixes**.' },
-      { area: 'Universal Launch & Shaders', category: 'fixed', text: 'Built with **static Windows CRT (`+crt-static`)** (removing external `MSVCP140` / `VCRUNTIME140` DLL requirements), added **WebView2/startup error dialogs**, fixed **`Prepare Shaders` `--prepare-mode` CLI flags**, and protected + auto-repaired all 16 promoted shader sidecars (`.cbvs`/`.srvs`/`.tsrvs`/`.tuavs`).' },
-      { area: 'Camera, HUD & Stability', category: 'new', text: 'Added **First-Person FOV (`70°–120°`)**, **`F9` Performance Overlay scaling (`75%–200%`)**, **`F3` lossless SDR/HDR10 screenshots**, sequential background save commits, multitasking/screen-sharing smoothness, and **`Send Report`** sanitized diagnostic bundling.' },
-    ],
-  },
-  {
-    id: 'v0.1.5',
-    version: '0.1.5',
-    group: '0.1',
-    entries: [
-      { area: 'Hardware & GPUs', category: 'new', text: 'Full **Universal PC Support** for **Intel & AMD CPUs** (AMD compatibility thunks, safety exception guards, and faster thread wake scheduling) plus **NVIDIA GTX/RTX, AMD Radeon (RDNA 1–4), and Intel Arc/Xe GPUs** with smart adapter selection and vendor shader tuning.' },
-      { area: 'Upscaling & Frame Gen', category: 'fixed', text: 'Fixed **live sync** between the **Launcher**, the **in-game `F10` menu**, and **`settings.ini`** so switching between **DLSS, FSR, XeSS, and TAAU** or changing **2× Frame Gen / 3×–6× Multi-Frame Generation** responds cleanly and updates the **`F9` Performance Overlay** accurately.' },
-      { area: 'Multitasking & Capture', category: 'improved', text: 'Fixed FPS drops, stutters, and freezes during **Alt-Tab, multitasking, screen-sharing, and livestreaming** by opting game/render threads out of Windows EcoQoS power throttling, adding triple-buffered presentation, and keeping Frame Gen history intact across short window switches.' },
-      { area: 'Screenshots & Keybinds', category: 'new', text: 'Added **Lossless Full-Resolution Screenshot Capture** using **`F3`** (rebindable under **Settings → Keybinds**) with full **SDR & HDR10** support and a quick **Open Screenshots Folder** button.' },
-      { area: 'Graphics & Shaders', category: 'improved', text: 'Enabled **Streamline OTA updates**, **6× DLSS-G Multi-Frame Generation**, **Anti-Lag + even frame-start pacing**, **Ultra GI lighting**, improved water & fog shaders, sharper texture sampling, and automatic background **stale shader cache cleanup**.' },
-      { area: 'Stability & Crash Fixes', category: 'fixed', text: 'Eliminated **Ray Tracing (`0x887A0005` / `0x887A0006`) GPU driver crashes** on deferred command lists, fixed **Fullscreen / Alt-Tab display hangs**, and added automatic weather-fix safety migration for older configs.' },
-      { area: 'Storage & Memory', category: 'new', text: 'Integrated high-speed **Windows 11 `IoRing`** and **Windows 10 `Overlapped`** DirectStorage streaming with automatic memory backoff across **NVMe, SATA SSD, and HDD** drives.' },
-      { area: 'Ultrawide & Audio', category: 'improved', text: 'Upgraded **VI-Ultrawide (`v0.1.11`)** HUD and 16:10/ultrawide safezones, and added **AVX2+FMA spatial audio reverb**, glitch filtering, and automatic audio output fallback.' },
-      { area: 'Launcher & UI', category: 'new', text: 'Redesigned UI in **Royal Green & Royal Black**, enabled **Run as Administrator** launch elevation, **window maximize + `F11` fullscreen**, **Clear Shader Cache / Clear All Caches** tools, **1,500-line console lag protection**, **Download Game** setup link, and **Zetra (`mr-zetra`)** live GitHub stats.' },
-    ],
-  },
-  {
-    id: 'v0.1.4',
-    version: '0.1.4',
-    group: '0.1',
-    entries: [
-      { area: 'Mods', category: 'new', text: 'Added 1-click GitHub & **GitLab** (`WorldSmithTrainerVI`) repository downloads, SHA-256 verification, toggle, and clean uninstall inside `%APPDATA%\\Zetra\\Launcher\\mods\\` (`WorldSmith`, `SumoNoir`, `Menyoo DX12`, `Kerosene`, `Custom Radio`).' },
-      { area: 'Graphics', category: 'fixed', text: 'Eliminated `0x887A0001` / `0x887A0005` null UAV Frame Generation crashes via single-`u0` letterbox masks, plus **`camera_cut()` temporal resets** and **`Figures::residency_target()` VRAM spill guard**.' },
-      { area: 'Client Runtime', category: 'improved', text: 'Preserved **2× FG & 3×–6× MFG** across safe-mode recovery (`rc.1.5`), unlocked `EcoQoS` throttling on compiler threads, and verified locked **`30.0 (90) fps`** on RTX 5060 (`0` crashes).' },
-      { area: 'Launcher', category: 'changed', text: 'Removed deprecated Vulkan remnants, added **`1024 MB Compact` & `2048 MB Balanced`** memory presets, 1-click **Console `Send Report`**, and **Storage-Tier** checks.' },
-    ],
-  },
-  {
-    id: 'v0.1.3',
-    version: '0.1.3',
-    group: '0.1',
-    entries: [
-      { area: 'Graphics', category: 'improved', text: 'Standardized on native **DirectX 12 + Resizable BAR** (`GPUUploadHeapSupported`), **`LARP_SUBMIT_AHEAD=1`** queue threading, and Fullscreen / Borderless / Windowed display modes.' },
-      { area: 'Client Runtime', category: 'fixed', text: 'Fixed 16 GB standby-RAM compiler throttling (`thin_wait_ms` stalls) and automated NVIDIA shader-heap driver profile (`0x001ABC0F`).' },
-      { area: 'Launcher', category: 'new', text: 'Added session log rotation (`launcher.log` -> `launcher.prev.log`), **Runtime Updater**, older stable rollback, **Discord Rich Presence**, and 12-language localization.' },
-    ],
-  },
-  {
-    id: 'v0.1.2',
-    version: '0.1.2',
-    group: '0.1',
-    entries: [
-      { area: 'Graphics', category: 'new', text: 'Integrated **DLSS, FSR 3.1.6, XeSS 2.0.2**, **2× FG**, and **3×–6× Multi-Frame Generation** alongside **F9 Performance Telemetry**.' },
-      { area: 'Launcher', category: 'new', text: 'Added sequential background saves writer, save import conflict protection, PlayStation (`Auto`/`Native`/`SDL3`) controller routing, and aircraft/minigame defaults.' },
-    ],
-  },
-  {
-    id: 'v0.1.1',
-    version: '0.1.1',
-    group: '0.1',
-    entries: [
-      { area: 'Client Runtime', category: 'new', text: 'Unified **Hyperport (`Hyperport.exe`)** and **Hyperport Launcher (`HyperportLauncher.exe`)** offline build with read-only game-folder isolation, DXIL shader translation, and hardware readiness verification.' },
+      { area: 'All-Switch 5-FPS Lock & AliasPool Spill Protection', category: 'fixed', text: 'Eliminated the 5-FPS collapse across **every** **`Upscaler <-> Native`**, **Frame Generation**, and **MFG multiplier** switch: stops tight swaps from falling back to bloated whole-format heaps (`753 -> 908 MB`), frees **`kept_mips`**, idle heaps, copy slabs, and aux lists synchronously inside **`trim_now_for_switch()`** & **`poolheap::place()`** before allocating replacement pools, lowers sustained spill recovery triggers (`12 -> 8` frames), resets backoff on new placement retirements, and adds honest batch-level WDDM residency telemetry.' },
+      { area: 'RX 7600 / Tight AMD TDR Prevention & Queue Caps', category: 'fixed', text: 'Tiered **`vendor::submit_queue_cap()`** on `<= 9 GiB` AMD GPUs (**`4`** queued flights at `Warm/Critical`, **`2`** at `Over-budget`) paired with early **`Tier::Warm` (`>= 80%`)** cold-mip evacuation before WDDM shared spill can trigger `0x887A0005/06` hangs.' },
+      { area: 'FSR Frame Generation Driving, Ghosting & Finite Guards', category: 'fixed', text: 'Normalized **`cameraNear < cameraFar`** clip planes for **`ffxDispatchDescFrameGenerationPrepareV2`** under `DEPTH_INVERTED`, clamped **`frame_ms`** (`1.0-150.0 ms`), sanitized non-finite **`jitter`**, **`vectors_scale`**, **`fov`**, **`position`**, and camera **`up`/`right`/`forward`** axes (auto-resetting optical flow on corrupt frames), reset history across hitches (`> 100-120 ms`) and every live upscaler/FG/MFG switch via **`upscaler_epoch()`**, and added **`LARP_FSR_FG_SWAP_PLANES=1`**.' },
+      { area: 'DLSS-G `0xbad00001` 30s Circuit Breaker & `MFG-Unlocker v1.8.2`', category: 'fixed', text: 'Expanded the 5-failure DLSS-G circuit-breaker window to **`30 s`** (catching real `16.5 s`-spaced RTX 3060 / `621.47` bursts), unified **`MFG-Unlocker v1.8.2`** (SHA-256 verified), skipped redundant **`slDLSSGSetOptions(Off)`** calls, deduplicated Streamline burst spam, freed idle FG buffers on transitions, and validated 4K **`HUDLessColor`** dimensions.' },
+      { area: '4-16+ GB VRAM, Physical RAM & Commit Scalability', category: 'improved', text: 'Demand-paged **`SEC_RESERVE`** commit on `<= 20 GiB` systems, lazy commit pressure tiers (**`Normal -> Tight -> Critical`**), **`AliasPool`** sharing up to `17 GiB`, **`4-8 MiB`** slot-reusing **`ownedslab`** heaps, `OOM` retry wrappers & instant empty-heap release across all pools, `3 GiB+` spill protection, **`16 MiB / 8 ms`** acute low-RAM **`ramtrim`**, **`8 s`** low-RAM DXCache retrims, RAM-scaled DXCache margins (**`1 / 2 / 3 GiB`**) and re-trim thresholds (**`20%` RAM, `2-6 GiB`**), **`LARP_BURY_LAG=12`**, tight `kept_limit`, and staggered sparse unmaps.' },
+      { area: 'Negative Compute PSO Cache & Intel Arc B580 Resilience', category: 'fixed', text: 'Bounded **`4,096`-entry** negative compute PSO cache for **`0x80070057` (`E_INVALIDARG`)** eliminating GTX 1660 Ti driver retry stalls (`< 1 µs` skip), plus Intel Arc B580 **`copy_list()`** retry with **`GetDeviceRemovedReason`** reporting and **`DXR Tier 1.1`** shader-replacement gating for GTX 10/16 & RX 5000 GPUs.' },
+      { area: 'CPU Hot Paths, Threading & Frame Pacing', category: 'improved', text: 'Hybrid Intel/AMD **P/E topology** scheduling, allocation-free **`FenceCall`** WDDM batching with EcoQoS timer boost, **`128`-slot** render-phase ring capacity waits (`phase_room`), **`subrender`** skip-yield / wave-boost / targeted-wake, per-thread **`256`-entry L1 PSO cache**, CPUID-gated **AVX2 `vptest`** sparse scanning, vehicle free-list guards (**`vehfree` + `vehlock`**), off-thread COM retirement, redundant **`OMSetRenderTargets`** elision, and DirectStorage `BELOW_NORMAL` isolation.' },
+      { area: 'All Upscalers, Neural Rendering, Frame Warp & VRR', category: 'new', text: 'Full support for **NVIDIA DLSS 310.9.16**, **Neural Rendering** (RTX 20-50), **Ray Reconstruction**, **Reflex 2.0 & Frame Warp**, **AMD FidelityFX / FSR 3.1 & 4.0** (RDNA 2/3/4 model select), **Intel XeSS** (`ID3D12PipelineLibrary` pre-warm + live `xefg` rebuild), **Native TAAU** (lockup-free switching), **`2x-6x` MFG**, **`PresentQueue` + Smooth Frame Pacing**, and **G-SYNC / FreeSync / Adaptive Sync (`vrr_mode`)**.' },
+      { area: 'Multi-Vendor Hardware, Storage & Audio Parity', category: 'improved', text: 'Broad compatibility across **NVIDIA** (GTX 900/10/16 & RTX 20-50 + NVAPI CVV), **AMD Radeon** (Polaris, Vega, RDNA 1-4), and **Intel** (Arc atomic64, Iris Xe, UHD); **Windows 11 `IoRing`** & **Windows 10 `Overlapped`** DirectStorage with **AVX2 `fast_bcpack`**; and **64-bit XMA SIMD** audio mixer.' },
+      { area: 'Royal Emerald Workstation UI & Studio WebAudio', category: 'new', text: 'Redesigned **Royal Emerald & Obsidian** clay/glassmorphism Launcher & Web Portal with crisp **`logo-nobg.png`** & **`logo-bg.png`** branding, **`17` distinct procedural WebAudio SFX voices** with independent SFX/Music sliders, and auto-ducked **Emerald / Obsidian / Pulse** ambient music presets during gameplay.' },
+      { area: 'Zero-Drop Streaming Console, `F3` Captures & Mods', category: 'new', text: '**`50,000`-line** paged Console history (eliminating `1,500`-line early deletion & burst drops), **`WRN`/`ERR`** highlights, **`F3` PNG screenshots with overlay** (5 s readback timeout), debounced **`Alt-Tab` / screen-share / `DXGI_STATUS_OCCLUDED`** recovery, **`.zip` mod extraction**, **`MenyooDX12.dll`** auto-rename, **`.hyperport-mod-order.json`** load-order sorting, audio/preset packs, and **`os error 4551`** 1-click PowerShell exclusion copy.' },
+      { area: 'Hardened Release Security & REA Verification', category: 'improved', text: '**`/GUARD:CF`** + **`cfg_instrumented`** + release-only **`/DEBUG:NONE`** + **`+crt-static`** across both `Hyperport.exe` and `HyperportLauncher.exe` (**`0` exposed findings** in `audit_release_exposure`, `native.pdb_path: not_observed`, `debug = 2` preserved in `[profile.diagnostics]`).' },
+      { area: 'Clean Diagnostics, Log Hygiene & Telemetry Accuracy', category: 'fixed', text: 'Per-launch **`crashes.log` rotation**, clean **`shader-prepare`** bundles (zero stale FPS or `vram-observed.json` carry-over), preserved **`sessionPeakUsedMb`** / **`sessionMaxPressureLevel`** / **`sessionOverTargetSamples`**, accurate **`fps1Low`** & session-mean **`fpsAvg`**, quieted known GFX10 **`a descriptor read only as data`** compute skips, coalesced page-fault warnings, **`60 FPS`** default preset, and UPI support packaging.' },
+      { area: 'Hardened $0 Cloudflare Workers + D1 Cloud Backend', category: 'new', text: 'Global HTTPS **Cloudflare Workers + D1 SQLite** backend with **`DB.batch()`**, shared PoP **Edge Cache** (**`5 min`** releases / **`60 s`** stats), release-fingerprint write suppression (fixing the `580` HTTP `500` D1 quota spike), **`4 s`** upstream fetch timeouts, GitHub **`HEAD` rate-limit fallback**, lazy **`workerStartedMs`** uptime tracking, **`Top Crash Signatures (24h)`** clustering, **`429`** webhook retries, and graceful top-level error shields preserving Discord ZIP delivery.' },
     ],
   },
 ]

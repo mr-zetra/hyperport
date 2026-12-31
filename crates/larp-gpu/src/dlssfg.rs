@@ -2066,6 +2066,10 @@ fn switch(
     if wanted == current && (wanted == 0 || running() == Some(generator)) {
         return current;
     }
+    // Reclaim idle pools & kept mips before any FG/MFG mode or multiplier transition
+    // allocates new backbuffers or triggers an alias-pool resize spike.
+    crate::cardmem::trim::trim_now_for_switch();
+    crate::cardmem::trim::wake();
     if wanted == 0 {
         if let Some(p) = presenting.as_mut() {
             // Show the last frame's own picture before the caller presents this one.
@@ -2083,6 +2087,8 @@ fn switch(
     match presenting {
         Some(p) => {
             p.reset_cadence();
+            p.anew = true;
+            p.earlier = None;
             p.failures = 0;
         }
         None => {
@@ -2180,6 +2186,10 @@ pub(crate) fn present(
         return false;
     }
     if target.0 == Generator::Dlss {
+        if running() != Some(Generator::Dlss) {
+            crate::cardmem::trim::trim_now_for_switch();
+            crate::cardmem::trim::wake();
+        }
         return streamline_frame(host, swap_chain, shown, over, size, window, format, plain, target.1);
     }
     let mut presenting = held(&PRESENTING);

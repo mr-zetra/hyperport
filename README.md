@@ -4,7 +4,7 @@
   <img src="assets/logo-nobg.png" alt="Hyperport Reborn Emblem" width="168" height="168" />
 </p>
 
-# HYPERPORT REBORN — v0.6.8
+# HYPERPORT REBORN — v0.7.0
 
 **Universal Windows x64 DirectX 12 Compatibility Runtime, Desktop Command Workstation & $0 Serverless Cloud Telemetry**
 
@@ -35,24 +35,19 @@ Your original game installation remains **100% read-only** while translated DXIL
 
 <img src="assets/emerald-divider.svg" alt="" width="100%" />
 
-### What's New in v0.6.8 — Hyperport Reborn (New Year Special 2027)
+### What's New in v0.7.0 — Hyperport Reborn (New Year Special 2027)
 
-- **Widened DLSS-G `0xbad00001` Circuit Breaker (`streamline.rs`)**: Expanded the 5-failure trip window from **`15 s` → `30 s`** after analyzing RTX 3060 / `621.47` report `1279bfa3`, which emitted clustered `0xbad00001` evaluate failures every **`16.5 s`** (`167` errors total).
-- **Clean `shader-prepare` Telemetry Bundles (`launcher/src-tauri/src/server_sync.rs`)**: Stopped attaching stale prior-play `vram-observed.json` snapshots to `shader-prepare` reports (preventing carry-over like `91,800` old samples in `b019d373`).
-- **Cloudflare Worker D1 Quota & `500` Error-Shield (`hyperport-server`)**: Fixed the `580` HTTP `500` uncaught-exception spike (`02:00–05:30 AM IST` → `0%` at `00:00 UTC` D1 quota reset) via shared PoP Edge Cache (`caches.default`: 5 min releases / 60 s stats), release-fingerprint change detection skipping redundant `main_releases` D1 upserts, `4 s` upstream fetch timeouts, `3 min` admin-embed throttling, `60 min` session pruning, and full D1/top-level `try/catch` graceful fallback (Discord ZIP delivery preserved during D1 errors).
-- **Consolidated v0.6.8 Core Fixes & Features**:
-
-- **FSR Frame Generation Driving & Ghosting Fix (`fsrfg.rs`, `dlssfg.rs`, `dlss.rs`)**: Normalized `cameraNear < cameraFar` clip planes passed to AMD FidelityFX `ffxDispatchDescFrameGenerationPrepareV2` (fixing the swapped `[far, near]` bug under `DEPTH_INVERTED` that caused checkerboard/ghosting artifacts while driving across builds), clamped & sanitized `frame_ms` (`1.0..=150.0` ms), guarded non-finite `vectors_scale` / `jitter` / `fov`, and reset optical-flow history after `> 100–120 ms` hitches and live `DLSS ↔ FSR ↔ XeSS ↔ TAAU` upscaler switches via `upscaler_epoch()`. Added `LARP_FSR_FG_SWAP_PLANES=1` diagnostic toggle.
-- **8 GB / 16 GB 5-FPS Spill-Collapse Protection (`poolheap.rs`, `drivercache.rs`)**: Triggered pre-allocation `trim_now_for_switch()` before `replacing = true` `AliasPool` rebuilds whenever VRAM exceeds `85%` of budget or WDDM shared memory exceeds `256 MiB`, and scaled DXCache low-RAM re-trim thresholds to `20%` of physical RAM (`2..=6 GiB`) so 16 GB PCs reclaim mapped shader views before free RAM drops below `500 MB`.
-- **Intel Arc B580 Copy-Queue Hardening (`host.rs`)**: Retries `copy_list()` once and reports exact `GetDeviceRemovedReason` status if allocation fails under heavy submissions.
-- **Release-Only `/DEBUG:NONE` Hardening (`tools/build.ps1`)**: Strips CodeView `native.pdb_path` strings from public release builds while preserving `/GUARD:CF`, `+crt-static`, and full `debug = 2` symbols in `[profile.diagnostics]`.
-- **All Consolidated Hyperport Reborn Features (v0.6.8)**: Early `Tier::Warm` (`>= 80%`) cold-mip evacuation & `submitahead` queue cap (`4`) on tight `<= 9 GiB` AMD GPUs; bounded 4,096-entry negative compute PSO cache (`0x80070057`); DLSS-G `0xbad00001` 5-failure / 15s circuit breaker; `os error 4551` 1-click PowerShell exclusion copy; per-launch `crashes.log` rotation & preserved `sessionPeakUsedMb`/`sessionMaxPressureLevel`; lazy commit pressure tiers (`Normal → Tight → Critical`); drained-queue `repromote_live_all()` with `15s → 30s → 60s → 120s` backoff; `3 GiB+` spill protection (4–16+ GB GPUs); `16 MiB / 8 ms` low-RAM `ramtrim`; `8s` DXCache retrims & RAM-scaled margins (`1/2/3 GiB`); native `TAAU` switch fix & unified **`MFG-Unlocker v1.8.2`**; `2×–6×` MFG (`DLSS-G`/`FSR`/`XeSS-FG`) & VRR (`vrr_mode`); DXR Tier 1.1 gating & multi-vendor NVIDIA/AMD/Intel parity (`FSR 4`, Arc atomic64); Hybrid P/E CPU scheduling, `vehlock` + `vehfree`, WDDM batching, and submit-ahead; quieted GFX10 descriptor-as-data skips; Royal Emerald & Obsidian Launcher/Portal UI (`logo-nobg.png` & `logo-bg.png`); 17 procedural WebAudio SFX voices + auto-ducked ambient music (`Emerald`/`Obsidian`/`Pulse`); zero-drop 500-row streaming Console; `F3` overlay screenshots; `.zip` / `MenyooDX12.dll` / load-ordered Mods Manager; and $0 Cloudflare Workers + D1 SQLite relay with crash-signature clustering & GitHub `HEAD` rate-limit fallback.
+- **All-Switch 5-FPS Lock & WDDM Spill-Collapse Fix (`cardmem/trim.rs`, `poolheap.rs`, `residency_priority.rs`, `dlssfg.rs`)**: Synchronous reclamation of `kept_mips`, idle heaps, copy slabs, and aux lists on **every** `Upscaler <-> Native`, Frame Generation, and MFG switch; blocks bloated whole-format alias-pool fallback (`753 → 908 MB`) under tight swaps; triggers spill recovery after `8` sustained waits; resets backoff on retired placements; and logs batch residency telemetry.
+- **RX 7600 / `<= 9 GiB` AMD Tiered Queue Cap (`vendor.rs`)**: Caps queued `submitahead` flights at **`4`** (`Warm/Critical`) and **`2`** (`Over-budget`) with early `Tier::Warm` (`>= 80%`) cold-mip evacuation.
+- **FSR FG Finite Guards & DLSS-G `30 s` Burst Breaker (`fsrfg.rs`, `streamline.rs`)**: Normalized `cameraNear < cameraFar` planes, clamped `frame_ms`, sanitized non-finite vectors/jitter/fov/camera axes with auto-reset on corrupt frames, `upscaler_epoch()` history resets, `LARP_FSR_FG_SWAP_PLANES=1`, and `30 s` DLSS-G `0xbad00001` circuit breaker.
+- **Hardened Cloudflare Worker (`hyperport-server`)**: Shared PoP Edge Cache (`5 min` releases / `60 s` stats), release-fingerprint D1 write suppression (resolving the `580` HTTP `500` D1 quota spike), `4 s` upstream timeouts, lazy `workerStartedMs` uptime tracking, and top-level error shields preserving Discord ZIP delivery.
+- **Complete Unified v0.7.0 Package**: Arc B580 `copy_list` retry, bounded 4,096-entry negative compute PSO cache (`0x80070057`), DXR Tier 1.1 gating, `/GUARD:CF` + release-only `/DEBUG:NONE` + `+crt-static` (`0` REA exposures), demand-paged `SEC_RESERVE` commit, lazy commit pressure tiers, `16 MiB / 8 ms` `ramtrim`, RAM-scaled DXCache margins & retrims, `MFG-Unlocker v1.8.2`, `2×–6×` MFG, Neural Rendering, Ray Reconstruction, Reflex 2.0/Frame Warp, XeSS pre-warm & live `xefg` rebuild, `FSR 4`, lockup-free Native TAAU, VRR, Hybrid P/E scheduling, `FenceCall` batching, `vehlock`+`vehfree`, AVX2 `vptest`/`fast_bcpack`, Royal Emerald & Obsidian Launcher/Portal (`logo-nobg.png` & `logo-bg.png`), 17 WebAudio SFX + auto-ducked ambient presets, `50,000`-line zero-drop Console, `F3` overlay screenshots, Alt-Tab/occlusion recovery, `.zip`/load-ordered Mods Manager, `os error 4551` 1-click exclusion copy, clean `shader-prepare` bundles, per-launch `crashes.log` rotation, quieted GFX10 descriptor skips, and `Top Crash Signatures (24h)`.
 
 <img src="assets/emerald-divider.svg" alt="" width="100%" />
 
 ## Supported Hardware & Features
 
-| Component | Support in Hyperport Reborn v0.6.8 |
+| Component | Support in Hyperport Reborn v0.7.0 |
 | --- | --- |
 | **CPUs** | **Intel** & **AMD** x64 (`SSE4.2`, `AVX`, `AVX2`, `FMA`, `BMI1`, `BMI2`, Hybrid P/E topology scheduling, `vehlock` + `vehfree`, WDDM batching & submit-ahead) |
 | **GPUs** | **NVIDIA** (GTX 900/10/16 & RTX 20/30/40/50 + NVAPI CVV), **AMD Radeon** (Polaris, Vega & RDNA 1–4 + `FSR 4` model select), & **Intel Arc / Iris Xe / UHD** (`Arc` atomic64 + DXR Tier 1.1 gating) |
